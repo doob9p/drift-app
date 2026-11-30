@@ -891,13 +891,14 @@
 .pt-win-grip { position: absolute; z-index: 2; }
 .pt-win-grip.n, .pt-win-grip.s { left: 10px; right: 10px; height: 6px; cursor: ns-resize; }
 .pt-win-grip.e, .pt-win-grip.w { top: 10px; bottom: 10px; width: 6px; cursor: ew-resize; }
-.pt-win-grip.n { top: -3px; } .pt-win-grip.s { bottom: -3px; }
-.pt-win-grip.e { right: -3px; } .pt-win-grip.w { left: -3px; }
+/* Keep grips inside the box — overflow:hidden clips anything outside and breaks radius. */
+.pt-win-grip.n { top: 0; } .pt-win-grip.s { bottom: 0; }
+.pt-win-grip.e { right: 0; } .pt-win-grip.w { left: 0; }
 .pt-win-grip.ne, .pt-win-grip.nw, .pt-win-grip.se, .pt-win-grip.sw { width: 14px; height: 14px; }
-.pt-win-grip.ne { top: -3px; right: -3px; cursor: nesw-resize; }
-.pt-win-grip.sw { bottom: -3px; left: -3px; cursor: nesw-resize; }
-.pt-win-grip.nw { top: -3px; left: -3px; cursor: nwse-resize; }
-.pt-win-grip.se { bottom: -3px; right: -3px; cursor: nwse-resize; }
+.pt-win-grip.ne { top: 0; right: 0; cursor: nesw-resize; }
+.pt-win-grip.sw { bottom: 0; left: 0; cursor: nesw-resize; }
+.pt-win-grip.nw { top: 0; left: 0; cursor: nwse-resize; }
+.pt-win-grip.se { bottom: 0; right: 0; cursor: nwse-resize; }
 /* 창 안에서는 창 제목과 겹치는 브랜드 줄을 숨기고, 툴바가 줄바꿈되며 아래 내용까지 스크롤된다 */
 .pt-win-body .pt-brand { display: none; }
 .pt-win-body .pt-toolbar { flex-wrap: wrap; }
@@ -925,15 +926,26 @@
   .pt-win-body .pt-main { overflow-y: auto; }
 }
 /* 보드 안에 놓인 게임 창: 보드의 카메라 면 기준 절대 좌표 (보드와 함께 움직인다).
-   board-card 클래스는 보드 팬 히트 테스트용 — contain/overflow 는 그립을 가리므로 푼다. */
+   board-card 는 팬 히트용만 — contain 은 끄고, overflow:hidden 으로 radius 를 클립한다. */
 .pt-win.pt-win-hosted {
   position: absolute;
   contain: none;
-  overflow: visible;
+  overflow: hidden;
+  border-radius: var(--radius);
 }
-.pt-win.pt-win-hosted .pt-win-body { overflow: hidden; border-radius: 0 0 var(--radius) var(--radius); }
-/* 포커스된 게임 창: 테두리 강조. 창 안 스크롤·입력은 창이 포커스일 때 바로 동작한다 */
-.pt-win.is-focused { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow); }
+.pt-win.pt-win-hosted .pt-win-head {
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.pt-win.pt-win-hosted .pt-win-body {
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+/* 포커스된 게임 창: 테두리 강조.
+   .board-card.is-focused 보다 구체도를 높여 라운드 모서리에서 accent 링이 끊기지 않게 한다. */
+.pt-win.is-focused,
+.pt-win.board-card.is-focused {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), var(--shadow);
+}
 /* 게임 창 스크롤은 바깥 .pt-root 한 곳에서만 한다 (보드의 휠 처리가 이 요소를 스크롤 대상으로 본다) */
 .pt-win-body .pt-body { overflow: visible; }
 .pt-win-body .pt-side,
