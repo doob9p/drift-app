@@ -57,6 +57,7 @@ import {
 } from "./claude-projects-rail.js";
 import { mountPotomonTab, type PotomonTab } from "./potomon-tab.js";
 import { mountPotomonWidget } from "./potomon-widget.js";
+import { createPotomonWindow } from "./potomon-float.js";
 import type {
   BoardFocus,
   BoardPersistedState,
@@ -4752,14 +4753,17 @@ function isPotomonUnlocked(): boolean {
 /** 숨김 IP PC 인지 (main 이 이 PC 의 IP 로 정한다). 숨김 PC 에서는 탭·위젯을 보이지 않는다. */
 let potomonPcHidden = false;
 
+// 메뉴 버튼은 만들지 않는다. 로고를 5번 누르면 보드 위 게임 창이 열린다(창 자체가 입구).
 function setPotomonUnlocked(unlocked: boolean): void {
   potomonUnlocked = unlocked;
-  const btn = document.getElementById("rail-potomon");
-  if (!btn) return;
-  const show = unlocked && !potomonPcHidden;
-  btn.classList.toggle("hidden", !show);
-  btn.toggleAttribute("hidden", !show);
   window.dispatchEvent(new Event("potomon-visibility"));
+}
+
+/** 로고 5번 클릭: 게임 창을 연다. 다시 5번 누르면 닫는다. 숨김 PC 에서는 열지 않는다. */
+function toggleGameFromLogo(): void {
+  if (potomonPcHidden) return;
+  setPotomonUnlocked(true);
+  gameWindow.toggle();
 }
 
 void window.cursorTerm.potomon.hiddenPc().then((hidden) => {
@@ -4779,13 +4783,12 @@ function wirePotomonEasterEgg(): void {
     /* ignore */
   }
   brand.addEventListener("click", () => {
-    if (isPotomonUnlocked()) return;
     const now = Date.now();
     clicks = now - lastAt > POTOMON_UNLOCK_WINDOW_MS ? 1 : clicks + 1;
     lastAt = now;
     if (clicks < POTOMON_UNLOCK_CLICKS) return;
     clicks = 0;
-    setPotomonUnlocked(true);
+    toggleGameFromLogo();
   });
 }
 
@@ -4798,19 +4801,46 @@ function setPotomonInviteBadge(on: boolean): void {
   badge.classList.toggle("hidden", !on);
   badge.setAttribute("aria-hidden", on ? "false" : "true");
 }
+// 게임 창: 보드 위에 떠 있는 창. 처음 열 때 게임 탭을 만들고, 열 때마다 목록을 새로 가져온다.
+const gameWindow = createPotomonWindow({
+  mountBody: (el) => {
+    potomonTab = mountPotomonTab(el);
+  },
+  onOpen: () => potomonTab?.show(),
+  onToggle: (open) => {
+    document.querySelectorAll<HTMLElement>(".rail-btn[data-nav='potomon']").forEach((b) => b.classList.toggle("active", open));
+    window.dispatchEvent(new Event("potomon-visibility"));
+  },
+  // 보드 카메라 면 안에 놓아 보드와 함께 움직이게 하고, 보드 카드와 같은 z 순서로 올린다
+  host: () => board?.getSurface() ?? null,
+  raise: (el) => board?.raiseElement(el),
+  onFocus: () => board?.clearFocus(),
+});
+
 window.cursorTerm.potomon.onEvent((ev, data) => {
+  // 대전 중에는 창을 넓혀 채팅과 화면을 나란히 보여 준다
+  if (ev === "potomon:battle") {
+    gameWindow.setWide(!!data && !data.closed && !data.over);
+    return;
+  }
   if (ev !== "potomon:invite") return;
   setPotomonInviteBadge(!!data);
+  // 메뉴 버튼이 없으니 도전 신청이 오면 게임 창을 열어 수락·거절할 수 있게 한다
+  if (data && isPotomonUnlocked() && !potomonPcHidden) gameWindow.open();
 });
 
 mountPotomonWidget({
-  // Decorative only (Patchbay-style). Hide while the game tab is open.
-  canShow: () =>
-    isPotomonUnlocked() && !potomonPcHidden && activeNav !== "potomon",
+  // 보드 위젯은 보여 주기만 한다(누르면 게임을 열지 않는다). 게임 창이 열려 있으면 위젯은 숨긴다.
+  canShow: () => isPotomonUnlocked() && !potomonPcHidden && !gameWindow.isOpen(),
 });
 
 function setNav(id: NavId): void {
   if (id === "potomon" && (!isPotomonUnlocked() || potomonPcHidden)) return;
+  if (id === "potomon") {
+    // 게임은 탭이 아니라 보드 위 창으로 연다. 보드는 그대로 둔다.
+    gameWindow.toggle();
+    return;
+  }
   if (id === "settings") {
     if (settingsModalOpen) closeSettingsModal();
     else openSettingsModal();
@@ -4828,14 +4858,10 @@ function setNav(id: NavId): void {
     view.classList.toggle("hidden", view.dataset.view !== id);
   });
   const meetings = id === "meetings";
-  const potomon = id === "potomon";
-  els.boardStage.classList.toggle("hidden", meetings || potomon);
+  els.boardStage.classList.toggle("hidden", meetings);
   els.meetingStage.classList.toggle("hidden", !meetings);
-  els.potomonStage.classList.toggle("hidden", !potomon);
-  if (potomon) (potomonTab ??= mountPotomonTab(els.potomonStage)).show();
   const mainStage = document.getElementById("main-stage");
   mainStage?.classList.toggle("mode-meetings", meetings);
-  mainStage?.classList.toggle("mode-potomon", potomon);
   window.dispatchEvent(new Event("potomon-visibility"));
   if (id === "files") void syncFilesPanel(true);
   if (id === "flows") void refreshFlowList();
@@ -4843,7 +4869,7 @@ function setNav(id: NavId): void {
   if (meetings) {
     void refreshMeetingList();
     syncMeetingStageEmpty();
-  } else if (!potomon) {
+  } else {
     requestAnimationFrame(() => refitTerminals());
   }
   refreshStatusStrip();

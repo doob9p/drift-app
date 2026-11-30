@@ -22,13 +22,14 @@ import {
   BATTLE_HIDDEN_IPS,
 } from "./data";
 
-export type PotomonConfig = { url: string | null; path: string; token: string | null };
+export type PotomonConfig = { url: string | null; path: string; token: string | null; version: string | null };
 
 export function readConfig(env = process.env): PotomonConfig {
   return {
     url: env.DRIFT_POTOMON_URL || null,
     path: env.DRIFT_POTOMON_PATH || "/wannassong/socket.io",
     token: env.DRIFT_POTOMON_TOKEN || null,
+    version: null,
   };
 }
 
@@ -41,9 +42,49 @@ export function createPotomonService(opts: {
   config?: PotomonConfig;
 }) {
   const { appVersion, send } = opts;
-  const config = opts.config ?? readConfig();
   const dir = path.join(opts.dataDir, "potomon");
   fs.mkdirSync(path.join(dir, "sprites"), { recursive: true });
+
+  // ── 서버 설정 ── 환경변수(개발용)가 있으면 그것을 쓰고, 없으면 설정 화면에서 저장한 값을 쓴다.
+  // 토큰은 safeStorage 로 암호화해 server-config.json 에 두고, 렌더러에는 토큰 값이 아니라 저장 여부만 보낸다.
+  const serverFile = path.join(dir, "server-config.json");
+  const envConfig: PotomonConfig = opts.config ?? readConfig();
+  const DEFAULT_PATH = "/wannassong/socket.io";
+  let runtime: PotomonConfig = { url: null, path: DEFAULT_PATH, token: null, version: null };
+  let serverSource: "env" | "saved" | "none" = "none";
+  let savedUrl: string | null = null;
+  let savedTokenSaved = false;
+  let savedVersion: string | null = null;
+  const normalizeVersion = (v: unknown): string | null => {
+    const s = String(v ?? "").trim().slice(0, 40);
+    return s || null;
+  };
+  /** Patchbay hello 등으로 보낼 클라 버전. 설정값이 있으면 그걸, 없으면 Drift 앱 버전. */
+  const clientVersion = () => runtime.version || appVersion;
+  async function resolveConfig() {
+    if (envConfig.url && envConfig.token) {
+      runtime = { ...envConfig, version: envConfig.version ?? null };
+      serverSource = "env";
+      savedVersion = null;
+      return;
+    }
+    let saved: any = null;
+    try { saved = JSON.parse(fs.readFileSync(serverFile, "utf8")); } catch { /* 저장된 설정 없음 */ }
+    savedUrl = typeof saved?.url === "string" ? saved.url : null;
+    savedTokenSaved = typeof saved?.tokenEnc === "string";
+    savedVersion = normalizeVersion(saved?.version);
+    if (savedUrl && savedTokenSaved && (await safeStorage.isAsyncEncryptionAvailable())) {
+      try {
+        const r = await safeStorage.decryptStringAsync(Buffer.from(saved.tokenEnc, "base64"));
+        runtime = { url: savedUrl, path: DEFAULT_PATH, token: r.result, version: savedVersion };
+        serverSource = "saved";
+        return;
+      } catch { /* 복호화 실패 → 다시 설정해야 한다 */ }
+    }
+    runtime = { url: null, path: DEFAULT_PATH, token: null, version: null };
+    serverSource = "none";
+  }
+  const configReady = resolveConfig();
 
   // ── 데이터 ──
   const api = createPokeAPI({ fetch: globalThis.fetch, cacheDir: path.join(dir, "pokeapi"), isMega: mega.isMega } as any);
@@ -191,20 +232,21 @@ export function createPotomonService(opts: {
     const r = await ask("ptm:prove", { sig });
     if (r.error) { auth = { ...auth, status: "error" }; setConn("error", r.error); return false; }
     auth = { id: String(r.id), status: String(r.status), admin: r.admin === true, name: String(r.name ?? name) };
-    // 이름과 앱 버전만 보낸다. PC 계정명·호스트명은 공개 접속자 목록에 노출되므로 보내지 않는다
-    sock?.emit("hello", { name, version: appVersion });
+    // 이름과 클라 버전만 보낸다. PC 계정명·호스트명은 공개 접속자 목록에 노출되므로 보내지 않는다
+    sock?.emit("hello", { name, version: clientVersion() });
     return true;
   }
 
-  function connect(name: string): { ok: true } | { error: string } {
+  async function connect(name: string): Promise<{ ok: true } | { error: string }> {
     if (pcHidden()) return { error: "이 PC에서는 포켓몬 대전을 쓸 수 없어요" };
-    if (!config.url || !config.token) return { error: "대전 서버 설정이 없습니다 (DRIFT_POTOMON_URL / DRIFT_POTOMON_TOKEN)" };
+    await configReady;
+    if (!runtime.url || !runtime.token) return { error: "대전 서버를 먼저 설정해 주세요" };
     if (sock) return { ok: true };
     setConn("connecting");
-    sock = io(config.url, {
-      path: config.path,
+    sock = io(runtime.url, {
+      path: runtime.path,
       transports: ["websocket"],
-      extraHeaders: { Authorization: `Bearer ${config.token}` },
+      extraHeaders: { Authorization: `Bearer ${runtime.token}` },
       reconnectionDelayMax: 60_000,
     });
     relay = createRelay(sock, { ...battle } as any, relayNotify);
@@ -471,7 +513,14 @@ export function createPotomonService(opts: {
       auth, canSpray: canSpray(), silent: silentManual, pcHidden: pcHidden(),
       presence, lives,
       battle: relay?.state() ?? null,
-      configured: !!(config.url && config.token),
+      configured: !!(runtime.url && runtime.token),
+      server: {
+        source: serverSource,
+        url: runtime.url ?? savedUrl,
+        tokenSaved: savedTokenSaved || serverSource === "env",
+        version: serverSource === "env" ? clientVersion() : (savedVersion ?? runtime.version),
+        effectiveVersion: clientVersion(),
+      },
       companion: companionView(),
       sprayPlans: canSpray() ? sprayPlans : [],
     };
@@ -557,9 +606,44 @@ export function createPotomonService(opts: {
     return assets.speciesName(id);
   }
 
+  // 설정 화면에서 주소·토큰·버전을 저장한다. 토큰은 비워 두면 이전 토큰을 그대로 쓴다.
+  async function setServerConfig(url: string, token: string, version?: string): Promise<{ ok: true } | { error: string }> {
+    let u: URL;
+    try { u = new URL(String(url ?? "").trim()); } catch { return { error: "서버 주소 형식이 올바르지 않아요" }; }
+    const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
+    if (u.protocol !== "https:" && !(local && u.protocol === "http:")) return { error: "서버 주소는 https:// 로 시작해야 해요" };
+    let prev: any = {};
+    try { prev = JSON.parse(fs.readFileSync(serverFile, "utf8")); } catch { /* 이전 설정 없음 */ }
+    let tokenEnc: string | null = typeof prev?.tokenEnc === "string" ? prev.tokenEnc : null;
+    const newToken = String(token ?? "").trim();
+    if (newToken) {
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) return { error: "이 PC에서는 토큰을 안전하게 저장할 수 없어요" };
+      tokenEnc = (await safeStorage.encryptStringAsync(newToken)).toString("base64");
+    }
+    if (!tokenEnc) return { error: "토큰을 입력해 주세요" };
+    const ver = normalizeVersion(version);
+    const tmp = `${serverFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ url: u.href, tokenEnc, ...(ver ? { version: ver } : {}) }), { mode: 0o600 });
+    fs.renameSync(tmp, serverFile);
+    await resolveConfig();
+    pushState();
+    return { ok: true };
+  }
+  // 저장된 설정을 지운다 (환경변수 설정은 지우지 않는다)
+  async function clearServerConfig(): Promise<{ ok: true }> {
+    disconnect();
+    try { fs.unlinkSync(serverFile); } catch { /* 없으면 그대로 */ }
+    await resolveConfig();
+    pushState();
+    return { ok: true };
+  }
+  void configReady.then(() => pushState());
+
   return {
     snapshot,
     pcHidden,
+    setServerConfig,
+    clearServerConfig,
     connect,
     disconnect,
     /** 화면 이름표에 있는 동작만 실행한다 */
@@ -585,6 +669,9 @@ export function registerPotomonIpc(ipcMain: { handle: Function; on: Function }, 
   ipcMain.handle("potomon:hidden-pc", () => svc.pcHidden());
   ipcMain.handle("potomon:connect", (_e: unknown, name: string) => svc.connect(String(name ?? "")));
   ipcMain.handle("potomon:disconnect", () => svc.disconnect());
+  ipcMain.handle("potomon:config-set", (_e: unknown, url: string, token: string, version?: string) =>
+    svc.setServerConfig(url, token, version));
+  ipcMain.handle("potomon:config-clear", () => svc.clearServerConfig());
   ipcMain.handle("potomon:act", (_e: unknown, name: string, ...args: unknown[]) => svc.act(String(name), args));
   ipcMain.handle("potomon:sprite", (_e: unknown, id: number, shiny: boolean, back: boolean) => svc.sprite(id, shiny, back));
   ipcMain.handle("potomon:species-name", (_e: unknown, id: number) => svc.speciesName(id));

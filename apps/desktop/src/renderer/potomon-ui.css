@@ -819,3 +819,117 @@
   .pt-huds { grid-template-columns: 1fr; }
   .pt-tiles { grid-template-columns: 1fr; }
 }
+
+/* 서버 설정 입력 */
+.pt-setup { display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--panel-2); border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); }
+.pt-setup .pt-input { width: 100%; }
+.pt-setup-title { font-size: 13px; font-weight: 650; color: var(--text); }
+.pt-server-info { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.pt-server-info.hidden { display: none; }
+
+/* ── 게임 창: 보드 위에 떠 있는 창 (potomon-float.ts) ── */
+.pt-win {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  min-width: 340px;
+  min-height: 380px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.pt-win.hidden { display: none; }
+.pt-win-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 10px 0 14px;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.pt-win-head:active { cursor: grabbing; }
+.pt-win-title { flex: 1; font-size: 13px; font-weight: 650; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-win-close {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.pt-win-close:hover { color: var(--text); border-color: var(--accent); }
+.pt-win-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+}
+.pt-win-body .potomon-stage { flex: 1; min-height: 0; padding: 12px; box-sizing: border-box; }
+.pt-win-body .pt-root { height: 100%; min-height: 0; }
+.pt-win-body .pt-body { grid-template-columns: minmax(0, 1fr); min-height: 0; overflow-y: auto; }
+.pt-win-body .pt-two-col { grid-template-columns: minmax(0, 1fr); }
+.pt-win-body .pt-side { overflow: visible; }
+.pt-win-body .pt-main { overflow: visible; }
+@container (min-width: 720px) {
+  .pt-win-body .pt-body { grid-template-columns: 260px minmax(0, 1fr); }
+  .pt-win-body .pt-two-col { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+}
+.pt-win-grip { position: absolute; z-index: 2; }
+.pt-win-grip.n, .pt-win-grip.s { left: 10px; right: 10px; height: 6px; cursor: ns-resize; }
+.pt-win-grip.e, .pt-win-grip.w { top: 10px; bottom: 10px; width: 6px; cursor: ew-resize; }
+.pt-win-grip.n { top: -3px; } .pt-win-grip.s { bottom: -3px; }
+.pt-win-grip.e { right: -3px; } .pt-win-grip.w { left: -3px; }
+.pt-win-grip.ne, .pt-win-grip.nw, .pt-win-grip.se, .pt-win-grip.sw { width: 14px; height: 14px; }
+.pt-win-grip.ne { top: -3px; right: -3px; cursor: nesw-resize; }
+.pt-win-grip.sw { bottom: -3px; left: -3px; cursor: nesw-resize; }
+.pt-win-grip.nw { top: -3px; left: -3px; cursor: nwse-resize; }
+.pt-win-grip.se { bottom: -3px; right: -3px; cursor: nwse-resize; }
+/* 창 안에서는 창 제목과 겹치는 브랜드 줄을 숨기고, 툴바가 줄바꿈되며 아래 내용까지 스크롤된다 */
+.pt-win-body .pt-brand { display: none; }
+.pt-win-body .pt-toolbar { flex-wrap: wrap; }
+.pt-win-body .pt-root { overflow-y: auto; }
+.pt-win-body .pt-tabs { flex: 1 1 100%; width: 100%; max-width: 100%; overflow-x: auto; }
+/* 창 안 본문: 기본은 세로로 쌓고(좁은 창), 폭이 충분하면 두 열(연결·접속자 | 콘텐츠) */
+.pt-win-body .pt-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  grid-template-columns: none;
+}
+.pt-win-body .pt-side,
+.pt-win-body .pt-main { flex: none; width: 100%; min-width: 0; }
+@container (min-width: 720px) {
+  .pt-win-body .pt-body {
+    display: grid;
+    grid-template-columns: 260px minmax(0, 1fr);
+    grid-template-rows: auto;
+    overflow: hidden;
+  }
+  .pt-win-body .pt-side { overflow-y: auto; }
+  .pt-win-body .pt-main { overflow-y: auto; }
+}
+/* 보드 안에 놓인 게임 창: 보드의 카메라 면 기준 절대 좌표 (보드와 함께 움직인다) */
+.pt-win.pt-win-hosted { position: absolute; }
+/* 포커스된 게임 창: 테두리 강조. 창 안 스크롤·입력은 창이 포커스일 때 바로 동작한다 */
+.pt-win.is-focused { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow); }
+/* 게임 창 스크롤은 바깥 .pt-root 한 곳에서만 한다 (보드의 휠 처리가 이 요소를 스크롤 대상으로 본다) */
+.pt-win-body .pt-body { overflow: visible; }
+.pt-win-body .pt-side,
+.pt-win-body .pt-main { overflow: visible; }
+.pt-win .pt-root { overflow-y: auto; overscroll-behavior: contain; }

@@ -678,6 +678,10 @@ export type PotomonBridge = {
   act: (name: string, ...args: unknown[]) => Promise<any>;
   /** 숨김 IP PC 인지 (이 PC 에서는 게임을 보이지 않는다) */
   hiddenPc: () => Promise<boolean>;
+  /** 대전 서버 주소·토큰을 저장한다 (토큰은 암호화 저장). 토큰을 비우면 이전 토큰을 쓴다. */
+  setServerConfig: (url: string, token: string, version?: string) => Promise<any>;
+  /** 저장된 대전 서버 설정을 지운다 */
+  clearServerConfig: () => Promise<any>;
   sprite: (speciesID: number, shiny: boolean, back: boolean) => Promise<string | null>;
   speciesName: (speciesID: number) => Promise<string | null>;
   choose: (move: number) => void;
@@ -1020,6 +1024,8 @@ const api: DesktopApi = {
     disconnect: () => ipcRenderer.invoke("potomon:disconnect"),
     act: (name, ...args) => ipcRenderer.invoke("potomon:act", name, ...args),
     hiddenPc: () => ipcRenderer.invoke("potomon:hidden-pc"),
+    setServerConfig: (url, token, version) => ipcRenderer.invoke("potomon:config-set", url, token, version),
+    clearServerConfig: () => ipcRenderer.invoke("potomon:config-clear"),
     sprite: (speciesID, shiny, back) => ipcRenderer.invoke("potomon:sprite", speciesID, shiny, back),
     speciesName: (speciesID) => ipcRenderer.invoke("potomon:species-name", speciesID),
     choose: (move) => ipcRenderer.send("potomon:choose", move),

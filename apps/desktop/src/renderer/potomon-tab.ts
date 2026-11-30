@@ -8,6 +8,8 @@ type Bridge = {
   state(): Promise<any>;
   connect(name: string): Promise<any>;
   disconnect(): Promise<any>;
+  setServerConfig(url: string, token: string, version?: string): Promise<any>;
+  clearServerConfig(): Promise<any>;
   act(name: string, ...args: unknown[]): Promise<any>;
   sprite(speciesID: number, shiny: boolean, back: boolean): Promise<string | null>;
   speciesName(speciesID: number): Promise<string | null>;
@@ -49,6 +51,10 @@ function h<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 const pct = (v: number) => `${Math.round(Math.max(0, Math.min(1, v || 0)) * 100)}%`;
+const hostOf = (u: string | null) => {
+  if (!u) return "미설정";
+  try { return new URL(u).host; } catch { return u; }
+};
 /** Compact Korean money label so shop buttons stay readable. */
 const formatTokens = (n: number) => {
   const v = Math.max(0, Math.floor(Number(n) || 0));
@@ -101,6 +107,7 @@ const st: {
   canSpray: boolean;
   silent: boolean;
   configured: boolean;
+  server: { source: string; url: string | null; tokenSaved: boolean; version: string | null; effectiveVersion: string };
   presence: any[];
   lives: any[];
   battle: any | null;
@@ -115,7 +122,7 @@ const st: {
   moveKo: Record<string, string>;
 } = {
   conn: { status: "offline", error: null }, auth: { id: "", status: "offline", admin: false, name: "" }, canSpray: false, silent: false,
-  configured: false, presence: [], lives: [], battle: null, companion: null, sprayPlans: [], invite: null, outgoing: null,
+  configured: false, server: { source: "none", url: null, tokenSaved: false, version: null, effectiveVersion: "" }, presence: [], lives: [], battle: null, companion: null, sprayPlans: [], invite: null, outgoing: null,
   tab: "battle", peek: null, learn: null, devices: null, moveKo: {},
 };
 
@@ -138,6 +145,43 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
   const peopleCount = h("span", { cls: "pt-count", text: "0" });
   const livesBody = h("div", { cls: "pt-side-list" });
 
+  // 서버 설정 (설정이 없을 때만 보인다). 토큰은 메인 프로세스가 암호화해서 저장한다. 버전은 hello 등 API에 그대로 보낸다.
+  const serverUrlInput = h("input", { cls: "pt-input", attrs: { placeholder: "서버 주소 (https://…)", type: "url" } }) as HTMLInputElement;
+  const serverTokenInput = h("input", { cls: "pt-input", attrs: { placeholder: "서버 토큰", type: "password", autocomplete: "off" } }) as HTMLInputElement;
+  const serverVersionInput = h("input", {
+    cls: "pt-input",
+    attrs: { placeholder: "보낼 버전 (비우면 Drift 앱 버전)", maxlength: "40", autocomplete: "off" },
+  }) as HTMLInputElement;
+  const serverSaveBtn = h("button", { cls: "primary pt-btn-block", text: "저장하고 사용하기" });
+  const serverMsg = h("div", { cls: "pt-muted small" });
+  const setupBox = h("div", { cls: "pt-setup" }, [
+    h("div", { cls: "pt-setup-title", text: "대전 서버 설정" }),
+    h("div", { cls: "pt-muted small", text: "한 번만 입력하면 이 PC에 저장돼요. 토큰은 암호화됩니다." }),
+    serverUrlInput,
+    serverTokenInput,
+    serverVersionInput,
+    serverSaveBtn,
+    serverMsg,
+  ]);
+  const serverClearBtn = h("button", {
+    cls: "ghost pt-btn-sm", text: "설정 지우기",
+    on: { click: async () => { if (confirm("저장된 대전 서버 설정을 지울까요?")) await run(bridge.clearServerConfig()); } },
+  });
+  const serverInfo = h("div", { cls: "pt-server-info hidden" });
+  serverSaveBtn.addEventListener("click", async () => {
+    serverSaveBtn.disabled = true;
+    const r = await bridge.setServerConfig(
+      serverUrlInput.value.trim(),
+      serverTokenInput.value.trim(),
+      serverVersionInput.value.trim(),
+    );
+    serverSaveBtn.disabled = false;
+    if (r?.error) { serverMsg.textContent = r.error; return; }
+    serverTokenInput.value = "";
+    serverMsg.textContent = "";
+    flash("서버 설정을 저장했어요");
+  });
+
   connectBtn.addEventListener("click", async () => {
     if (st.conn.status === "offline" || st.conn.status === "error") {
       localStorage.setItem("potomon.name", nameInput.value.trim());
@@ -158,6 +202,8 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
     h("div", { cls: "pt-card pt-conn" }, [
       h("div", { cls: "pt-conn-row" }, [h("span", { cls: "pt-status" }, [statusDot, statusText]), authTag]),
       h("div", { cls: "pt-connect" }, [nameInput, connectBtn]),
+      setupBox,
+      serverInfo,
       notice,
       h("label", { cls: "pt-switch-row" }, [
         h("span", {}, [
@@ -227,10 +273,23 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
     nameInput.disabled = online;
     connectBtn.disabled = !st.configured && !online;
     silentBox.checked = st.silent;
-    notice.classList.toggle("hidden", st.configured && !st.conn.error);
-    notice.textContent = st.conn.error
-      ? `서버 오류: ${st.conn.error}`
-      : "대전 서버 설정이 없습니다. 환경변수 DRIFT_POTOMON_URL, DRIFT_POTOMON_TOKEN을 넣어 주세요.";
+    // 설정 상태: 없으면 입력란, 있으면 요약과 지우기 버튼
+    setupBox.classList.toggle("hidden", st.configured);
+    serverInfo.classList.toggle("hidden", !st.configured);
+    if (!serverUrlInput.value && st.server.url) serverUrlInput.value = st.server.url;
+    if (!serverVersionInput.value && st.server.version) serverVersionInput.value = st.server.version;
+    const verLabel = st.server.effectiveVersion || st.server.version || "앱 버전";
+    serverInfo.replaceChildren(
+      h("div", {
+        cls: "pt-muted small",
+        text: st.server.source === "env"
+          ? `개발용 환경변수로 연결 · 버전 ${verLabel}`
+          : `서버 ${hostOf(st.server.url)} · 토큰 저장됨 · 버전 ${verLabel}`,
+      }),
+      ...(st.server.source === "saved" ? [serverClearBtn] : []),
+    );
+    notice.classList.toggle("hidden", !st.conn.error);
+    notice.textContent = `서버 오류: ${st.conn.error ?? ""}`;
 
     // 위젯에 넣은 포켓몬
     const widgetMons = (st.companion?.party ?? []).filter((p: any) => p.widget);
@@ -821,7 +880,7 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
         Object.assign(st, {
           conn: data.conn, auth: data.auth, canSpray: data.canSpray, silent: data.silent, presence: data.presence ?? [],
           lives: data.lives ?? [], battle: data.battle ?? st.battle, companion: data.companion ?? null,
-          sprayPlans: data.sprayPlans ?? [],
+          sprayPlans: data.sprayPlans ?? [], configured: !!data.configured, server: data.server ?? st.server,
         });
         if (!data.canSpray && st.tab === "admin") st.tab = "battle";
         break;
@@ -848,6 +907,7 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
     Object.assign(st, {
       conn: s.conn, auth: s.auth, canSpray: s.canSpray, silent: s.silent, presence: s.presence ?? [], lives: s.lives ?? [],
       battle: s.battle ?? null, configured: !!s.configured, companion: s.companion ?? null, sprayPlans: s.sprayPlans ?? [],
+      server: s.server ?? st.server,
     });
     loaded = true;
     render();

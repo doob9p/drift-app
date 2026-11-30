@@ -19,13 +19,14 @@
   display: none !important;
 }
 
-/* 보드 위젯: 파티 포켓몬이 아래쪽 띠 위를 걸어 다닌다 (Patchbay 의 보드 위젯과 같은 움직임) */
+/* 보드 위젯: 파티 포켓몬이 아래쪽 띠 위를 걸어 다닌다 (Patchbay #potomon-widget 과 같은 위치·폭) */
 .pt-float {
   /* 상자 없이 보드 바닥 위에 바로 선다: 배경·테두리 없음, 클릭은 포켓몬에만 */
   position: fixed;
-  right: 24px;
-  bottom: 10px;
-  width: 360px;
+  left: 16px;
+  bottom: 12px;
+  width: min(320px, calc(50% - 300px));
+  min-width: 160px;
   height: 56px;
   z-index: 30;
   pointer-events: none;
