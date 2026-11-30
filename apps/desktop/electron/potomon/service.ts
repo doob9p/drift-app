@@ -1,23 +1,26 @@
 // PoTomon 서비스 (메인 프로세스). Patchbay 의 potomon/ipc.js 를 옮겼다.
-//   - 성장: companion(알·파티·레벨) + usage(Claude 로그의 토큰 사용량 → 성장). Patchbay 와 같은 규칙.
-//   - 대전: socket.io /patchbay 네임스페이스로 ptm:* 프로토콜 중계. 대전 팀은 성장한 파티(battleTeam).
-//   - 서버 설정은 환경변수로 받는다(토큰을 코드에 넣지 않는다):
-//       DRIFT_POTOMON_URL   예) https://dev-api.a-fin.ai/patchbay
-//       DRIFT_POTOMON_PATH  기본 /wannassong/socket.io
-//       DRIFT_POTOMON_TOKEN 서버 접속 토큰
+//   성장: companion(알·파티·도감·아이템·체육관·챔피언) + usage(Claude 로그의 토큰 → 성장). Patchbay 와 같은 규칙.
+//   대전: 원격(socket.io /patchbay, ptm:* 프로토콜) + 이 PC 안의 AI 대전(야생·체육관·챔피언).
+//   서버 설정은 환경변수로 받는다(토큰을 코드에 넣지 않는다):
+//     DRIFT_POTOMON_URL, DRIFT_POTOMON_PATH(기본 /wannassong/socket.io), DRIFT_POTOMON_TOKEN
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { safeStorage } from "electron";
+import { Notification, safeStorage } from "electron";
 import { io, type Socket } from "socket.io-client";
 import * as battle from "./battle";
 import * as mega from "./mega";
-import { createPokeAPI } from "./pokeapi";
-import { createCompanion, EGG_TIERS } from "./companion";
+import { createPokeAPI, collectNames, resolveName } from "./pokeapi";
+import { createCompanion, EGG_TIERS, GYMS } from "./companion";
 import { createUsageScanner, defaultRoots } from "./usage";
-import { createRelay, PROTOCOL_VERSION } from "./relay";
+import { createRelay, buildFrames } from "./relay";
 import { createAssets } from "./assets";
+import {
+  SCAN_INTERVAL_MS, CANDY_SHOW_MS, PLAN_LATE_MS, DAY_MS, LANG, EGG_LABEL, EGG_DESC, ITEM_INFO, NOT_SOLD,
+  RARITY_KO, NATURE_KO, TYPE_KO, rewardText, fmtTokens, cleanPeek,
+  BATTLE_HIDDEN_IPS,
+} from "./data";
 
 export type PotomonConfig = { url: string | null; path: string; token: string | null };
 
@@ -29,10 +32,7 @@ export function readConfig(env = process.env): PotomonConfig {
   };
 }
 
-const SCAN_INTERVAL_MS = 60_000;
-const EGG_LABEL: Record<string, string> = { null: "보통 알", uncommon: "희귀 알", rare: "레어 알" };
-
-type Status = "offline" | "connecting" | "checking" | "online" | "error";
+type ConnStatus = "offline" | "connecting" | "checking" | "online" | "error";
 
 export function createPotomonService(opts: {
   dataDir: string;
@@ -43,7 +43,7 @@ export function createPotomonService(opts: {
   const { appVersion, send } = opts;
   const config = opts.config ?? readConfig();
   const dir = path.join(opts.dataDir, "potomon");
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(dir, "sprites"), { recursive: true });
 
   // ── 데이터 ──
   const api = createPokeAPI({ fetch: globalThis.fetch, cacheDir: path.join(dir, "pokeapi"), isMega: mega.isMega } as any);
@@ -54,7 +54,17 @@ export function createPotomonService(opts: {
     cachePath: path.join(dir, "usage-cache.json"),
   } as any);
 
-  // ── 사용량 → 성장 (Patchbay 와 같은 규칙: 처음 켠 순간을 기준선으로 두고 그 뒤 늘어난 만큼만 쓴다) ──
+  // ── 설정: 숨김 모드(알림·사탕·상대 보기 요청을 끈다) ──
+  const settingsPath = path.join(dir, "settings.json");
+  const readJSON = (p: string, fallback: any) => { try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return fallback; } };
+  let silentManual: boolean = readJSON(settingsPath, { silent: false }).silent === true;
+  // 숨김 IP PC 인지: 이 PC 의 IPv4 주소 중 숨김 목록에 있는 것이 있으면 이 PC 에서는 게임을 쓰지 않는다. 주소는 매번 다시 본다(네트워크가 바뀔 수 있음)
+  const pcHidden = (): boolean => Object.values(os.networkInterfaces()).flat()
+    .some((a) => a && a.family === "IPv4" && !a.internal && BATTLE_HIDDEN_IPS.includes(a.address));
+  const silentOn = (): boolean => silentManual || pcHidden();
+  const setSilentPersist = (on: boolean) => { silentManual = on; fs.writeFileSync(settingsPath, JSON.stringify({ silent: on })); pushState(); };
+
+  // ── 사용량 → 성장 (처음 켠 순간을 기준선으로, 그 뒤 늘어난 만큼만) ──
   const cursorPath = path.join(dir, "usage-cursor.json");
   const readCursor = (): number | null => {
     try { return JSON.parse(fs.readFileSync(cursorPath, "utf8")).lastGrowth ?? null; } catch { return null; }
@@ -84,79 +94,41 @@ export function createPotomonService(opts: {
   scanTimer.unref?.();
   void scanOnce();
 
-  // ── 성장 화면 상태 ──
-  function fighterView(f: any) {
-    return {
-      id: f.id,
-      name: companion.speciesName(f.megaID ?? f.speciesID),
-      speciesID: f.speciesID,
-      spriteID: f.megaID ?? f.speciesID,
-      shiny: !!f.shiny,
-      level: f.profile.level,
-      moves: f.profile.moves.map((m: any) => m.name),
-    };
-  }
-  function companionView() {
-    const a = companion.state.active;
-    const party = companion.party
-      .filter((p: any) => p.fighter)
-      .map((p: any) => ({ key: p.key, ...fighterView(p.fighter), main: p.key === "main", inTeam: companion.isShown(p.key, "battle") }));
-    return {
-      balance: companion.balance,
-      rareCandy: companion.itemCount("rareCandy"),
-      active: a
-        ? {
-          name: companion.speciesName(companion.currentSpeciesID),
-          speciesID: companion.currentSpeciesID,
-          spriteID: companion.currentMegaID ?? companion.currentSpeciesID,
-          shiny: !!a.isShiny,
-          level: a.profile?.level ?? null,
-          graduated: !!a.graduated,
-          stageLabel: a.graduated ? "졸업 · 계속 함께해요" : `${a.stageIndex + 1} / ${a.totalForms}단계`,
-          progress: companion.progress,
-        }
-        : null,
-      egg: a ? null : {
-        tier: EGG_LABEL[String(companion.state.eggTier)] ?? "보통 알",
-        progress: companion.eggProgress,
-      },
-      eggs: EGG_TIERS.map((tier: any) => ({
-        tier,
-        label: EGG_LABEL[String(tier)],
-        price: companion.eggPrice(tier),
-        canBuy: companion.canBuyEgg(tier),
-      })),
-      party,
-    };
-  }
+  // ── 알림 (성장 이벤트) — 숨김 모드면 끈다 ──
+  const osNotify = (body: string) => {
+    if (!silentOn() && Notification.isSupported()) new Notification({ title: "PoTomon", body, silent: true }).show();
+  };
+  const nameOf = (id: number) => companion.speciesName(id);
+  companion.on("hatched", (e: any) => { emit("potomon:toast", `${nameOf(e.speciesID)} 알이 부화했어요!${e.shiny ? " ✨" : ""}`); osNotify(`알이 부화했어요! ${nameOf(e.speciesID)}${e.shiny ? " ✨" : ""}`); });
+  companion.on("evolved", (e: any) => { emit("potomon:toast", `${nameOf(e.from)} → ${nameOf(e.to)} 진화!`); osNotify(`${nameOf(e.from)} → ${nameOf(e.to)} 진화!`); });
+  companion.on("graduated", (e: any) => { emit("potomon:toast", `${nameOf(e.speciesID)} 졸업 → 도감에 보존!`); osNotify(`${nameOf(e.speciesID)} 졸업 → 도감에 보존!`); });
 
-  // ── 연결 상태 ──
+  // ── 연결·인증 상태 ──
   let sock: Socket | null = null;
   let relay: ReturnType<typeof createRelay> | null = null;
-  let status: Status = "offline";
-  let error: string | null = null;
-  let me: { name: string; id: string; admin: boolean } | null = null;
+  let connStatus: ConnStatus = "offline";
+  let connError: string | null = null;
   let presence: any[] = [];
   let lives: any[] = [];
-  // 기기 키는 비동기로 읽는다(safeStorage 의 동기 API 는 Electron 45 에서 폐기됨). 인증할 때 기다린다.
+  // 기기 승인 상태 (Patchbay 와 같다): offline | checking | pending(승인 대기) | approved | revoked | error
+  let auth: { id: string; status: string; admin: boolean; name: string } = { id: "", status: "offline", admin: false, name: "" };
+  const canSpray = () => auth.admin && auth.status === "approved";
+
   const deviceKeyP = loadDeviceKey();
   let deviceKey: { pub: string; priv: crypto.KeyObject } | null = null;
+  let deviceID = "";
 
   const emit = (ev: string, data: unknown) => send("potomon:event", { ev, data });
-  const setStatus = (next: Status, err: string | null = null) => {
-    status = next;
-    error = err;
-    emit("potomon:status", { status, error, me, protocol: PROTOCOL_VERSION });
-  };
-  const pushCompanion = () => emit("potomon:companion", companionView());
-  companion.on("change", pushCompanion);
-  companion.on("hatched", (e: any) => emit("potomon:toast", `${e.name} 알이 부화했어요!`));
-  companion.on("evolved", (e: any) => emit("potomon:toast", `${e.fromName} → ${e.toName} 진화!`));
-  companion.on("graduated", (e: any) => emit("potomon:toast", `${e.name} 졸업! 계속 함께해요.`));
+  const pushState = () => emit("potomon:state", snapshot());
+  companion.on("change", pushState);
 
-  // 기기 키 (Patchbay 와 같은 형식: 개인키는 0600 파일)
-  // 개인키는 safeStorage(macOS 키체인 등)로 암호화해 저장한다(v2). 예전 평문 파일(v1)은 같은 기기 ID 를 유지한 채 옮긴다.
-  // 암호화를 쓸 수 없는 환경에서는 0600 평문으로 둔다. 읽을 수 없는 키 파일은 지우지 않고 옆으로 옮긴 뒤 새로 만든다.
+  function setConn(next: ConnStatus, err: string | null = null) {
+    connStatus = next;
+    connError = err;
+    pushState();
+  }
+
+  // 기기 키 (safeStorage 로 암호화. 예전 평문 파일은 같은 기기 ID 를 유지한 채 옮긴다. 암호화를 쓸 수 없으면 0600 평문)
   async function loadDeviceKey(): Promise<{ pub: string; priv: crypto.KeyObject }> {
     const keyPath = path.join(dir, "device-key.json");
     const encAvailable = await safeStorage.isAsyncEncryptionAvailable();
@@ -174,17 +146,16 @@ export function createPotomonService(opts: {
         const pub = typeof j.pub === "string" ? j.pub : null;
         let privPem: string | null = null;
         if (typeof j.privEnc === "string") {
-          // 암호화를 쓸 수 없는 환경이면 읽을 수 없으니 아래에서 새로 만든다
           if (encAvailable) {
             const r = await safeStorage.decryptStringAsync(Buffer.from(j.privEnc, "base64"));
             const plain: string = r.result;
             privPem = plain;
-            if (r.shouldReEncrypt && pub) await saveKey(pub, plain); // 키가 바뀌어 다시 암호화해야 할 때
+            if (r.shouldReEncrypt && pub) await saveKey(pub, plain);
           }
         } else if (typeof j.priv === "string") {
           const plain: string = j.priv;
           privPem = plain;
-          if (encAvailable && pub) await saveKey(pub, plain); // 평문 → 암호화 (기기 ID 는 그대로)
+          if (encAvailable && pub) await saveKey(pub, plain);
         }
         if (pub && privPem) return { pub, priv: crypto.createPrivateKey(privPem) };
       } catch (e) {
@@ -198,12 +169,8 @@ export function createPotomonService(opts: {
     await saveKey(pub, privPem);
     return { pub, priv: crypto.createPrivateKey(privPem) };
   }
-
-  // 기기 키의 해시 앞 4글자로 만든 익명 이름 (개인 정보가 들어가지 않는다)
-  function anonymousName(pub: string): string {
-    const id = crypto.createHash("sha256").update(Buffer.from(pub, "base64")).digest("hex").slice(0, 4);
-    return `트레이너-${id}`;
-  }
+  // 기기 키 해시 앞 4글자 (익명 이름용, 개인 정보 없음)
+  const anonymousName = (pub: string) => `트레이너-${crypto.createHash("sha256").update(Buffer.from(pub, "base64")).digest("hex").slice(0, 4)}`;
 
   // 서버 응답을 8초까지 기다리는 요청
   const ask = (ev: string, data: unknown): Promise<any> =>
@@ -212,48 +179,67 @@ export function createPotomonService(opts: {
       sock.timeout(8000).emit(ev, data, (err: unknown, r: any) => resolve(err ? { error: "서버가 답하지 않습니다" } : r ?? { ok: true }));
     });
 
-  async function authenticate(rawName: string): Promise<boolean> {
-    setStatus("checking");
+  async function authenticate(rawName: string) {
     const key = deviceKey ?? (deviceKey = await deviceKeyP);
-    // 이름을 안 정했으면 OS 계정명 대신 기기 키에서 만든 익명 이름을 쓴다
+    deviceID = crypto.createHash("sha256").update(Buffer.from(key.pub, "base64")).digest("hex").slice(0, 16);
     const name = rawName.trim().slice(0, 30) || anonymousName(key.pub);
+    auth = { ...auth, status: "checking", admin: false };
+    setConn("checking");
     const k = await ask("ptm:key", { pub: key.pub });
-    if (k.error || typeof k.nonce !== "string") { setStatus("error", k.error ?? "인증 키를 받지 못했습니다"); return false; }
+    if (k.error || typeof k.nonce !== "string") { auth = { ...auth, status: "error" }; setConn("error", k.error ?? "인증 키를 받지 못했습니다"); return false; }
     const sig = crypto.sign(null, Buffer.from(k.nonce, "base64"), key.priv).toString("base64");
     const r = await ask("ptm:prove", { sig });
-    if (r.error) { setStatus("error", r.error); return false; }
-    me = { id: String(r.id), name: String(r.name ?? name), admin: r.admin === true };
-    // 이름과 앱 버전만 보낸다. PC 계정명·호스트명은 대전에 필요 없고 공개 접속자 목록에 노출되므로 보내지 않는다
+    if (r.error) { auth = { ...auth, status: "error" }; setConn("error", r.error); return false; }
+    auth = { id: String(r.id), status: String(r.status), admin: r.admin === true, name: String(r.name ?? name) };
+    // 이름과 앱 버전만 보낸다. PC 계정명·호스트명은 공개 접속자 목록에 노출되므로 보내지 않는다
     sock?.emit("hello", { name, version: appVersion });
     return true;
   }
 
   function connect(name: string): { ok: true } | { error: string } {
+    if (pcHidden()) return { error: "이 PC에서는 포켓몬 대전을 쓸 수 없어요" };
     if (!config.url || !config.token) return { error: "대전 서버 설정이 없습니다 (DRIFT_POTOMON_URL / DRIFT_POTOMON_TOKEN)" };
     if (sock) return { ok: true };
-    setStatus("connecting");
+    setConn("connecting");
     sock = io(config.url, {
       path: config.path,
       transports: ["websocket"],
       extraHeaders: { Authorization: `Bearer ${config.token}` },
       reconnectionDelayMax: 60_000,
     });
-    relay = createRelay(sock, { ...battle } as any, (ev: string, data: unknown) => emit(ev, data));
+    relay = createRelay(sock, { ...battle } as any, relayNotify);
 
     sock.on("connect", async () => {
       const ok = await authenticate(name);
       if (ok) {
-        setStatus("online");
+        setConn("online");
         const lv = await ask("ptm:lives", {});
-        if (Array.isArray(lv?.matches)) { lives = lv.matches; emit("potomon:live", lives); }
+        if (Array.isArray(lv?.matches)) { lives = lv.matches; pushState(); }
       }
     });
     sock.on("presence", (list: any[]) => {
       presence = (Array.isArray(list) ? list : []).map((p) => ({ ...p, mine: p.id === sock?.id }));
-      emit("potomon:presence", presence);
+      pushState();
     });
-    sock.on("connect_error", (e: Error) => setStatus("error", e.message));
-    sock.on("disconnect", () => { presence = []; emit("potomon:presence", presence); setStatus("offline"); });
+    // 서버가 보낸 사탕(관리자가 뿌림) — 숨김 모드면 띄우지 않는다
+    sock.on("ptm:candy", (m: any) => showCandy(m?.id));
+    // 상대가 내 PoTomon 을 보자고 함 — 숨김 모드면 거절
+    sock.on("ptm:peek", (_m: unknown, cb: Function) => {
+      if (typeof cb !== "function") return;
+      if (silentOn()) return cb({ error: "볼 수 없는 PC입니다" });
+      try { cb(peekSummary()); } catch { cb({ error: "정보를 만들지 못했습니다" }); }
+    });
+    sock.on("ptm:peeked", (m: any) => peekWaits.get(m?.req)?.(m.data));
+    sock.on("ptm:auth", (a: any) => {
+      if (a?.id === deviceID) { auth = { id: deviceID, status: String(a.status), admin: a.admin === true, name: String(a.name ?? "") }; pushState(); }
+    });
+    sock.on("ptm:devices-changed", () => emit("potomon:devices-changed", null));
+    sock.on("connect_error", (e: Error) => setConn("error", e.message));
+    sock.on("disconnect", () => {
+      presence = [];
+      auth = { ...auth, status: "offline", admin: false };
+      setConn("offline");
+    });
     return { ok: true };
   }
 
@@ -262,51 +248,290 @@ export function createPotomonService(opts: {
     sock.close();
     sock = null;
     relay = null;
-    me = null;
     presence = [];
-    setStatus("offline");
+    auth = { ...auth, status: "offline", admin: false };
+    setConn("offline");
     return { ok: true };
   }
 
+  // 원격 대전 결과 → 전적 (끊김·시간초과 제외). Patchbay relayNotify 와 같다
+  function relayNotify(ev: string, data: any) {
+    if (ev === "potomon:battle" && data?.over && !data.dropped && !data.watch) {
+      companion.recordBattle(data.winner == null ? null : data.winner === data.side);
+    }
+    emit(ev, data);
+  }
+
+  // ── 대전 팀 = 파티에서 배틀 표시를 켠 개체 (최대 3, 앞이 선봉) ──
+  const myTeam = () => companion.battleTeam();
+
+  // ── AI 대전 (야생·체육관·챔피언). 이 PC 에서 바로 시뮬레이션하고 결과를 원격 대전과 같은 모양으로 보낸다 ──
+  let localSeq = 0;
+  async function localBattle(kind: "wild" | "gym"): Promise<any> {
+    const live = relay?.state();
+    if (live && !live.watch && !live.over) return { error: "대전 중입니다" };
+    const team = await myTeam();
+    if (!team.length) return { error: "출전할 포켓몬이 없습니다(파티에서 배틀 표시를 켜세요)" };
+    let mine = team;
+    let foe: any[];
+    let foeName: string;
+    let gym: any = null;
+    let champ = false;
+    if (kind === "wild") {
+      mine = team.slice(0, 1); // 야생은 선봉 1마리
+      foe = [await companion.wildCard(mine[0].level)];
+      const names = await api.species(foe[0].speciesID).then((sp: any) => collectNames(sp.names)).catch(() => null);
+      foeName = `야생 ${names ? resolveName(names, LANG) : `#${foe[0].speciesID}`}`;
+    } else if (companion.championOpen) {
+      champ = true;
+      foe = await companion.championTeam();
+      foeName = `챔피언 리그 Lv.${companion.championLevel}`;
+    } else {
+      gym = companion.nextGym;
+      foe = await companion.gymTeam(gym);
+      foeName = `${gym.id}번 체육관 관장 (${TYPE_KO[gym.type] ?? gym.type})`;
+    }
+    const r: any = battle.simulate(mine, foe, crypto.randomBytes(8).readBigUInt64BE());
+    const won = r.winner == null ? null : r.winner === "a";
+    let note: string | null = null;
+    if (won && kind === "wild") {
+      const t = companion.recordWildWin();
+      note = t ? `💰 ${fmtTokens(t)} 토큰을 얻었어요 (오늘 ${companion.wildRewardsLeft}번 더)` : "오늘 야생 보상은 다 받았어요";
+    } else if (won && champ) {
+      const rw = companion.recordChampionWin();
+      note = `👑 챔피언 리그 승리! 다음 도전 Lv.${companion.championLevel}${rw ? ` · ${rewardText(rw)}` : " (보상은 하루 한 번)"}`;
+    } else if (won && gym) {
+      const rw = companion.recordGymWin(gym.id);
+      if (rw) note = `🏅 ${gym.id}번째 배지! ${rewardText(rw)}`;
+    }
+    emit("potomon:battle", {
+      id: `local-${++localSeq}`, side: "a", watch: false, local: true, names: { a: "나", b: foeName }, foeName,
+      events: r.events, winner: r.winner, over: true, dropped: null, turn: 0, waiting: false, moves: [],
+      frames: buildLocalFrames(mine, foe, r.events),
+      note,
+      species: { a: mine.map((c: any) => c.speciesID), b: foe.map((c: any) => c.speciesID) },
+    });
+    return { ok: true };
+  }
+  function buildLocalFrames(mine: any[], foe: any[], events: any[]) {
+    const rs = { state: battle.createReplayState(mine, foe), frames: [] as any[] };
+    return buildFrames(battle, rs, events);
+  }
+
+  // ── 사탕 뿌리기 (관리자가 뿌리면 접속자 모두에게 뜨고, 45초 안에 눌러 1개씩 줍는다) ──
+  const candies = new Map<string, ReturnType<typeof setTimeout>>();
+  const seenCandies = new Set<string>();
+  function showCandy(id: unknown) {
+    if (silentOn() || typeof id !== "string" || !/^[\w-]{1,64}$/.test(id) || seenCandies.has(id)) return;
+    seenCandies.add(id);
+    candies.set(id, setTimeout(() => { candies.delete(id); emit("potomon:candy", { id, gone: true }); }, CANDY_SHOW_MS));
+    emit("potomon:candy", { id, ms: CANDY_SHOW_MS });
+  }
+  function claimCandy(id: string) {
+    if (!candies.has(id)) return { error: "사탕이 사라졌어요" };
+    clearTimeout(candies.get(id));
+    candies.delete(id);
+    companion.grantItem("rareCandy", 1);
+    emit("potomon:candy", { id, gone: true });
+    return { ok: true, count: companion.itemCount("rareCandy") };
+  }
+
+  // ── 상대 PoTomon 보기 (ptm:peek 로 요청하고 ptm:peeked 로 답을 받는다) ──
+  const peekWaits = new Map<string, (r: any) => void>();
+  const peekSummary = () => {
+    const party = companion.party.map((p: any) => p.fighter).filter(Boolean);
+    return {
+      egg: !companion.party[0]?.fighter,
+      party: party.map((f: any) => ({ name: nameOf(f.megaID ?? f.speciesID), spriteID: f.megaID ?? f.speciesID, shiny: !!f.shiny, level: f.profile.level, moves: f.profile.moves.map((m: any) => m.name) })),
+      badges: companion.state.gymBadges, championWins: companion.state.championWins,
+      wins: companion.state.battleWins, losses: companion.state.battleLosses, dex: companion.dexEntries.length,
+    };
+  };
+  async function peek(to: string) {
+    if (!sock?.connected) return { error: "서버에 연결되어 있지 않습니다" };
+    const req = crypto.randomUUID();
+    const r: any = await new Promise((resolve) => {
+      const timer = setTimeout(() => { peekWaits.delete(req); resolve({ error: "서버가 답하지 않습니다" }); }, 8000);
+      peekWaits.set(req, (d) => { clearTimeout(timer); peekWaits.delete(req); resolve(d); });
+      sock!.emit("ptm:peek", { to: String(to), req });
+    });
+    const d: any = cleanPeek(r);
+    if (!d.error) for (const f of d.party ?? []) f.types = await api.pokemonDetails(f.spriteID).then((x: any) => x.types).catch(() => []);
+    return d;
+  }
+
+  // ── 관리자 기기 기능 (관리자 + 승인된 기기만) ──
+  const planPath = path.join(dir, "spray-plans.json");
+  let sprayPlans: { id: string; at: number; daily: boolean }[] = readJSON(planPath, []).filter((x: any) => typeof x?.id === "string" && Number.isFinite(x.at));
+  const savePlans = () => {
+    sprayPlans.sort((a, b) => a.at - b.at);
+    fs.writeFileSync(planPath, JSON.stringify(sprayPlans));
+    pushState();
+  };
+  const spray = () => (canSpray() ? ask("ptm:spray", {}) : { error: "사탕을 뿌릴 수 없는 PC입니다" });
+  let planBusy = false;
+  async function runPlans() {
+    if (!canSpray() || planBusy) return;
+    planBusy = true;
+    try {
+      let changed = false;
+      for (const plan of sprayPlans.filter((x) => x.at <= Date.now())) {
+        const late = Date.now() - plan.at > PLAN_LATE_MS;
+        if (!late) {
+          if (!sock?.connected) continue; // 붙으면 다음 확인 때 뿌린다
+          const r = await spray();
+          osNotify(r.error ? `🍬 예약한 사탕을 뿌리지 못했어요: ${r.error}` : `🍬 예약한 사탕을 ${r.to ?? 0}명에게 뿌렸어요`);
+        }
+        if (plan.daily) while (plan.at <= Date.now()) plan.at += DAY_MS;
+        else sprayPlans = sprayPlans.filter((x) => x !== plan);
+        changed = true;
+      }
+      if (changed) savePlans();
+    } finally {
+      planBusy = false;
+    }
+  }
+  const planTimer = setInterval(runPlans, 30_000);
+  planTimer.unref?.();
+
+  // ── 화면 상태 ──
+  function fighterView(f: any) {
+    return {
+      id: f.id,
+      name: nameOf(f.megaID ?? f.speciesID),
+      speciesID: f.speciesID,
+      spriteID: f.megaID ?? f.speciesID,
+      shiny: !!f.shiny,
+      level: f.profile.level,
+      moves: f.profile.moves.map((m: any) => m.name),
+      customized: f.profile.movesCustomized === true,
+      isActive: !!f.isActive,
+    };
+  }
+  function companionView() {
+    const a = companion.state.active;
+    const nextGym = companion.nextGym;
+    return {
+      balance: companion.balance,
+      canBattle: companion.battleFighters.length > 0,
+      active: a
+        ? {
+          name: nameOf(companion.currentSpeciesID),
+          speciesID: companion.currentSpeciesID,
+          spriteID: companion.currentMegaID ?? companion.currentSpeciesID,
+          shiny: !!a.isShiny,
+          level: a.profile?.level ?? null,
+          graduated: !!a.graduated,
+          nature: NATURE_KO[a.nature] ?? null,
+          rarity: RARITY_KO[a.rarity] ?? null,
+          stageLabel: a.graduated ? "졸업 · 계속 함께해요" : `${a.stageIndex + 1} / ${a.totalForms}단계`,
+          progress: companion.progress,
+        }
+        : null,
+      egg: a ? null : {
+        tier: EGG_LABEL[String(companion.state.eggTier)] ?? "보통 알",
+        progress: companion.eggProgress,
+      },
+      eggs: EGG_TIERS.map((tier: any) => ({
+        tier, label: EGG_LABEL[String(tier)], desc: EGG_DESC[String(tier)], price: companion.eggPrice(tier), canBuy: companion.canBuyEgg(tier),
+      })),
+      party: companion.party.filter((p: any) => p.fighter).map((p: any) => ({
+        key: p.key, ...fighterView(p.fighter), main: p.key === "main",
+        battle: companion.isShown(p.key, "battle"), widget: companion.isShown(p.key, "widget"),
+      })),
+      partners: companion.partnerCandidates.map((f: any) => ({ id: f.id, name: nameOf(f.megaID ?? f.speciesID), level: f.profile.level })),
+      storedCount: companion.storedFighters.length,
+      items: Object.entries(ITEM_INFO).map(([kind, info]) => ({
+        kind, label: info.label, emoji: info.emoji, desc: info.desc, count: companion.itemCount(kind),
+        price: NOT_SOLD.has(kind) ? null : companion.price(kind),
+        canBuy: !NOT_SOLD.has(kind) && companion.canBuy(kind),
+      })),
+      record: {
+        wins: companion.state.battleWins, losses: companion.state.battleLosses,
+        badges: companion.state.gymBadges, gyms: GYMS.length,
+        nextGym: companion.state.gymBadges < GYMS.length ? { id: nextGym.id, type: TYPE_KO[nextGym.type] ?? nextGym.type, level: nextGym.level } : null,
+        championOpen: companion.championOpen, championLevel: companion.championLevel,
+        championWins: companion.state.championWins, championRewardReady: companion.championRewardReady,
+        wildLeft: companion.wildRewardsLeft, wildReward: companion.wildReward,
+      },
+      dex: companion.dexEntries.map((e: any) => ({
+        id: e.id, speciesID: e.finalID, name: nameOf(e.finalID), rarity: RARITY_KO[e.rarity] ?? e.rarity,
+        shiny: !!e.isShiny, nature: NATURE_KO[e.nature] ?? null,
+        kind: e.releasedAt !== undefined ? "놓아줌" : e.storedMon ? "보관" : "졸업",
+      })),
+    };
+  }
   function snapshot() {
     return {
-      status, error, me, presence, lives,
+      conn: { status: connStatus, error: connError },
+      auth, canSpray: canSpray(), silent: silentManual, pcHidden: pcHidden(),
+      presence, lives,
       battle: relay?.state() ?? null,
       configured: !!(config.url && config.token),
       companion: companionView(),
+      sprayPlans: canSpray() ? sprayPlans : [],
     };
   }
 
-  // 대전 팀 = 파티에서 배틀 표시를 켠 개체(최대 3, 앞이 선봉)
-  const myTeam = () => companion.battleTeam();
-
-  return {
-    snapshot,
-    connect,
-    disconnect,
-    companion: () => companionView(),
-    buyEgg(tier: string | null) {
-      if (!EGG_TIERS.includes(tier as any)) return { error: "없는 알입니다" };
-      return companion.buyEgg(tier) ? { ok: true } : { error: "토큰이 부족하거나 지금은 살 수 없습니다" };
+  // ── 화면에서 부르는 동작 (이름표에 있는 것만 허용) ──
+  const ACTS: Record<string, (...args: any[]) => any> = {
+    setTeam: (ids: string[]) => { companion.setTeam(Array.isArray(ids) ? ids.map(String) : []); return { ok: true }; },
+    makeMain: (id: string) => (companion.makeMain(String(id)) ? { ok: true } : { error: "메인으로 바꿀 수 없습니다" }),
+    returnToEgg: () => (companion.returnToEgg() ? { ok: true } : { error: "지금은 알로 돌아갈 수 없어요" }),
+    setInTeam: (key: string, on: boolean) => {
+      if (on && !companion.isShown(String(key), "battle") && companion.battleFighters.length >= 3) return { error: "대전 팀은 최대 3마리입니다" };
+      companion.setShown(String(key), "battle", on === true);
+      return { ok: true };
     },
-    setInTeam(key: string, on: boolean) {
-      // 지금 꺼져 있는 개체를 켜려는데 이미 3마리면 막는다
-      if (on && !companion.isShown(key, "battle") && companion.battleFighters.length >= 3) {
-        return { error: "대전 팀은 최대 3마리입니다" };
+    setInWidget: (key: string, on: boolean) => { companion.setShown(String(key), "widget", on === true); return { ok: true }; },
+    buyEgg: (tier: string | null) => (EGG_TIERS.includes(tier as any) && companion.buyEgg(tier) ? { ok: true } : { error: "토큰이 부족하거나 지금은 살 수 없습니다" }),
+    buyItem: (kind: string, count = 1) => {
+      if (!ITEM_INFO[kind] || NOT_SOLD.has(kind) || !Number.isInteger(count) || count < 1) return { error: "살 수 없는 물건입니다" };
+      return companion.buy(kind, count) ? { ok: true } : { error: "토큰이 부족합니다" };
+    },
+    useCandy: (count = 1) => {
+      const r = companion.useRareCandy(Number.isInteger(count) ? count : 1);
+      return r === "unavailable" || !r ? { error: "지금은 사탕을 쓸 수 없어요" } : { ok: true };
+    },
+    useMint: () => {
+      const n = companion.useMint();
+      return n ? { ok: true, nature: NATURE_KO[n] ?? n } : { error: "지금은 민트를 쓸 수 없어요" };
+    },
+    learnable: (id: string) => companion.learnableMoves(String(id)),
+    teach: (id: string, move: string, slot: number | null) =>
+      companion.teachMove(String(id), String(move), Number.isInteger(slot) ? slot : null).then((ok: boolean) => (ok ? { ok: true } : { error: "기술을 가르칠 수 없어요" })),
+    resetMoves: (id: string) => companion.resetMoves(String(id)).then((ok: boolean) => (ok ? { ok: true } : { error: "되돌릴 기술이 없어요" })),
+    wild: () => localBattle("wild"),
+    gym: () => localBattle("gym"),
+    watch: (id: string) => (relay ? relay.watch(String(id)) : { error: "서버에 연결되어 있지 않습니다" }),
+    moveNames: () => api.moveNamesKo(),
+    speciesNames: async (ids: number[]) => {
+      const out: Record<number, string> = {};
+      for (const id of (Array.isArray(ids) ? ids : []).filter((x) => Number.isInteger(x) && x > 0 && x <= 1025).slice(0, 12)) {
+        out[id] = (await speciesName(id)) ?? `#${id}`;
       }
-      companion.setShown(String(key), "battle", !!on);
+      return out;
+    },
+    peek: (to: string) => peek(to),
+    devices: () => (canSpray() ? ask("ptm:devices", {}) : { error: "관리자 기기만 볼 수 있습니다" }),
+    approveDevice: (id: string, name: string) => (canSpray() ? ask("ptm:approve", { id: String(id), name: String(name ?? "").slice(0, 30) }) : { error: "관리자 기기만 할 수 있습니다" }),
+    revokeDevice: (id: string) => (canSpray() ? ask("ptm:revoke", { id: String(id) }) : { error: "관리자 기기만 할 수 있습니다" }),
+    forgetDevice: (id: string) => (canSpray() ? ask("ptm:forget", { id: String(id) }) : { error: "관리자 기기만 할 수 있습니다" }),
+    spray: () => spray(),
+    claimCandy: (id: string) => claimCandy(String(id)),
+    addSprayPlan: (at: number, daily: boolean) => {
+      if (!canSpray()) return { error: "사탕을 뿌릴 수 없는 PC입니다" };
+      if (!Number.isFinite(at) || at <= Date.now() || at > Date.now() + 60 * DAY_MS) return { error: "지금 이후 60일 안의 시간을 고르세요" };
+      if (sprayPlans.length >= 20) return { error: "예약은 20개까지입니다" };
+      sprayPlans.push({ id: crypto.randomUUID(), at: Math.floor(at), daily: daily === true });
+      savePlans();
       return { ok: true };
     },
-    makeMain(id: string) { return companion.makeMain(String(id)) ? { ok: true } : { error: "메인으로 바꿀 수 없습니다" }; },
-    setPartners(ids: string[]) { companion.setTeam(Array.isArray(ids) ? ids.map(String) : []); return { ok: true }; },
-    useRareCandy() {
-      if (companion.itemCount("rareCandy") < 1) return { error: "이상한 사탕이 없어요" };
-      companion.useRareCandy(1);
-      return { ok: true };
-    },
-    sprite: (id: number, shiny: boolean, back: boolean) => assets.sprite(Number(id), !!shiny, !!back),
-    speciesName: (id: number) => assets.speciesName(Number(id)),
-    async challenge(to: string, foeName: string) {
+    removeSprayPlan: (id: string) => { sprayPlans = sprayPlans.filter((x) => x.id !== String(id)); savePlans(); return { ok: true }; },
+    setSilent: (on: boolean) => { setSilentPersist(on === true); return { ok: true }; },
+    surrender: () => relay?.surrender(),
+    leave: () => relay?.leave(),
+    challenge: async (to: string, foeName: string) => {
       if (!relay) return { error: "서버에 연결되어 있지 않습니다" };
       try {
         const team = await myTeam();
@@ -314,7 +539,7 @@ export function createPotomonService(opts: {
         return await relay.challenge(String(to), String(foeName ?? ""), team);
       } catch { return { error: "내 포켓몬 정보를 불러오지 못했습니다(네트워크)" }; }
     },
-    async respond(accept: boolean) {
+    respond: async (accept: boolean) => {
       if (!relay) return { error: "서버에 연결되어 있지 않습니다" };
       try {
         const team = accept ? await myTeam() : null;
@@ -322,11 +547,29 @@ export function createPotomonService(opts: {
         return await relay.respond(!!accept, team);
       } catch { return relay.respond(false, null); }
     },
-    watch: (id: string) => (relay ? relay.watch(String(id)) : { error: "서버에 연결되어 있지 않습니다" }),
+    chat: (text: string) => relay?.chat(text, auth.name || "나"),
+  };
+  async function speciesName(id: number): Promise<string | null> {
+    return assets.speciesName(id);
+  }
+
+  return {
+    snapshot,
+    pcHidden,
+    connect,
+    disconnect,
+    /** 화면 이름표에 있는 동작만 실행한다 */
+    act(name: string, args: unknown[]): any {
+      if (!Object.hasOwn(ACTS, name)) return { error: "없는 동작입니다" };
+      try { return ACTS[name](...(args as any[])); }
+      catch (e) { return { error: (e as Error).message || "처리하지 못했습니다" }; }
+    },
+    sprite: (id: number, shiny: boolean, back: boolean) => assets.sprite(Number(id), !!shiny, !!back),
+    speciesName,
     choose: (move: number) => relay?.choose(move),
-    chat: (text: string) => relay?.chat(text, me?.name || "나"),
-    surrender: () => relay?.surrender(),
-    leave: () => relay?.leave(),
+    chatLine: (text: string) => relay?.chat(text, auth.name || "나"),
+    peek,
+    scanNow: scanOnce,
   };
 }
 
@@ -335,20 +578,14 @@ export type PotomonService = ReturnType<typeof createPotomonService>;
 // 렌더러 요청을 서비스에 연결한다 (main.ts 에서 한 번 부른다)
 export function registerPotomonIpc(ipcMain: { handle: Function; on: Function }, svc: PotomonService) {
   ipcMain.handle("potomon:state", () => svc.snapshot());
+  ipcMain.handle("potomon:hidden-pc", () => svc.pcHidden());
   ipcMain.handle("potomon:connect", (_e: unknown, name: string) => svc.connect(String(name ?? "")));
   ipcMain.handle("potomon:disconnect", () => svc.disconnect());
+  ipcMain.handle("potomon:act", (_e: unknown, name: string, ...args: unknown[]) => svc.act(String(name), args));
   ipcMain.handle("potomon:sprite", (_e: unknown, id: number, shiny: boolean, back: boolean) => svc.sprite(id, shiny, back));
   ipcMain.handle("potomon:species-name", (_e: unknown, id: number) => svc.speciesName(id));
-  ipcMain.handle("potomon:buy-egg", (_e: unknown, tier: string | null) => svc.buyEgg(tier));
-  ipcMain.handle("potomon:set-in-team", (_e: unknown, key: string, on: boolean) => svc.setInTeam(key, on));
-  ipcMain.handle("potomon:make-main", (_e: unknown, id: string) => svc.makeMain(id));
-  ipcMain.handle("potomon:set-partners", (_e: unknown, ids: string[]) => svc.setPartners(ids));
-  ipcMain.handle("potomon:use-candy", () => svc.useRareCandy());
-  ipcMain.handle("potomon:challenge", (_e: unknown, to: string, foeName: string) => svc.challenge(to, foeName));
-  ipcMain.handle("potomon:respond", (_e: unknown, accept: boolean) => svc.respond(accept));
-  ipcMain.handle("potomon:watch", (_e: unknown, id: string) => svc.watch(id));
   ipcMain.on("potomon:choose", (_e: unknown, move: number) => svc.choose(move));
-  ipcMain.on("potomon:chat", (_e: unknown, text: string) => svc.chat(text));
-  ipcMain.on("potomon:surrender", () => svc.surrender());
-  ipcMain.on("potomon:leave", () => svc.leave());
+  ipcMain.on("potomon:chat", (_e: unknown, text: string) => svc.chatLine(text));
+  ipcMain.on("potomon:surrender", () => svc.act("surrender", []));
+  ipcMain.on("potomon:leave", () => svc.act("leave", []));
 }

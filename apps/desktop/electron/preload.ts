@@ -670,25 +670,21 @@ export type DesktopApi = {
 };
 
 // 포켓몬 대전 탭 (electron/potomon/service.ts 와 짝)
+// 포켓몬 게임 탭 (electron/potomon/service.ts 와 짝). 동작은 act(이름, ...인자) 하나로 부른다(서버가 이름표를 확인한다).
 export type PotomonBridge = {
   state: () => Promise<any>;
   connect: (name: string) => Promise<any>;
   disconnect: () => Promise<any>;
-  buyEgg: (tier: string | null) => Promise<any>;
-  setInTeam: (key: string, on: boolean) => Promise<any>;
-  makeMain: (id: string) => Promise<any>;
-  setPartners: (ids: string[]) => Promise<any>;
-  useCandy: () => Promise<any>;
+  act: (name: string, ...args: unknown[]) => Promise<any>;
+  /** 숨김 IP PC 인지 (이 PC 에서는 게임을 보이지 않는다) */
+  hiddenPc: () => Promise<boolean>;
   sprite: (speciesID: number, shiny: boolean, back: boolean) => Promise<string | null>;
   speciesName: (speciesID: number) => Promise<string | null>;
-  challenge: (to: string, foeName: string) => Promise<any>;
-  respond: (accept: boolean) => Promise<any>;
-  watch: (id: string) => Promise<any>;
   choose: (move: number) => void;
   chat: (text: string) => void;
   surrender: () => void;
   leave: () => void;
-  /** 서버·대전 이벤트 구독. 해제 함수를 돌려준다. */
+  /** 서버·성장·대전 이벤트 구독. 해제 함수를 돌려준다. */
   onEvent: (cb: (ev: string, data: any) => void) => () => void;
 };
 
@@ -1022,16 +1018,10 @@ const api: DesktopApi = {
     state: () => ipcRenderer.invoke("potomon:state"),
     connect: (name) => ipcRenderer.invoke("potomon:connect", name),
     disconnect: () => ipcRenderer.invoke("potomon:disconnect"),
-    buyEgg: (tier) => ipcRenderer.invoke("potomon:buy-egg", tier),
-    setInTeam: (key, on) => ipcRenderer.invoke("potomon:set-in-team", key, on),
-    makeMain: (id) => ipcRenderer.invoke("potomon:make-main", id),
-    setPartners: (ids) => ipcRenderer.invoke("potomon:set-partners", ids),
-    useCandy: () => ipcRenderer.invoke("potomon:use-candy"),
+    act: (name, ...args) => ipcRenderer.invoke("potomon:act", name, ...args),
+    hiddenPc: () => ipcRenderer.invoke("potomon:hidden-pc"),
     sprite: (speciesID, shiny, back) => ipcRenderer.invoke("potomon:sprite", speciesID, shiny, back),
     speciesName: (speciesID) => ipcRenderer.invoke("potomon:species-name", speciesID),
-    challenge: (to, foeName) => ipcRenderer.invoke("potomon:challenge", to, foeName),
-    respond: (accept) => ipcRenderer.invoke("potomon:respond", accept),
-    watch: (id) => ipcRenderer.invoke("potomon:watch", id),
     choose: (move) => ipcRenderer.send("potomon:choose", move),
     chat: (text) => ipcRenderer.send("potomon:chat", text),
     surrender: () => ipcRenderer.send("potomon:surrender"),

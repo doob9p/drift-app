@@ -56,6 +56,7 @@ import {
   type ProjectsRailController,
 } from "./claude-projects-rail.js";
 import { mountPotomonTab, type PotomonTab } from "./potomon-tab.js";
+import { mountPotomonWidget } from "./potomon-widget.js";
 import type {
   BoardFocus,
   BoardPersistedState,
@@ -4748,13 +4749,23 @@ function isPotomonUnlocked(): boolean {
   return potomonUnlocked;
 }
 
+/** 숨김 IP PC 인지 (main 이 이 PC 의 IP 로 정한다). 숨김 PC 에서는 탭·위젯을 보이지 않는다. */
+let potomonPcHidden = false;
+
 function setPotomonUnlocked(unlocked: boolean): void {
   potomonUnlocked = unlocked;
   const btn = document.getElementById("rail-potomon");
   if (!btn) return;
-  btn.classList.toggle("hidden", !unlocked);
-  btn.toggleAttribute("hidden", !unlocked);
+  const show = unlocked && !potomonPcHidden;
+  btn.classList.toggle("hidden", !show);
+  btn.toggleAttribute("hidden", !show);
+  window.dispatchEvent(new Event("potomon-visibility"));
 }
+
+void window.cursorTerm.potomon.hiddenPc().then((hidden) => {
+  potomonPcHidden = hidden;
+  setPotomonUnlocked(potomonUnlocked);
+});
 
 function wirePotomonEasterEgg(): void {
   const brand = document.getElementById("rail-brand");
@@ -4779,9 +4790,14 @@ function wirePotomonEasterEgg(): void {
 }
 
 wirePotomonEasterEgg();
+mountPotomonWidget({
+  // Decorative only (Patchbay-style). Hide while the game tab is open.
+  canShow: () =>
+    isPotomonUnlocked() && !potomonPcHidden && activeNav !== "potomon",
+});
 
 function setNav(id: NavId): void {
-  if (id === "potomon" && !isPotomonUnlocked()) return;
+  if (id === "potomon" && (!isPotomonUnlocked() || potomonPcHidden)) return;
   if (id === "settings") {
     if (settingsModalOpen) closeSettingsModal();
     else openSettingsModal();
@@ -4804,14 +4820,17 @@ function setNav(id: NavId): void {
   els.meetingStage.classList.toggle("hidden", !meetings);
   els.potomonStage.classList.toggle("hidden", !potomon);
   if (potomon) (potomonTab ??= mountPotomonTab(els.potomonStage)).show();
-  document.getElementById("main-stage")?.classList.toggle("mode-meetings", meetings);
+  const mainStage = document.getElementById("main-stage");
+  mainStage?.classList.toggle("mode-meetings", meetings);
+  mainStage?.classList.toggle("mode-potomon", potomon);
+  window.dispatchEvent(new Event("potomon-visibility"));
   if (id === "files") void syncFilesPanel(true);
   if (id === "flows") void refreshFlowList();
   if (id === "projects") void projectsRail?.refresh();
   if (meetings) {
     void refreshMeetingList();
     syncMeetingStageEmpty();
-  } else {
+  } else if (!potomon) {
     requestAnimationFrame(() => refitTerminals());
   }
   refreshStatusStrip();

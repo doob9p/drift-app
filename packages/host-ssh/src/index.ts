@@ -195,6 +195,11 @@ export interface SshPtyBackend {
       onChunk?: (chunk: string) => void;
       abortSignal?: AbortSignal;
       onStdin?: (write: (data: string) => void) => void;
+      /**
+       * `login` (default): TTY + login shell so flow steps get aliases/rc.
+       * `plain`: no TTY, bare `cd; cmd` — for Files listing and other parsed output.
+       */
+      shell?: "login" | "plain";
     }
   ): Promise<ExecResult>;
   getCwd(): Promise<string>;
@@ -415,7 +420,8 @@ export function createSshPty(
         execOpts?.stdin,
         execOpts?.onChunk,
         execOpts?.abortSignal,
-        execOpts?.onStdin
+        execOpts?.onStdin,
+        execOpts?.shell
       );
     },
     async getCwd() {
@@ -1426,15 +1432,19 @@ function runSshExec(
   stdin?: string | Buffer,
   onChunk?: (chunk: string) => void,
   abortSignal?: AbortSignal,
-  onStdin?: (write: (data: string) => void) => void
+  onStdin?: (write: (data: string) => void) => void,
+  shell: "login" | "plain" = "login"
 ): Promise<ExecResult> {
-  const remote = wrapRemoteLoginCommand(cwd || "~", command);
+  const useLogin = shell !== "plain";
+  const remote = useLogin
+    ? wrapRemoteLoginCommand(cwd || "~", command)
+    : `cd ${shellQuote(cwd || "~")} 2>/dev/null; ${command}`;
   const askpass = createNonMuxAskpass(password);
   const passwordAuth = Boolean(askpass);
-  // TTY required so login-shell rc/aliases load cleanly (same as `ssh host`).
+  // Login/TTY: flow steps need aliases/rc. Plain: Files ls and parsed helpers.
   const base = buildSshArgs(
     { ...session, startDir: undefined },
-    { tty: true, batch: !passwordAuth }
+    { tty: useLogin, batch: !passwordAuth }
   );
   if (passwordAuth) {
     pushPasswordAuthOptions(base, {

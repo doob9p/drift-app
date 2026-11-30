@@ -1158,7 +1158,8 @@ function createSshPty(session, opts) {
         execOpts == null ? void 0 : execOpts.stdin,
         execOpts == null ? void 0 : execOpts.onChunk,
         execOpts == null ? void 0 : execOpts.abortSignal,
-        execOpts == null ? void 0 : execOpts.onStdin
+        execOpts == null ? void 0 : execOpts.onStdin,
+        execOpts == null ? void 0 : execOpts.shell
       );
     },
     async getCwd() {
@@ -1949,14 +1950,15 @@ function wrapRemoteLoginCommand(cwd, command) {
   const quoted = shellQuote(body);
   return `if [ -n "\${SHELL:-}" ] && [ -x "$SHELL" ]; then exec "$SHELL" -lic ${quoted}; elif [ -x /bin/zsh ]; then exec /bin/zsh -lic ${quoted}; else exec /bin/bash -lic ${quoted}; fi`;
 }
-function runSshExec(session, command, cwd, timeoutMs = 6e4, password, stdin, onChunk, abortSignal, onStdin) {
+function runSshExec(session, command, cwd, timeoutMs = 6e4, password, stdin, onChunk, abortSignal, onStdin, shell = "login") {
   var _a;
-  const remote = wrapRemoteLoginCommand(cwd || "~", command);
+  const useLogin = shell !== "plain";
+  const remote = useLogin ? wrapRemoteLoginCommand(cwd || "~", command) : `cd ${shellQuote(cwd || "~")} 2>/dev/null; ${command}`;
   const askpass = createNonMuxAskpass(password);
   const passwordAuth = Boolean(askpass);
   const base = buildSshArgs(
     { ...session },
-    { tty: true, batch: !passwordAuth }
+    { tty: useLogin, batch: !passwordAuth }
   );
   if (passwordAuth) {
     pushPasswordAuthOptions(base, {
@@ -16421,6 +16423,98 @@ function createAssets(api) {
   }
   return { speciesName, sprite };
 }
+const SCAN_INTERVAL_MS = 6e4;
+const CANDY_SHOW_MS = 45e3;
+const PLAN_LATE_MS = 10 * 6e4;
+const DAY_MS = 24 * 60 * 6e4;
+const LANG = "ko";
+const EGG_LABEL = { null: "보통 알", uncommon: "희귀 알", rare: "레어 알" };
+const EGG_DESC = {
+  null: "지금 포켓몬은 보관하고 새 알을 품어요.",
+  uncommon: "지금 포켓몬은 보관하고 희귀 이상이 확정으로 나오는 알을 받아요.",
+  rare: "지금 포켓몬은 보관하고 레어 이상이 확정으로 나오는 알을 받아요."
+};
+const ITEM_INFO = {
+  rareCandy: { label: "이상한 사탕", sprite: "rare-candy", emoji: "🍬", desc: "메인 포켓몬의 경험치를 5천만 올려 줘요. 여러 개를 한 번에 쓸 수 있어요." },
+  mint: { label: "민트", sprite: null, emoji: "🌿", desc: "메인 포켓몬의 성격을 무작위로 바꿔 줘요." },
+  shinyCharm: { label: "이로치 부적", sprite: "shiny-charm", emoji: "✨", desc: "갖고만 있어도 이로치가 태어날 확률이 올라가요(1/64 → 1/48). 한 번만 살 수 있어요." },
+  technicalMachine: { label: "기술머신", sprite: "tm-normal", emoji: "💿", desc: "포켓몬이 배울 수 있는 기술 하나를 골라 가르쳐요." },
+  moveReset: { label: "기술 리셋권", sprite: "heart-scale", emoji: "🔄", desc: "기술머신으로 넣은 기술을 지우고 기본 기술로 되돌려요." }
+};
+const NOT_SOLD = /* @__PURE__ */ new Set(["rareCandy"]);
+const RARITY_KO = { common: "보통", uncommon: "희귀", rare: "레어", legendary: "전설" };
+const NATURE_KO = {
+  hardy: "노력",
+  lonely: "외로움",
+  brave: "용감",
+  adamant: "고집",
+  naughty: "개구쟁이",
+  bold: "대담",
+  docile: "온순",
+  relaxed: "무사태평",
+  impish: "장난꾸러기",
+  lax: "촐랑",
+  timid: "겁쟁이",
+  hasty: "성급",
+  serious: "성실",
+  jolly: "명랑",
+  naive: "천진난만",
+  modest: "조심",
+  mild: "의젓",
+  quiet: "냉정",
+  bashful: "수줍음",
+  rash: "덜렁",
+  calm: "차분",
+  gentle: "얌전",
+  sassy: "건방",
+  careful: "신중",
+  quirky: "변덕"
+};
+const TYPE_KO = {
+  normal: "노말",
+  fire: "불꽃",
+  water: "물",
+  electric: "전기",
+  grass: "풀",
+  ice: "얼음",
+  fighting: "격투",
+  poison: "독",
+  ground: "땅",
+  flying: "비행",
+  psychic: "에스퍼",
+  bug: "벌레",
+  rock: "바위",
+  ghost: "고스트",
+  dragon: "드래곤",
+  dark: "악",
+  steel: "강철",
+  fairy: "페어리"
+};
+const rewardText = (r) => `${Object.entries(r).map(([k, n]) => {
+  var _a;
+  return `${((_a = ITEM_INFO[k]) == null ? void 0 : _a.label) ?? k} ${n}개`;
+}).join(", ")} 받음`;
+const fmtTokens = (n) => n >= 1e6 ? `${Math.round(n / 1e5) / 10}M` : String(n);
+function cleanPeek(r) {
+  if (!r || r.error || !Array.isArray(r.party)) return { error: typeof (r == null ? void 0 : r.error) === "string" ? r.error.slice(0, 200) : "정보를 받지 못했습니다" };
+  const n = (v, max = 1e9) => Number.isFinite(v) ? Math.min(max, Math.max(0, Math.floor(v))) : 0;
+  return {
+    egg: r.egg === true,
+    badges: n(r.badges, GYMS.length),
+    championWins: n(r.championWins),
+    wins: n(r.wins),
+    losses: n(r.losses),
+    dex: n(r.dex),
+    party: r.party.slice(0, MAX_PARTNERS + 1).map((f) => ({
+      name: String((f == null ? void 0 : f.name) ?? "?").slice(0, 30),
+      spriteID: n(f == null ? void 0 : f.spriteID, 99999),
+      shiny: (f == null ? void 0 : f.shiny) === true,
+      level: n(f == null ? void 0 : f.level, 100),
+      moves: (Array.isArray(f == null ? void 0 : f.moves) ? f.moves : []).slice(0, 4).map((m) => String(m).slice(0, 40))
+    }))
+  };
+}
+const BATTLE_HIDDEN_IPS = ["192.168.0.2"];
 function readConfig(env = process.env) {
   return {
     url: env.DRIFT_POTOMON_URL || null,
@@ -16428,14 +16522,12 @@ function readConfig(env = process.env) {
     token: env.DRIFT_POTOMON_TOKEN || null
   };
 }
-const SCAN_INTERVAL_MS = 6e4;
-const EGG_LABEL = { null: "보통 알", uncommon: "희귀 알", rare: "레어 알" };
 function createPotomonService(opts) {
-  var _a;
+  var _a, _b;
   const { appVersion, send: send2 } = opts;
   const config = opts.config ?? readConfig();
   const dir = path__namespace.join(opts.dataDir, "potomon");
-  fs__namespace.mkdirSync(dir, { recursive: true });
+  fs__namespace.mkdirSync(path__namespace.join(dir, "sprites"), { recursive: true });
   const api = createPokeAPI({ fetch: globalThis.fetch, cacheDir: path__namespace.join(dir, "pokeapi"), isMega });
   const assets = createAssets(api);
   const companion = createCompanion({ provider: api, path: path__namespace.join(dir, "companion-state.json"), keepsGraduate: true, mega });
@@ -16443,6 +16535,22 @@ function createPotomonService(opts) {
     roots: defaultRoots({ env: process.env, homedir: os__namespace.homedir(), platform: process.platform }),
     cachePath: path__namespace.join(dir, "usage-cache.json")
   });
+  const settingsPath2 = path__namespace.join(dir, "settings.json");
+  const readJSON = (p, fallback) => {
+    try {
+      return JSON.parse(fs__namespace.readFileSync(p, "utf8"));
+    } catch {
+      return fallback;
+    }
+  };
+  let silentManual = readJSON(settingsPath2, { silent: false }).silent === true;
+  const pcHidden = () => Object.values(os__namespace.networkInterfaces()).flat().some((a) => a && a.family === "IPv4" && !a.internal && BATTLE_HIDDEN_IPS.includes(a.address));
+  const silentOn = () => silentManual || pcHidden();
+  const setSilentPersist = (on2) => {
+    silentManual = on2;
+    fs__namespace.writeFileSync(settingsPath2, JSON.stringify({ silent: on2 }));
+    pushState();
+  };
   const cursorPath = path__namespace.join(dir, "usage-cursor.json");
   const readCursor = () => {
     try {
@@ -16475,67 +16583,41 @@ function createPotomonService(opts) {
   const scanTimer = setInterval(scanOnce, SCAN_INTERVAL_MS);
   (_a = scanTimer.unref) == null ? void 0 : _a.call(scanTimer);
   void scanOnce();
-  function fighterView(f) {
-    return {
-      id: f.id,
-      name: companion.speciesName(f.megaID ?? f.speciesID),
-      speciesID: f.speciesID,
-      spriteID: f.megaID ?? f.speciesID,
-      shiny: !!f.shiny,
-      level: f.profile.level,
-      moves: f.profile.moves.map((m) => m.name)
-    };
-  }
-  function companionView() {
-    var _a2;
-    const a = companion.state.active;
-    const party = companion.party.filter((p) => p.fighter).map((p) => ({ key: p.key, ...fighterView(p.fighter), main: p.key === "main", inTeam: companion.isShown(p.key, "battle") }));
-    return {
-      balance: companion.balance,
-      rareCandy: companion.itemCount("rareCandy"),
-      active: a ? {
-        name: companion.speciesName(companion.currentSpeciesID),
-        speciesID: companion.currentSpeciesID,
-        spriteID: companion.currentMegaID ?? companion.currentSpeciesID,
-        shiny: !!a.isShiny,
-        level: ((_a2 = a.profile) == null ? void 0 : _a2.level) ?? null,
-        graduated: !!a.graduated,
-        stageLabel: a.graduated ? "졸업 · 계속 함께해요" : `${a.stageIndex + 1} / ${a.totalForms}단계`,
-        progress: companion.progress
-      } : null,
-      egg: a ? null : {
-        tier: EGG_LABEL[String(companion.state.eggTier)] ?? "보통 알",
-        progress: companion.eggProgress
-      },
-      eggs: EGG_TIERS.map((tier) => ({
-        tier,
-        label: EGG_LABEL[String(tier)],
-        price: companion.eggPrice(tier),
-        canBuy: companion.canBuyEgg(tier)
-      })),
-      party
-    };
-  }
+  const osNotify = (body) => {
+    if (!silentOn() && electron.Notification.isSupported()) new electron.Notification({ title: "PoTomon", body, silent: true }).show();
+  };
+  const nameOf = (id) => companion.speciesName(id);
+  companion.on("hatched", (e) => {
+    emit("potomon:toast", `${nameOf(e.speciesID)} 알이 부화했어요!${e.shiny ? " ✨" : ""}`);
+    osNotify(`알이 부화했어요! ${nameOf(e.speciesID)}${e.shiny ? " ✨" : ""}`);
+  });
+  companion.on("evolved", (e) => {
+    emit("potomon:toast", `${nameOf(e.from)} → ${nameOf(e.to)} 진화!`);
+    osNotify(`${nameOf(e.from)} → ${nameOf(e.to)} 진화!`);
+  });
+  companion.on("graduated", (e) => {
+    emit("potomon:toast", `${nameOf(e.speciesID)} 졸업 → 도감에 보존!`);
+    osNotify(`${nameOf(e.speciesID)} 졸업 → 도감에 보존!`);
+  });
   let sock = null;
   let relay = null;
-  let status = "offline";
-  let error = null;
-  let me = null;
+  let connStatus = "offline";
+  let connError = null;
   let presence = [];
   let lives = [];
+  let auth = { id: "", status: "offline", admin: false, name: "" };
+  const canSpray = () => auth.admin && auth.status === "approved";
   const deviceKeyP = loadDeviceKey();
   let deviceKey = null;
+  let deviceID = "";
   const emit = (ev, data) => send2("potomon:event", { ev, data });
-  const setStatus = (next, err = null) => {
-    status = next;
-    error = err;
-    emit("potomon:status", { status, error, me, protocol: PROTOCOL_VERSION });
-  };
-  const pushCompanion = () => emit("potomon:companion", companionView());
-  companion.on("change", pushCompanion);
-  companion.on("hatched", (e) => emit("potomon:toast", `${e.name} 알이 부화했어요!`));
-  companion.on("evolved", (e) => emit("potomon:toast", `${e.fromName} → ${e.toName} 진화!`));
-  companion.on("graduated", (e) => emit("potomon:toast", `${e.name} 졸업! 계속 함께해요.`));
+  const pushState = () => emit("potomon:state", snapshot());
+  companion.on("change", pushState);
+  function setConn(next, err = null) {
+    connStatus = next;
+    connError = err;
+    pushState();
+  }
   async function loadDeviceKey() {
     const keyPath = path__namespace.join(dir, "device-key.json");
     const encAvailable = await electron.safeStorage.isAsyncEncryptionAvailable();
@@ -16574,64 +16656,87 @@ function createPotomonService(opts) {
     await saveKey(pub, privPem);
     return { pub, priv: crypto__namespace.createPrivateKey(privPem) };
   }
-  function anonymousName(pub) {
-    const id = crypto__namespace.createHash("sha256").update(Buffer.from(pub, "base64")).digest("hex").slice(0, 4);
-    return `트레이너-${id}`;
-  }
+  const anonymousName = (pub) => `트레이너-${crypto__namespace.createHash("sha256").update(Buffer.from(pub, "base64")).digest("hex").slice(0, 4)}`;
   const ask = (ev, data) => new Promise((resolve) => {
     if (!(sock == null ? void 0 : sock.connected)) return resolve({ error: "서버에 연결되어 있지 않습니다" });
     sock.timeout(8e3).emit(ev, data, (err, r) => resolve(err ? { error: "서버가 답하지 않습니다" } : r ?? { ok: true }));
   });
   async function authenticate(rawName) {
-    setStatus("checking");
     const key = deviceKey ?? (deviceKey = await deviceKeyP);
+    deviceID = crypto__namespace.createHash("sha256").update(Buffer.from(key.pub, "base64")).digest("hex").slice(0, 16);
     const name = rawName.trim().slice(0, 30) || anonymousName(key.pub);
+    auth = { ...auth, status: "checking", admin: false };
+    setConn("checking");
     const k = await ask("ptm:key", { pub: key.pub });
     if (k.error || typeof k.nonce !== "string") {
-      setStatus("error", k.error ?? "인증 키를 받지 못했습니다");
+      auth = { ...auth, status: "error" };
+      setConn("error", k.error ?? "인증 키를 받지 못했습니다");
       return false;
     }
     const sig = crypto__namespace.sign(null, Buffer.from(k.nonce, "base64"), key.priv).toString("base64");
     const r = await ask("ptm:prove", { sig });
     if (r.error) {
-      setStatus("error", r.error);
+      auth = { ...auth, status: "error" };
+      setConn("error", r.error);
       return false;
     }
-    me = { id: String(r.id), name: String(r.name ?? name), admin: r.admin === true };
+    auth = { id: String(r.id), status: String(r.status), admin: r.admin === true, name: String(r.name ?? name) };
     sock == null ? void 0 : sock.emit("hello", { name, version: appVersion });
     return true;
   }
   function connect(name) {
+    if (pcHidden()) return { error: "이 PC에서는 포켓몬 대전을 쓸 수 없어요" };
     if (!config.url || !config.token) return { error: "대전 서버 설정이 없습니다 (DRIFT_POTOMON_URL / DRIFT_POTOMON_TOKEN)" };
     if (sock) return { ok: true };
-    setStatus("connecting");
+    setConn("connecting");
     sock = lookup(config.url, {
       path: config.path,
       transports: ["websocket"],
       extraHeaders: { Authorization: `Bearer ${config.token}` },
       reconnectionDelayMax: 6e4
     });
-    relay = createRelay(sock, { ...battle }, (ev, data) => emit(ev, data));
+    relay = createRelay(sock, { ...battle }, relayNotify);
     sock.on("connect", async () => {
       const ok = await authenticate(name);
       if (ok) {
-        setStatus("online");
+        setConn("online");
         const lv = await ask("ptm:lives", {});
         if (Array.isArray(lv == null ? void 0 : lv.matches)) {
           lives = lv.matches;
-          emit("potomon:live", lives);
+          pushState();
         }
       }
     });
     sock.on("presence", (list) => {
       presence = (Array.isArray(list) ? list : []).map((p) => ({ ...p, mine: p.id === (sock == null ? void 0 : sock.id) }));
-      emit("potomon:presence", presence);
+      pushState();
     });
-    sock.on("connect_error", (e) => setStatus("error", e.message));
+    sock.on("ptm:candy", (m) => showCandy(m == null ? void 0 : m.id));
+    sock.on("ptm:peek", (_m, cb) => {
+      if (typeof cb !== "function") return;
+      if (silentOn()) return cb({ error: "볼 수 없는 PC입니다" });
+      try {
+        cb(peekSummary());
+      } catch {
+        cb({ error: "정보를 만들지 못했습니다" });
+      }
+    });
+    sock.on("ptm:peeked", (m) => {
+      var _a2;
+      return (_a2 = peekWaits.get(m == null ? void 0 : m.req)) == null ? void 0 : _a2(m.data);
+    });
+    sock.on("ptm:auth", (a) => {
+      if ((a == null ? void 0 : a.id) === deviceID) {
+        auth = { id: deviceID, status: String(a.status), admin: a.admin === true, name: String(a.name ?? "") };
+        pushState();
+      }
+    });
+    sock.on("ptm:devices-changed", () => emit("potomon:devices-changed", null));
+    sock.on("connect_error", (e) => setConn("error", e.message));
     sock.on("disconnect", () => {
       presence = [];
-      emit("potomon:presence", presence);
-      setStatus("offline");
+      auth = { ...auth, status: "offline", admin: false };
+      setConn("offline");
     });
     return { ok: true };
   }
@@ -16640,55 +16745,334 @@ function createPotomonService(opts) {
     sock.close();
     sock = null;
     relay = null;
-    me = null;
     presence = [];
-    setStatus("offline");
+    auth = { ...auth, status: "offline", admin: false };
+    setConn("offline");
     return { ok: true };
+  }
+  function relayNotify(ev, data) {
+    if (ev === "potomon:battle" && (data == null ? void 0 : data.over) && !data.dropped && !data.watch) {
+      companion.recordBattle(data.winner == null ? null : data.winner === data.side);
+    }
+    emit(ev, data);
+  }
+  const myTeam = () => companion.battleTeam();
+  let localSeq = 0;
+  async function localBattle(kind) {
+    const live = relay == null ? void 0 : relay.state();
+    if (live && !live.watch && !live.over) return { error: "대전 중입니다" };
+    const team = await myTeam();
+    if (!team.length) return { error: "출전할 포켓몬이 없습니다(파티에서 배틀 표시를 켜세요)" };
+    let mine = team;
+    let foe;
+    let foeName;
+    let gym = null;
+    let champ = false;
+    if (kind === "wild") {
+      mine = team.slice(0, 1);
+      foe = [await companion.wildCard(mine[0].level)];
+      const names = await api.species(foe[0].speciesID).then((sp) => collectNames(sp.names)).catch(() => null);
+      foeName = `야생 ${names ? resolveName(names, LANG) : `#${foe[0].speciesID}`}`;
+    } else if (companion.championOpen) {
+      champ = true;
+      foe = await companion.championTeam();
+      foeName = `챔피언 리그 Lv.${companion.championLevel}`;
+    } else {
+      gym = companion.nextGym;
+      foe = await companion.gymTeam(gym);
+      foeName = `${gym.id}번 체육관 관장 (${TYPE_KO[gym.type] ?? gym.type})`;
+    }
+    const r = simulate(mine, foe, crypto__namespace.randomBytes(8).readBigUInt64BE());
+    const won = r.winner == null ? null : r.winner === "a";
+    let note = null;
+    if (won && kind === "wild") {
+      const t = companion.recordWildWin();
+      note = t ? `💰 ${fmtTokens(t)} 토큰을 얻었어요 (오늘 ${companion.wildRewardsLeft}번 더)` : "오늘 야생 보상은 다 받았어요";
+    } else if (won && champ) {
+      const rw = companion.recordChampionWin();
+      note = `👑 챔피언 리그 승리! 다음 도전 Lv.${companion.championLevel}${rw ? ` · ${rewardText(rw)}` : " (보상은 하루 한 번)"}`;
+    } else if (won && gym) {
+      const rw = companion.recordGymWin(gym.id);
+      if (rw) note = `🏅 ${gym.id}번째 배지! ${rewardText(rw)}`;
+    }
+    emit("potomon:battle", {
+      id: `local-${++localSeq}`,
+      side: "a",
+      watch: false,
+      local: true,
+      names: { a: "나", b: foeName },
+      foeName,
+      events: r.events,
+      winner: r.winner,
+      over: true,
+      dropped: null,
+      turn: 0,
+      waiting: false,
+      moves: [],
+      frames: buildLocalFrames(mine, foe, r.events),
+      note,
+      species: { a: mine.map((c) => c.speciesID), b: foe.map((c) => c.speciesID) }
+    });
+    return { ok: true };
+  }
+  function buildLocalFrames(mine, foe, events) {
+    const rs = { state: createReplayState(mine, foe), frames: [] };
+    return buildFrames(battle, rs, events);
+  }
+  const candies = /* @__PURE__ */ new Map();
+  const seenCandies = /* @__PURE__ */ new Set();
+  function showCandy(id) {
+    if (silentOn() || typeof id !== "string" || !/^[\w-]{1,64}$/.test(id) || seenCandies.has(id)) return;
+    seenCandies.add(id);
+    candies.set(id, setTimeout(() => {
+      candies.delete(id);
+      emit("potomon:candy", { id, gone: true });
+    }, CANDY_SHOW_MS));
+    emit("potomon:candy", { id, ms: CANDY_SHOW_MS });
+  }
+  function claimCandy(id) {
+    if (!candies.has(id)) return { error: "사탕이 사라졌어요" };
+    clearTimeout(candies.get(id));
+    candies.delete(id);
+    companion.grantItem("rareCandy", 1);
+    emit("potomon:candy", { id, gone: true });
+    return { ok: true, count: companion.itemCount("rareCandy") };
+  }
+  const peekWaits = /* @__PURE__ */ new Map();
+  const peekSummary = () => {
+    var _a2;
+    const party = companion.party.map((p) => p.fighter).filter(Boolean);
+    return {
+      egg: !((_a2 = companion.party[0]) == null ? void 0 : _a2.fighter),
+      party: party.map((f) => ({ name: nameOf(f.megaID ?? f.speciesID), spriteID: f.megaID ?? f.speciesID, shiny: !!f.shiny, level: f.profile.level, moves: f.profile.moves.map((m) => m.name) })),
+      badges: companion.state.gymBadges,
+      championWins: companion.state.championWins,
+      wins: companion.state.battleWins,
+      losses: companion.state.battleLosses,
+      dex: companion.dexEntries.length
+    };
+  };
+  async function peek(to) {
+    if (!(sock == null ? void 0 : sock.connected)) return { error: "서버에 연결되어 있지 않습니다" };
+    const req = crypto__namespace.randomUUID();
+    const r = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        peekWaits.delete(req);
+        resolve({ error: "서버가 답하지 않습니다" });
+      }, 8e3);
+      peekWaits.set(req, (d2) => {
+        clearTimeout(timer);
+        peekWaits.delete(req);
+        resolve(d2);
+      });
+      sock.emit("ptm:peek", { to: String(to), req });
+    });
+    const d = cleanPeek(r);
+    if (!d.error) for (const f of d.party ?? []) f.types = await api.pokemonDetails(f.spriteID).then((x) => x.types).catch(() => []);
+    return d;
+  }
+  const planPath = path__namespace.join(dir, "spray-plans.json");
+  let sprayPlans = readJSON(planPath, []).filter((x) => typeof (x == null ? void 0 : x.id) === "string" && Number.isFinite(x.at));
+  const savePlans = () => {
+    sprayPlans.sort((a, b) => a.at - b.at);
+    fs__namespace.writeFileSync(planPath, JSON.stringify(sprayPlans));
+    pushState();
+  };
+  const spray = () => canSpray() ? ask("ptm:spray", {}) : { error: "사탕을 뿌릴 수 없는 PC입니다" };
+  let planBusy = false;
+  async function runPlans() {
+    if (!canSpray() || planBusy) return;
+    planBusy = true;
+    try {
+      let changed = false;
+      for (const plan of sprayPlans.filter((x) => x.at <= Date.now())) {
+        const late = Date.now() - plan.at > PLAN_LATE_MS;
+        if (!late) {
+          if (!(sock == null ? void 0 : sock.connected)) continue;
+          const r = await spray();
+          osNotify(r.error ? `🍬 예약한 사탕을 뿌리지 못했어요: ${r.error}` : `🍬 예약한 사탕을 ${r.to ?? 0}명에게 뿌렸어요`);
+        }
+        if (plan.daily) while (plan.at <= Date.now()) plan.at += DAY_MS;
+        else sprayPlans = sprayPlans.filter((x) => x !== plan);
+        changed = true;
+      }
+      if (changed) savePlans();
+    } finally {
+      planBusy = false;
+    }
+  }
+  const planTimer = setInterval(runPlans, 3e4);
+  (_b = planTimer.unref) == null ? void 0 : _b.call(planTimer);
+  function fighterView(f) {
+    return {
+      id: f.id,
+      name: nameOf(f.megaID ?? f.speciesID),
+      speciesID: f.speciesID,
+      spriteID: f.megaID ?? f.speciesID,
+      shiny: !!f.shiny,
+      level: f.profile.level,
+      moves: f.profile.moves.map((m) => m.name),
+      customized: f.profile.movesCustomized === true,
+      isActive: !!f.isActive
+    };
+  }
+  function companionView() {
+    var _a2;
+    const a = companion.state.active;
+    const nextGym2 = companion.nextGym;
+    return {
+      balance: companion.balance,
+      canBattle: companion.battleFighters.length > 0,
+      active: a ? {
+        name: nameOf(companion.currentSpeciesID),
+        speciesID: companion.currentSpeciesID,
+        spriteID: companion.currentMegaID ?? companion.currentSpeciesID,
+        shiny: !!a.isShiny,
+        level: ((_a2 = a.profile) == null ? void 0 : _a2.level) ?? null,
+        graduated: !!a.graduated,
+        nature: NATURE_KO[a.nature] ?? null,
+        rarity: RARITY_KO[a.rarity] ?? null,
+        stageLabel: a.graduated ? "졸업 · 계속 함께해요" : `${a.stageIndex + 1} / ${a.totalForms}단계`,
+        progress: companion.progress
+      } : null,
+      egg: a ? null : {
+        tier: EGG_LABEL[String(companion.state.eggTier)] ?? "보통 알",
+        progress: companion.eggProgress
+      },
+      eggs: EGG_TIERS.map((tier) => ({
+        tier,
+        label: EGG_LABEL[String(tier)],
+        desc: EGG_DESC[String(tier)],
+        price: companion.eggPrice(tier),
+        canBuy: companion.canBuyEgg(tier)
+      })),
+      party: companion.party.filter((p) => p.fighter).map((p) => ({
+        key: p.key,
+        ...fighterView(p.fighter),
+        main: p.key === "main",
+        battle: companion.isShown(p.key, "battle"),
+        widget: companion.isShown(p.key, "widget")
+      })),
+      partners: companion.partnerCandidates.map((f) => ({ id: f.id, name: nameOf(f.megaID ?? f.speciesID), level: f.profile.level })),
+      storedCount: companion.storedFighters.length,
+      items: Object.entries(ITEM_INFO).map(([kind, info]) => ({
+        kind,
+        label: info.label,
+        emoji: info.emoji,
+        desc: info.desc,
+        count: companion.itemCount(kind),
+        price: NOT_SOLD.has(kind) ? null : companion.price(kind),
+        canBuy: !NOT_SOLD.has(kind) && companion.canBuy(kind)
+      })),
+      record: {
+        wins: companion.state.battleWins,
+        losses: companion.state.battleLosses,
+        badges: companion.state.gymBadges,
+        gyms: GYMS.length,
+        nextGym: companion.state.gymBadges < GYMS.length ? { id: nextGym2.id, type: TYPE_KO[nextGym2.type] ?? nextGym2.type, level: nextGym2.level } : null,
+        championOpen: companion.championOpen,
+        championLevel: companion.championLevel,
+        championWins: companion.state.championWins,
+        championRewardReady: companion.championRewardReady,
+        wildLeft: companion.wildRewardsLeft,
+        wildReward: companion.wildReward
+      },
+      dex: companion.dexEntries.map((e) => ({
+        id: e.id,
+        speciesID: e.finalID,
+        name: nameOf(e.finalID),
+        rarity: RARITY_KO[e.rarity] ?? e.rarity,
+        shiny: !!e.isShiny,
+        nature: NATURE_KO[e.nature] ?? null,
+        kind: e.releasedAt !== void 0 ? "놓아줌" : e.storedMon ? "보관" : "졸업"
+      }))
+    };
   }
   function snapshot() {
     return {
-      status,
-      error,
-      me,
+      conn: { status: connStatus, error: connError },
+      auth,
+      canSpray: canSpray(),
+      silent: silentManual,
+      pcHidden: pcHidden(),
       presence,
       lives,
       battle: (relay == null ? void 0 : relay.state()) ?? null,
       configured: !!(config.url && config.token),
-      companion: companionView()
+      companion: companionView(),
+      sprayPlans: canSpray() ? sprayPlans : []
     };
   }
-  const myTeam = () => companion.battleTeam();
-  return {
-    snapshot,
-    connect,
-    disconnect,
-    companion: () => companionView(),
-    buyEgg(tier) {
-      if (!EGG_TIERS.includes(tier)) return { error: "없는 알입니다" };
-      return companion.buyEgg(tier) ? { ok: true } : { error: "토큰이 부족하거나 지금은 살 수 없습니다" };
-    },
-    setInTeam(key, on2) {
-      if (on2 && !companion.isShown(key, "battle") && companion.battleFighters.length >= 3) {
-        return { error: "대전 팀은 최대 3마리입니다" };
-      }
-      companion.setShown(String(key), "battle", !!on2);
-      return { ok: true };
-    },
-    makeMain(id) {
-      return companion.makeMain(String(id)) ? { ok: true } : { error: "메인으로 바꿀 수 없습니다" };
-    },
-    setPartners(ids) {
+  const ACTS = {
+    setTeam: (ids) => {
       companion.setTeam(Array.isArray(ids) ? ids.map(String) : []);
       return { ok: true };
     },
-    useRareCandy() {
-      if (companion.itemCount("rareCandy") < 1) return { error: "이상한 사탕이 없어요" };
-      companion.useRareCandy(1);
+    makeMain: (id) => companion.makeMain(String(id)) ? { ok: true } : { error: "메인으로 바꿀 수 없습니다" },
+    returnToEgg: () => companion.returnToEgg() ? { ok: true } : { error: "지금은 알로 돌아갈 수 없어요" },
+    setInTeam: (key, on2) => {
+      if (on2 && !companion.isShown(String(key), "battle") && companion.battleFighters.length >= 3) return { error: "대전 팀은 최대 3마리입니다" };
+      companion.setShown(String(key), "battle", on2 === true);
       return { ok: true };
     },
-    sprite: (id, shiny, back) => assets.sprite(Number(id), !!shiny, !!back),
-    speciesName: (id) => assets.speciesName(Number(id)),
-    async challenge(to, foeName) {
+    setInWidget: (key, on2) => {
+      companion.setShown(String(key), "widget", on2 === true);
+      return { ok: true };
+    },
+    buyEgg: (tier) => EGG_TIERS.includes(tier) && companion.buyEgg(tier) ? { ok: true } : { error: "토큰이 부족하거나 지금은 살 수 없습니다" },
+    buyItem: (kind, count = 1) => {
+      if (!ITEM_INFO[kind] || NOT_SOLD.has(kind) || !Number.isInteger(count) || count < 1) return { error: "살 수 없는 물건입니다" };
+      return companion.buy(kind, count) ? { ok: true } : { error: "토큰이 부족합니다" };
+    },
+    useCandy: (count = 1) => {
+      const r = companion.useRareCandy(Number.isInteger(count) ? count : 1);
+      return r === "unavailable" || !r ? { error: "지금은 사탕을 쓸 수 없어요" } : { ok: true };
+    },
+    useMint: () => {
+      const n = companion.useMint();
+      return n ? { ok: true, nature: NATURE_KO[n] ?? n } : { error: "지금은 민트를 쓸 수 없어요" };
+    },
+    learnable: (id) => companion.learnableMoves(String(id)),
+    teach: (id, move, slot) => companion.teachMove(String(id), String(move), Number.isInteger(slot) ? slot : null).then((ok) => ok ? { ok: true } : { error: "기술을 가르칠 수 없어요" }),
+    resetMoves: (id) => companion.resetMoves(String(id)).then((ok) => ok ? { ok: true } : { error: "되돌릴 기술이 없어요" }),
+    wild: () => localBattle("wild"),
+    gym: () => localBattle("gym"),
+    watch: (id) => relay ? relay.watch(String(id)) : { error: "서버에 연결되어 있지 않습니다" },
+    moveNames: () => api.moveNamesKo(),
+    speciesNames: async (ids) => {
+      const out = {};
+      for (const id of (Array.isArray(ids) ? ids : []).filter((x) => Number.isInteger(x) && x > 0 && x <= 1025).slice(0, 12)) {
+        out[id] = await speciesName(id) ?? `#${id}`;
+      }
+      return out;
+    },
+    peek: (to) => peek(to),
+    devices: () => canSpray() ? ask("ptm:devices", {}) : { error: "관리자 기기만 볼 수 있습니다" },
+    approveDevice: (id, name) => canSpray() ? ask("ptm:approve", { id: String(id), name: String(name ?? "").slice(0, 30) }) : { error: "관리자 기기만 할 수 있습니다" },
+    revokeDevice: (id) => canSpray() ? ask("ptm:revoke", { id: String(id) }) : { error: "관리자 기기만 할 수 있습니다" },
+    forgetDevice: (id) => canSpray() ? ask("ptm:forget", { id: String(id) }) : { error: "관리자 기기만 할 수 있습니다" },
+    spray: () => spray(),
+    claimCandy: (id) => claimCandy(String(id)),
+    addSprayPlan: (at, daily) => {
+      if (!canSpray()) return { error: "사탕을 뿌릴 수 없는 PC입니다" };
+      if (!Number.isFinite(at) || at <= Date.now() || at > Date.now() + 60 * DAY_MS) return { error: "지금 이후 60일 안의 시간을 고르세요" };
+      if (sprayPlans.length >= 20) return { error: "예약은 20개까지입니다" };
+      sprayPlans.push({ id: crypto__namespace.randomUUID(), at: Math.floor(at), daily: daily === true });
+      savePlans();
+      return { ok: true };
+    },
+    removeSprayPlan: (id) => {
+      sprayPlans = sprayPlans.filter((x) => x.id !== String(id));
+      savePlans();
+      return { ok: true };
+    },
+    setSilent: (on2) => {
+      setSilentPersist(on2 === true);
+      return { ok: true };
+    },
+    surrender: () => relay == null ? void 0 : relay.surrender(),
+    leave: () => relay == null ? void 0 : relay.leave(),
+    challenge: async (to, foeName) => {
       if (!relay) return { error: "서버에 연결되어 있지 않습니다" };
       try {
         const team = await myTeam();
@@ -16698,7 +17082,7 @@ function createPotomonService(opts) {
         return { error: "내 포켓몬 정보를 불러오지 못했습니다(네트워크)" };
       }
     },
-    async respond(accept) {
+    respond: async (accept) => {
       if (!relay) return { error: "서버에 연결되어 있지 않습니다" };
       try {
         const team = accept ? await myTeam() : null;
@@ -16708,31 +17092,45 @@ function createPotomonService(opts) {
         return relay.respond(false, null);
       }
     },
-    watch: (id) => relay ? relay.watch(String(id)) : { error: "서버에 연결되어 있지 않습니다" },
+    chat: (text) => relay == null ? void 0 : relay.chat(text, auth.name || "나")
+  };
+  async function speciesName(id) {
+    return assets.speciesName(id);
+  }
+  return {
+    snapshot,
+    pcHidden,
+    connect,
+    disconnect,
+    /** 화면 이름표에 있는 동작만 실행한다 */
+    act(name, args) {
+      if (!Object.hasOwn(ACTS, name)) return { error: "없는 동작입니다" };
+      try {
+        return ACTS[name](...args);
+      } catch (e) {
+        return { error: e.message || "처리하지 못했습니다" };
+      }
+    },
+    sprite: (id, shiny, back) => assets.sprite(Number(id), !!shiny, !!back),
+    speciesName,
     choose: (move) => relay == null ? void 0 : relay.choose(move),
-    chat: (text) => relay == null ? void 0 : relay.chat(text, (me == null ? void 0 : me.name) || "나"),
-    surrender: () => relay == null ? void 0 : relay.surrender(),
-    leave: () => relay == null ? void 0 : relay.leave()
+    chatLine: (text) => relay == null ? void 0 : relay.chat(text, auth.name || "나"),
+    peek,
+    scanNow: scanOnce
   };
 }
 function registerPotomonIpc(ipcMain, svc) {
   ipcMain.handle("potomon:state", () => svc.snapshot());
+  ipcMain.handle("potomon:hidden-pc", () => svc.pcHidden());
   ipcMain.handle("potomon:connect", (_e, name) => svc.connect(String(name ?? "")));
   ipcMain.handle("potomon:disconnect", () => svc.disconnect());
+  ipcMain.handle("potomon:act", (_e, name, ...args) => svc.act(String(name), args));
   ipcMain.handle("potomon:sprite", (_e, id, shiny, back) => svc.sprite(id, shiny, back));
   ipcMain.handle("potomon:species-name", (_e, id) => svc.speciesName(id));
-  ipcMain.handle("potomon:buy-egg", (_e, tier) => svc.buyEgg(tier));
-  ipcMain.handle("potomon:set-in-team", (_e, key, on2) => svc.setInTeam(key, on2));
-  ipcMain.handle("potomon:make-main", (_e, id) => svc.makeMain(id));
-  ipcMain.handle("potomon:set-partners", (_e, ids) => svc.setPartners(ids));
-  ipcMain.handle("potomon:use-candy", () => svc.useRareCandy());
-  ipcMain.handle("potomon:challenge", (_e, to, foeName) => svc.challenge(to, foeName));
-  ipcMain.handle("potomon:respond", (_e, accept) => svc.respond(accept));
-  ipcMain.handle("potomon:watch", (_e, id) => svc.watch(id));
   ipcMain.on("potomon:choose", (_e, move) => svc.choose(move));
-  ipcMain.on("potomon:chat", (_e, text) => svc.chat(text));
-  ipcMain.on("potomon:surrender", () => svc.surrender());
-  ipcMain.on("potomon:leave", () => svc.leave());
+  ipcMain.on("potomon:chat", (_e, text) => svc.chatLine(text));
+  ipcMain.on("potomon:surrender", () => svc.act("surrender", []));
+  ipcMain.on("potomon:leave", () => svc.act("leave", []));
 }
 const SCROLLBACK_MAX_CHARS = 48e3;
 const AGENT_TAIL_MAX_CHARS = 8e3;
@@ -17678,7 +18076,8 @@ async function collectRemoteMetrics(backend) {
   try {
     const res = await backend.exec(REMOTE_METRICS_SCRIPT, {
       cwd: "~",
-      timeoutMs: 8e3
+      timeoutMs: 8e3,
+      shell: "plain"
     });
     if ((res.timedOut || res.exitCode !== 0) && !res.stdout.trim()) {
       return {
@@ -17798,14 +18197,17 @@ async function readRemoteTextFile(backend, filePath) {
   try {
     const probe = await backend.exec(
       `if [ -f ${q} ]; then wc -c < ${q}; else exit 41; fi`,
-      { timeoutMs: 12e3 }
+      { timeoutMs: 12e3, shell: "plain" }
     );
     if (probe.exitCode === 41) return { error: "Not a file" };
     const size = Number((probe.stdout || "").trim());
     if (Number.isFinite(size) && size > maxBytes) {
       return { error: "too_large" };
     }
-    const result = await backend.exec(`base64 < ${q}`, { timeoutMs: 3e4 });
+    const result = await backend.exec(`base64 < ${q}`, {
+      timeoutMs: 3e4,
+      shell: "plain"
+    });
     if (result.timedOut) return { error: "Read timed out" };
     if (result.exitCode != null && result.exitCode !== 0) {
       return {
@@ -17830,7 +18232,7 @@ async function writeRemoteTextFile(backend, filePath, content) {
   try {
     const result = await backend.exec(
       `(base64 -d 2>/dev/null || base64 -D) > ${q}`,
-      { timeoutMs: 3e4, stdin: b64 }
+      { timeoutMs: 3e4, stdin: b64, shell: "plain" }
     );
     if (result.timedOut) return { error: "Write timed out" };
     if (result.exitCode != null && result.exitCode !== 0) {
@@ -17885,11 +18287,12 @@ async function listRemoteDir(backend, dirPath) {
   var _a;
   const target = ((dirPath == null ? void 0 : dirPath.trim()) || "~").replace(/\n/g, "") || "~";
   const quoted = `'${target.replace(/'/g, `'"'"'`)}'`;
-  const command = `cd -- ${quoted} 2>/dev/null || exit 41; printf 'CTPWD:%s\\n' "$(pwd -P 2>/dev/null || pwd)"; printf 'CTHOME:%s\\n' "$HOME"; ls -1AF 2>/dev/null || ls -1Ap 2>/dev/null || ls -1A`;
+  const command = `cd -- ${quoted} 2>/dev/null || exit 41; printf 'CTPWD:%s\\n' "$(pwd -P 2>/dev/null || pwd)"; printf 'CTHOME:%s\\n' "$HOME"; export LC_ALL=C.UTF-8 LANG=C.UTF-8 2>/dev/null || export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 2>/dev/null || true; ls -1AF --color=never 2>/dev/null || ls -1Ap --color=never 2>/dev/null || ls -1A`;
   try {
     const result = await backend.exec(command, {
       cwd: "~",
-      timeoutMs: 12e3
+      timeoutMs: 12e3,
+      shell: "plain"
     });
     const text = result.stdout || "";
     const errText = (result.stderr || "").trim();
@@ -17919,32 +18322,39 @@ async function listRemoteDir(backend, dirPath) {
   }
 }
 function parseRemoteLs(text, fallbackPath) {
-  const lines = text.split(/\r?\n/);
+  const lines = stripAnsi(text).split(/\r?\n/);
   let abs = fallbackPath;
   let home;
   const names = [];
   for (const line of lines) {
-    if (line.startsWith("CTPWD:")) {
-      abs = line.slice(6).trim() || abs;
+    const cleaned = line.replace(/\r/g, "").trimEnd();
+    if (cleaned.startsWith("CTPWD:")) {
+      abs = cleaned.slice(6).trim() || abs;
       continue;
     }
-    if (line.startsWith("CTHOME:")) {
-      home = line.slice(7).trim() || void 0;
+    if (cleaned.startsWith("CTHOME:")) {
+      home = cleaned.slice(7).trim() || void 0;
       continue;
     }
-    if (!line || line === "." || line === "..") continue;
-    if (line.startsWith("CTPWD:") || line.startsWith("CTHOME:")) continue;
-    if (/^\S+@\S+[:#]/.test(line)) continue;
-    names.push(line);
+    if (!cleaned || cleaned === "." || cleaned === "..") continue;
+    if (/^\S+@\S+[:#]/.test(cleaned)) continue;
+    names.push(cleaned);
   }
   const entries = [];
   for (const raw of names) {
     const isDir = raw.endsWith("/");
     const name = (isDir ? raw.slice(0, -1) : raw).replace(/[*@=|]$/, "");
     if (!name || name === "." || name === "..") continue;
-    const full = abs.endsWith("/") ? `${abs}${name}` : `${abs}/${name}`;
+    const nfcName = (() => {
+      try {
+        return name.normalize("NFC");
+      } catch {
+        return name;
+      }
+    })();
+    const full = abs.endsWith("/") ? `${abs}${nfcName}` : `${abs}/${nfcName}`;
     entries.push({
-      name,
+      name: nfcName,
       path: full,
       kind: isDir ? "dir" : "file"
     });
@@ -18938,7 +19348,7 @@ function registerIpc() {
       const q = (p) => `'${p.replace(/'/g, `'"'"'`)}'`;
       const result = await tab.backend.exec(
         `mv -- ${q(fromPath)} ${q(toPath)}`,
-        { cwd: "~", timeoutMs: 3e4 }
+        { cwd: "~", timeoutMs: 3e4, shell: "plain" }
       );
       if (result.timedOut) return { error: "Rename timed out" };
       if (result.exitCode !== 0) {
@@ -18973,7 +19383,8 @@ function registerIpc() {
       const q = (p) => `'${p.replace(/'/g, `'"'"'`)}'`;
       const result = await tab.backend.exec(`rm -rf -- ${q(targetPath)}`, {
         cwd: "~",
-        timeoutMs: 6e4
+        timeoutMs: 6e4,
+        shell: "plain"
       });
       if (result.timedOut) return { error: "Delete timed out" };
       if (result.exitCode !== 0) {

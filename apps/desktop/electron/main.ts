@@ -1300,6 +1300,7 @@ async function collectRemoteMetrics(
     const res = await backend.exec(REMOTE_METRICS_SCRIPT, {
       cwd: "~",
       timeoutMs: 8_000,
+      shell: "plain",
     });
     if ((res.timedOut || res.exitCode !== 0) && !res.stdout.trim()) {
       return {
@@ -1452,14 +1453,17 @@ async function readRemoteTextFile(
     // `test`/`[` do not accept `--`; a quoted path is enough.
     const probe = await backend.exec(
       `if [ -f ${q} ]; then wc -c < ${q}; else exit 41; fi`,
-      { timeoutMs: 12_000 }
+      { timeoutMs: 12_000, shell: "plain" }
     );
     if (probe.exitCode === 41) return { error: "Not a file" };
     const size = Number((probe.stdout || "").trim());
     if (Number.isFinite(size) && size > maxBytes) {
       return { error: "too_large" };
     }
-    const result = await backend.exec(`base64 < ${q}`, { timeoutMs: 30_000 });
+    const result = await backend.exec(`base64 < ${q}`, {
+      timeoutMs: 30_000,
+      shell: "plain",
+    });
     if (result.timedOut) return { error: "Read timed out" };
     if (result.exitCode != null && result.exitCode !== 0) {
       return {
@@ -1491,7 +1495,7 @@ async function writeRemoteTextFile(
     // CreateProcess fails with spawn ENAMETOOLONG for medium/large files.
     const result = await backend.exec(
       `(base64 -d 2>/dev/null || base64 -D) > ${q}`,
-      { timeoutMs: 30_000, stdin: b64 }
+      { timeoutMs: 30_000, stdin: b64, shell: "plain" }
     );
     if (result.timedOut) return { error: "Write timed out" };
     if (result.exitCode != null && result.exitCode !== 0) {
@@ -1552,15 +1556,18 @@ async function listRemoteDir(
   const target = (dirPath?.trim() || "~").replace(/\n/g, "") || "~";
   const quoted = `'${target.replace(/'/g, `'\"'\"'`)}'`;
   // Marker-based ls: works without python. Reuses SSH ControlMaster from the live tab.
+  // Plain shell (no TTY/login rc): color/aliases must not pollute parsed names.
   const command =
     `cd -- ${quoted} 2>/dev/null || exit 41; ` +
     `printf 'CTPWD:%s\\n' "$(pwd -P 2>/dev/null || pwd)"; ` +
     `printf 'CTHOME:%s\\n' "$HOME"; ` +
-    `ls -1AF 2>/dev/null || ls -1Ap 2>/dev/null || ls -1A`;
+    `export LC_ALL=C.UTF-8 LANG=C.UTF-8 2>/dev/null || export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 2>/dev/null || true; ` +
+    `ls -1AF --color=never 2>/dev/null || ls -1Ap --color=never 2>/dev/null || ls -1A`;
   try {
     const result = await backend.exec(command, {
       cwd: "~",
       timeoutMs: 12_000,
+      shell: "plain",
     });
     const text = result.stdout || "";
     const errText = (result.stderr || "").trim();
@@ -1613,24 +1620,24 @@ async function listRemoteDir(
 }
 
 function parseRemoteLs(text: string, fallbackPath: string): FsListResult {
-  const lines = text.split(/\r?\n/);
+  const lines = stripAnsi(text).split(/\r?\n/);
   let abs = fallbackPath;
   let home: string | undefined;
   const names: string[] = [];
   for (const line of lines) {
-    if (line.startsWith("CTPWD:")) {
-      abs = line.slice(6).trim() || abs;
+    const cleaned = line.replace(/\r/g, "").trimEnd();
+    if (cleaned.startsWith("CTPWD:")) {
+      abs = cleaned.slice(6).trim() || abs;
       continue;
     }
-    if (line.startsWith("CTHOME:")) {
-      home = line.slice(7).trim() || undefined;
+    if (cleaned.startsWith("CTHOME:")) {
+      home = cleaned.slice(7).trim() || undefined;
       continue;
     }
-    if (!line || line === "." || line === "..") continue;
+    if (!cleaned || cleaned === "." || cleaned === "..") continue;
     // Drop shell noise / prompts that may leak into stdout.
-    if (line.startsWith("CTPWD:") || line.startsWith("CTHOME:")) continue;
-    if (/^\S+@\S+[:#]/.test(line)) continue;
-    names.push(line);
+    if (/^\S+@\S+[:#]/.test(cleaned)) continue;
+    names.push(cleaned);
   }
   const entries: FsListEntry[] = [];
   for (const raw of names) {
@@ -1638,9 +1645,16 @@ function parseRemoteLs(text: string, fallbackPath: string): FsListResult {
     // ls -F marks: / dir, * exec, @ symlink, = socket, | fifo
     const name = (isDir ? raw.slice(0, -1) : raw).replace(/[*@=|]$/, "");
     if (!name || name === "." || name === "..") continue;
-    const full = abs.endsWith("/") ? `${abs}${name}` : `${abs}/${name}`;
+    const nfcName = (() => {
+      try {
+        return name.normalize("NFC");
+      } catch {
+        return name;
+      }
+    })();
+    const full = abs.endsWith("/") ? `${abs}${nfcName}` : `${abs}/${nfcName}`;
     entries.push({
-      name,
+      name: nfcName,
       path: full,
       kind: isDir ? "dir" : "file",
     });
@@ -2913,7 +2927,7 @@ function registerIpc(): void {
       const q = (p: string) => `'${p.replace(/'/g, `'\"'\"'`)}'`;
       const result = await tab.backend.exec(
         `mv -- ${q(fromPath)} ${q(toPath)}`,
-        { cwd: "~", timeoutMs: 30_000 }
+        { cwd: "~", timeoutMs: 30_000, shell: "plain" }
       );
       if (result.timedOut) return { error: "Rename timed out" };
       if (result.exitCode !== 0) {
@@ -2952,6 +2966,7 @@ function registerIpc(): void {
       const result = await tab.backend.exec(`rm -rf -- ${q(targetPath)}`, {
         cwd: "~",
         timeoutMs: 60_000,
+        shell: "plain",
       });
       if (result.timedOut) return { error: "Delete timed out" };
       if (result.exitCode !== 0) {

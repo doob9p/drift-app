@@ -31,6 +31,8 @@ export interface LocalPtyBackend {
       abortSignal?: AbortSignal;
       /** Called once the process is ready to accept typed input. */
       onStdin?: (write: (data: string) => void) => void;
+      /** SSH-only; ignored locally. */
+      shell?: "login" | "plain";
     }
   ): Promise<ExecResult>;
   getCwd(): Promise<string>;

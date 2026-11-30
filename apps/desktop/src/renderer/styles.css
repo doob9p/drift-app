@@ -6956,11 +6956,27 @@ body.is-resizing-editor {
 .main-stage.mode-meetings .editor-pane,
 .main-stage.mode-meetings .main-split,
 .main-stage.mode-meetings .board-stage,
-.main-stage.mode-meetings .terminal-stage {
+.main-stage.mode-meetings .terminal-stage,
+.main-stage.mode-meetings .potomon-stage {
   display: none !important;
 }
 
 .main-stage.mode-meetings .meeting-stage {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+/* —— Potomon workspace —— */
+.main-stage.mode-potomon .editor-pane,
+.main-stage.mode-potomon .main-split,
+.main-stage.mode-potomon .board-stage,
+.main-stage.mode-potomon .terminal-stage,
+.main-stage.mode-potomon .meeting-stage {
+  display: none !important;
+}
+
+.main-stage.mode-potomon .potomon-stage:not(.hidden) {
   display: flex;
   flex: 1;
   min-height: 0;
