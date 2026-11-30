@@ -371,21 +371,30 @@ app.innerHTML = `
 
         <section class="nav-view hidden projects-view" data-view="projects">
           <div class="sidebar-tools">
-            <button type="button" class="primary" id="btn-claude-projects">
-              ${icons.bot(14)}
-              <span data-i18n="sidebar.newClaude">New Claude</span>
-            </button>
-            <button type="button" class="sidebar-add-ssh" id="btn-claude-import">
-              <span data-i18n="projects.import.button">Import</span>
-            </button>
-          </div>
-          <div class="claude-import-pop hidden" id="claude-import-pop" aria-hidden="true">
-            <div class="claude-import-head">
-              <strong data-i18n="projects.import.title">Past sessions</strong>
-              <button type="button" class="icon ghost" id="btn-claude-import-close" aria-label="Close">${icons.close(14)}</button>
+            <div class="claude-entry">
+              <button
+                type="button"
+                class="primary"
+                id="btn-claude-projects"
+                aria-expanded="false"
+                aria-haspopup="menu"
+                aria-controls="claude-entry-menu"
+              >
+                ${icons.bot(14)}
+                <span data-i18n="sidebar.claude">Claude</span>
+                <span class="claude-entry-chev" aria-hidden="true">${icons.chevronDown(12)}</span>
+              </button>
+              <div class="claude-entry-menu hidden" id="claude-entry-menu" role="menu">
+                <button type="button" class="claude-entry-item" role="menuitem" id="btn-claude-new">
+                  <span class="claude-entry-ico" aria-hidden="true">${icons.plus(14)}</span>
+                  <span data-i18n="sidebar.claudeNew">New session</span>
+                </button>
+                <button type="button" class="claude-entry-item" role="menuitem" id="btn-claude-past" aria-controls="claude-import-pop">
+                  <span class="claude-entry-ico" aria-hidden="true">${icons.message(14)}</span>
+                  <span data-i18n="sidebar.claudePast">Past sessions</span>
+                </button>
+              </div>
             </div>
-            <input type="search" id="claude-import-search" class="claude-import-search" data-i18n-placeholder="projects.import.search" placeholder="Search" />
-            <ul class="claude-import-list" id="claude-import-list"></ul>
           </div>
           <div class="section-label section-label-projects">
             <span data-i18n="projects.listTitle">Folders</span>
@@ -761,6 +770,27 @@ app.innerHTML = `
           </div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <div
+    class="modal-backdrop hidden"
+    id="claude-import-pop"
+    role="dialog"
+    aria-modal="true"
+    aria-hidden="true"
+    aria-labelledby="claude-import-title"
+  >
+    <div class="modal modal-claude-import" role="document">
+      <header class="claude-import-head">
+        <div class="claude-import-head-copy">
+          <h2 id="claude-import-title" data-i18n="projects.import.title">Recent Claude chats</h2>
+          <p class="lead" data-i18n="projects.import.hint">Pick one to continue on the board</p>
+        </div>
+        <button type="button" class="icon ghost" id="btn-claude-import-close" aria-label="Close">${icons.close(14)}</button>
+      </header>
+      <input type="search" id="claude-import-search" class="claude-import-search" data-i18n-placeholder="projects.import.search" placeholder="Search title or folder" autocomplete="off" spellcheck="false" />
+      <ul class="claude-import-list" id="claude-import-list"></ul>
     </div>
   </div>
 
@@ -3761,6 +3791,7 @@ projectsRail = createProjectsRail(api, {
     });
     projectsRail?.scheduleRefresh();
   },
+  openClaudeNew: () => openClaudeFromSidebar(),
   pickDirectory: () => api.pickDirectory({ title: t("claude.pickCwd") }),
   showToast,
   onActiveCwdChange: () => {
@@ -6066,7 +6097,7 @@ async function openClaudeFromSidebar(): Promise<void> {
       btn.disabled = false;
       btn.classList.remove("is-busy");
       btn.removeAttribute("aria-busy");
-      btn.innerHTML = `${icons.bot(14)}<span data-i18n="sidebar.newClaude">${t("sidebar.newClaude")}</span>`;
+      btn.innerHTML = `${icons.bot(14)}<span data-i18n="sidebar.claude">${t("sidebar.claude")}</span><span class="claude-entry-chev" aria-hidden="true">${icons.chevronDown(12)}</span>`;
     }
   }
 }
@@ -6899,8 +6930,6 @@ async function syncFilesPanel(_force = false): Promise<void> {
 
 // Wire UI
 document.getElementById("btn-local")!.onclick = () => void openLocal();
-document.getElementById("btn-claude-projects")!.onclick = () =>
-  void openClaudeFromSidebar();
 
 api.onClaudeHook((payload) => {
   board.setClaudeAgentStatus(payload.cardId, payload.status);

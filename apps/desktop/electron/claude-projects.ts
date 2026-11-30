@@ -10,6 +10,7 @@ import {
   closeSync,
   readdirSync,
   readFileSync,
+  writeFileSync,
   statSync,
   unlinkSync,
 } from "node:fs";
@@ -25,6 +26,8 @@ export type ClaudeProjectFolder = {
   ahead?: number;
   behind?: number;
   trusted?: boolean;
+  /** Present in ~/.claude.json — can be removed from the list. */
+  listedInClaude?: boolean;
 };
 
 export type ClaudeTranscriptSession = {
@@ -168,6 +171,7 @@ export async function listClaudeProjectFolders(
     seen.set(normPath(e.path), {
       path: e.path,
       trusted: e.trusted,
+      listedInClaude: true,
     });
   }
 
@@ -216,6 +220,7 @@ export async function listClaudeProjectFolders(
           path: wt.path,
           branch: wt.branch,
           worktreeOf: wt.worktreeOf,
+          listedInClaude: false,
         });
       }
     }
@@ -230,6 +235,59 @@ export async function listClaudeProjectFolders(
   const all = [...seen.values()];
   await Promise.all(all.map((f) => attachGitMeta(f)));
   return all;
+}
+
+/**
+ * Remove a folder from Claude’s project index (~/.claude.json).
+ * Does not delete anything on disk or any conversation transcripts.
+ */
+export function forgetClaudeProject(
+  folderPath: string
+): { ok: true; removed: string[] } | { error: string } {
+  const target = path.resolve(folderPath.trim());
+  if (!target) return { error: "Folder path is required" };
+  const file = claudeJsonPath();
+  if (!existsSync(file)) {
+    return { error: "Claude project list not found (~/.claude.json)" };
+  }
+  let raw: {
+    projects?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+  try {
+    raw = JSON.parse(readFileSync(file, "utf8")) as typeof raw;
+  } catch {
+    return { error: "Could not read ~/.claude.json" };
+  }
+  const projects = raw.projects;
+  if (!projects || typeof projects !== "object") {
+    return { error: "No projects in ~/.claude.json" };
+  }
+  const removed: string[] = [];
+  for (const key of Object.keys(projects)) {
+    try {
+      if (normPath(key) === normPath(target)) {
+        delete projects[key];
+        removed.push(key);
+      }
+    } catch {
+      /* ignore bad keys */
+    }
+  }
+  if (!removed.length) {
+    return {
+      error:
+        "This folder is not in Claude’s project list (it may only be on the board or a git worktree).",
+    };
+  }
+  try {
+    writeFileSync(file, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+  return { ok: true, removed };
 }
 
 export async function listLocalBranches(

@@ -101,6 +101,7 @@ export type DesktopApi = {
       ahead?: number;
       behind?: number;
       trusted?: boolean;
+      listedInClaude?: boolean;
     }>;
   }>;
   listClaudeTranscripts: () => Promise<{
@@ -115,6 +116,9 @@ export type DesktopApi = {
   deleteClaudeTranscript: (
     sessionId: string
   ) => Promise<{ ok: true; path: string } | { error: string }>;
+  forgetClaudeProject: (
+    folderPath: string
+  ) => Promise<{ ok: true; removed: string[] } | { error: string }>;
   resolveGitRoot: (cwd: string) => Promise<{ root: string | null }>;
   listGitBranches: (
     repo: string
@@ -686,6 +690,8 @@ const api: DesktopApi = {
   listClaudeTranscripts: () => ipcRenderer.invoke("claude:list-transcripts"),
   deleteClaudeTranscript: (sessionId) =>
     ipcRenderer.invoke("claude:delete-transcript", sessionId),
+  forgetClaudeProject: (folderPath) =>
+    ipcRenderer.invoke("claude:forget-project", folderPath),
   resolveGitRoot: (cwd) => ipcRenderer.invoke("git:resolve-root", cwd),
   listGitBranches: (repo) => ipcRenderer.invoke("git:branches", repo),
   previewWorktree: (input) => ipcRenderer.invoke("git:worktree-preview", input),

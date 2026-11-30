@@ -1,40 +1,3155 @@
-"use strict";var sn=Object.create;var it=Object.defineProperty;var on=Object.getOwnPropertyDescriptor;var an=Object.getOwnPropertyNames;var cn=Object.getPrototypeOf,ln=Object.prototype.hasOwnProperty;var un=(t,e,r)=>e in t?it(t,e,{enumerable:!0,configurable:!0,writable:!0,value:r}):t[e]=r;var dn=(t,e,r,n)=>{if(e&&typeof e=="object"||typeof e=="function")for(let s of an(e))!ln.call(t,s)&&s!==r&&it(t,s,{get:()=>e[s],enumerable:!(n=on(e,s))||n.enumerable});return t};var de=(t,e,r)=>(r=t!=null?sn(cn(t)):{},dn(e||!t||!t.__esModule?it(r,"default",{value:t,enumerable:!0}):r,t));var Me=(t,e,r)=>un(t,typeof e!="symbol"?e+"":e,r);const m=require("electron"),f=require("node:path"),F=require("node:child_process"),k=require("node:fs"),A=require("node:fs/promises"),Pt=require("node:stream/promises"),$=require("node:os"),ie=require("node:crypto"),Tt=require("node-pty"),re=require("electron-updater"),fn=require("node:stream"),mn=require("node:http"),pn=/\b(rm\s+-rf|rm\s+-r|dd\s+|mkfs|shutdown|reboot|git\s+push\s+--force|git\s+push\s+-f|drop\s+table|truncate\s+)\b/i,hn=/\b(rm\s+|mv\s+|cp\s+|mkdir\s+|touch\s+|chmod\s+|chown\s+|npm\s+i|npm\s+install|pnpm\s+i|yarn\s+add|pip\s+install|brew\s+install|apt\s+|docker\s+|kubectl\s+apply|git\s+commit|git\s+push|tee\s+|sed\s+-i|>\s*|>>\s*)\b/i,yn=/\b(curl\s+|wget\s+|nc\s+|ssh\s+|scp\s+|rsync\s+|npm\s+publish|pip\s+upload)\b/i,gn=/^(ls|pwd|whoami|date|uname|cat|head|tail|less|more|echo|which|type|file|stat|df|du|ps|top|htop|git\s+status|git\s+diff|git\s+log|git\s+branch)\b/i;function mr(t){const e=t.trim();return e?pn.test(e)?"destructive":yn.test(e)?"network":hn.test(e)?"write":gn.test(e)?"read":"unknown":"unknown"}class wn{constructor(e="ask"){Me(this,"mode");Me(this,"sessionRules");this.mode=e,this.sessionRules=[]}classify(e){return mr(e)}needsApproval(e){return this.mode==="read-only"?e.effect!=="read":e.effect==="read"?!1:this.mode==="session-allow"?!this.matchesRule(e):!this.matchesRule(e)}remember(e,r){var s;if(r.type!=="allow-session")return;const n=e.target.kind==="ssh"?e.target.sessionId:void 0;this.sessionRules.push({sessionId:n,effect:e.effect,commandPrefix:(s=e.command)==null?void 0:s.trim().split(/\s+/)[0]})}matchesRule(e){const r=e.target.kind==="ssh"?e.target.sessionId:void 0;return this.sessionRules.some(n=>n.sessionId&&n.sessionId!==r?!1:(n.effect!==e.effect&&n.effect,n.commandPrefix&&e.command?e.command.trim().startsWith(n.commandPrefix):n.effect===e.effect))}}class bn{constructor(e){Me(this,"filePath");Me(this,"sessions",[]);this.filePath=f.join(e,"sessions.json")}async load(){try{const e=await A.readFile(this.filePath,"utf8"),r=JSON.parse(e);this.sessions=Array.isArray(r)?r:[]}catch{this.sessions=[]}return this.list()}list(){return[...this.sessions].sort((e,r)=>e.name.localeCompare(r.name,"en"))}async upsert(e){const r=new Date().toISOString();if(e.id){const s=this.sessions.findIndex(o=>o.id===e.id);if(s>=0){const o=this.sessions[s],i={...o,...e,id:e.id,port:e.port,identityFile:e.identityFile,authorizedKeyIdentity:e.authorizedKeyIdentity,proxyJump:e.proxyJump,startDir:e.startDir,folder:e.folder,updatedAt:r,createdAt:o.createdAt};return this.sessions[s]=i,await this.persist(),i}}const n={id:e.id??ie.randomUUID(),name:e.name,folder:e.folder,host:e.host,user:e.user,port:e.port,identityFile:e.identityFile,authorizedKeyIdentity:e.authorizedKeyIdentity,proxyJump:e.proxyJump,startDir:e.startDir,sshConfigHost:e.sshConfigHost,createdAt:r,updatedAt:r};return this.sessions.push(n),await this.persist(),n}async remove(e){const r=this.sessions.length;return this.sessions=this.sessions.filter(n=>n.id!==e),this.sessions.length===r?!1:(await this.persist(),!0)}get(e){return this.sessions.find(r=>r.id===e)}async persist(){await A.mkdir(f.dirname(this.filePath),{recursive:!0}),await A.writeFile(this.filePath,JSON.stringify(this.sessions,null,2),"utf8")}}function Sn(t){const e=t.split(/\r?\n/),r=[];let n=null;const s=()=>{n&&n.sshConfigHost&&!/[?*]/.test(n.sshConfigHost)&&r.push(n),n=null};for(const o of e){const i=o.replace(/#.*$/,"").trim();if(!i)continue;const[a,...l]=i.split(/\s+/),c=l.join(" ").trim(),d=a.toLowerCase();if(d==="host"){s();const u=c.split(/\s+/)[0];n={sshConfigHost:u,host:u};continue}n&&(d==="hostname"&&(n.host=c),d==="user"&&(n.user=c),d==="port"&&(n.port=Number(c)||void 0),d==="identityfile"&&(n.identityFile=c),d==="proxyjump"&&(n.proxyJump=c))}return s(),r}function G(){return ie.randomUUID()}const kn=/cursor-sandbox-cache/i,vn=new Set(["CURSOR_AGENT","CURSOR_AGENT_STORE_FILES_DIR","CURSOR_AGENT_STORE_SHARED_PATHS","CURSOR_CONVERSATION_ID","CURSOR_REQUEST_ID","CURSOR_SPAWNED_BY_EXTENSION_ID","CURSOR_SPAWN_CHAIN","CI","NODE_ENV","ELECTRON_RUN_AS_NODE","ELECTRON_NO_ASAR","ELECTRON_NO_ATTACH_CONSOLE","VITE_DEV_SERVER_URL","VITE_CJS_IGNORE_WARNING","INIT_CWD","NODE_PATH","npm_config_prefix","npm_config_globalconfig","npm_config_userconfig","npm_config_cache","npm_config_node_gyp","npm_lifecycle_event","npm_lifecycle_script","npm_package_name","npm_package_version","npm_package_json","PNPM_SCRIPT_SRC_DIR","PNPM_PACKAGE_NAME","npm_command","npm_execpath","npm_node_execpath"]),_n=["npm_package_","npm_config_","npm_node_","ELECTRON_"],Cn=/(?:^|[/\\])node_modules[/\\]\.bin(?:$|[/\\])|(?:^|[/\\])node-gyp-bin(?:$|[/\\])/i;function W(){return process.platform==="win32"}function pr(){return W()?";":":"}function hr(t){const e=pr(),r=new Set,n=[];for(const s of t.split(e)){if(!s||Cn.test(s))continue;const o=W()?s.toLowerCase():s;r.has(o)||(r.add(o),n.push(s))}return n.join(e)}let Se;function Pn(){if(Se!==void 0)return Se;if(W())return Se=null,null;const t=process.env.SHELL||"/bin/zsh";try{const e=$.homedir(),r=$.userInfo().username,n=F.spawnSync(t,["-il","-c","printenv PATH"],{encoding:"utf8",timeout:12e3,env:{HOME:e,USER:r,LOGNAME:r,SHELL:t,TERM:"xterm-256color",PATH:"/usr/bin:/bin:/usr/sbin:/sbin"}}),s=(n.stdout||"").trim();Se=n.status===0&&s?hr(s):null}catch{Se=null}return Se}function et(){const t={};for(const[n,s]of Object.entries(process.env))typeof s=="string"&&(vn.has(n)||kn.test(s)||_n.some(o=>n.startsWith(o))||(t[n]=s));W()&&t.Path&&t.PATH;const e=hr(t.PATH||t.Path||""),r=Pn();if(r||e){const n=pr(),s=[],o=new Set;for(const i of[...(r||"").split(n),...e.split(n)]){if(!i)continue;const a=W()?i.toLowerCase():i;o.has(a)||(o.add(a),s.push(i))}t.PATH=s.join(n),W()&&t.Path&&delete t.Path}else t.PATH=W()?[process.env.SystemRoot?f.join(process.env.SystemRoot,"System32"):"",process.env.SystemRoot??"",process.env.SystemRoot?f.join(process.env.SystemRoot,"System32","WindowsPowerShell","v1.0"):""].filter(Boolean).join(";"):"/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";if((!t.TERM||t.TERM==="dumb")&&(t.TERM="xterm-256color"),t.HOME||(t.HOME=$.homedir()),W()&&!t.USERPROFILE&&(t.USERPROFILE=$.homedir()),!W()){const n=t.LC_ALL||t.LANG||"";/utf-?8/i.test(n)||(t.LANG="en_US.UTF-8",t.LC_ALL&&(t.LC_ALL="en_US.UTF-8"))}return t}function yr(){return et()}function Mt(t){for(const e of t)if(e&&k.existsSync(e))return e;return null}function ft(){const t=process.env.SystemRoot||"C:\\Windows";return Mt([f.join(t,"System32","WindowsPowerShell","v1.0","powershell.exe"),f.join(t,"SysWOW64","WindowsPowerShell","v1.0","powershell.exe")])||"powershell.exe"}function gr(){const t=process.env.SystemRoot||"C:\\Windows";return Mt([f.join(t,"System32","cmd.exe"),f.join(t,"SysWOW64","cmd.exe")])||"cmd.exe"}function wr(){const t=process.env.ProgramFiles||"C:\\Program Files",e=process.env["ProgramFiles(x86)"]||"C:\\Program Files (x86)",r=process.env.LOCALAPPDATA||"";return Mt([f.join(t,"Git","bin","bash.exe"),f.join(t,"Git","usr","bin","bash.exe"),f.join(e,"Git","bin","bash.exe"),f.join(e,"Git","usr","bin","bash.exe"),r?f.join(r,"Programs","Git","bin","bash.exe"):""])}function Tn(t){return t==="cmd"?gr():t==="gitbash"&&wr()||ft()}function Mn(){const t=wr();return[{id:"powershell",available:!0,path:ft()},{id:"cmd",available:!0,path:gr()},{id:"gitbash",available:!!t,path:t}]}function At(t){if(W()){const r=process.env.DRIFT_SHELL;return r||Tn(t??"powershell")}const e=[process.env.SHELL,"/bin/zsh","/bin/bash","/bin/sh"];for(const r of e)if(r&&r.startsWith("/"))return r;return"/bin/zsh"}function we(t){return f.basename(t).toLowerCase().replace(/\.exe$/,"")}function An(t,e){if(!W())return["-l"];if(e==="gitbash"||we(t)==="bash")return["--login","-i"];const r=we(t);return r==="powershell"||r==="pwsh"?["-NoLogo"]:r==="cmd"?[]:[]}function br(t,e,r){const n='printf "\\033]7;file://%s%s\\033\\\\" "localhost" "$PWD"';if(r.PROMPT_COMMAND?r.PROMPT_COMMAND.includes("]7;")||(r.PROMPT_COMMAND=`${n}; ${r.PROMPT_COMMAND}`):r.PROMPT_COMMAND=n,we(t)!=="zsh")return;const s=f.join($.tmpdir(),`drift-zsh-${e}`);k.mkdirSync(s,{recursive:!0}),k.writeFileSync(f.join(s,".zshrc"),['if [[ -f "$HOME/.zsh_history" ]]; then','  HISTFILE="$HOME/.zsh_history"','elif [[ -f "$HOME/.zhistory" ]]; then','  HISTFILE="$HOME/.zhistory"',"else",'  HISTFILE="$HOME/.zsh_history"',"fi",'[[ -f "$HOME/.zshrc" ]] && source "$HOME/.zshrc"','if [[ -z "$HISTFILE" || "$HISTFILE" == "$ZDOTDIR"* ]]; then','  if [[ -f "$HOME/.zsh_history" ]]; then','    HISTFILE="$HOME/.zsh_history"','  elif [[ -f "$HOME/.zhistory" ]]; then','    HISTFILE="$HOME/.zhistory"',"  else",'    HISTFILE="$HOME/.zsh_history"',"  fi","fi",'[[ -f "$HISTFILE" ]] && fc -R "$HISTFILE" 2>/dev/null || true',"ZLE_RPROMPT_INDENT=${ZLE_RPROMPT_INDENT:-0}",'pwd_report(){ printf "\\033]7;file://localhost%s\\033\\\\" "$PWD"; }',"typeset -ga precmd_functions",'precmd_functions=("${(@)precmd_functions:#pwd_report}")',"precmd_functions+=(pwd_report)",""].join(`
-`),"utf8"),k.writeFileSync(f.join(s,".zprofile"),`[[ -f "$HOME/.zprofile" ]] && source "$HOME/.zprofile"
-`,"utf8"),k.writeFileSync(f.join(s,".zshenv"),`[[ -f "$HOME/.zshenv" ]] && source "$HOME/.zshenv"
-`,"utf8"),r.ZDOTDIR=s}function Sr(t,e,r){const n=we(t);if(n!=="powershell"&&n!=="pwsh")return;const s=f.join($.tmpdir(),`drift-ps-${e}`);k.mkdirSync(s,{recursive:!0});const o=f.join(s,"profile.ps1");k.writeFileSync(o,["function prompt {","  $cwd = (Get-Location).Path","  $unix = ($cwd -replace '\\\\','/')","  if ($unix -notmatch '^/') { $unix = '/' + $unix }",'  [Console]::Write(([char]27 + "]7;file://localhost" + $unix + [char]7))','  "PS $cwd> "',"}",""].join(`
-`),"utf8"),r.DRIFT_PS_PROFILE=o}function Ge(t){var b;const e=(t==null?void 0:t.shellKind)??"powershell",r=At(e),n=(t==null?void 0:t.cwd)??(W()?process.env.USERPROFILE||$.homedir():process.env.HOME||$.homedir()),s=G(),o=et();for(const h of(t==null?void 0:t.stripEnvKeys)??[])delete o[h];t!=null&&t.env&&Object.assign(o,t.env);const i=we(r),a=i==="powershell"||i==="pwsh",l=((b=t==null?void 0:t.command)==null?void 0:b.trim())||"";W()&&a?Sr(r,s,o):W()||br(r,s,o);let c=An(r,W()?e:void 0);l?W()&&a?c=["-NoLogo","-NoExit","-Command",`${o.DRIFT_PS_PROFILE?"if (Test-Path $env:DRIFT_PS_PROFILE) { . $env:DRIFT_PS_PROFILE }; ":""}${l}`]:W()||(c=["-ilc",`${l}; exec ${r} -il`]):W()&&a&&o.DRIFT_PS_PROFILE&&(c=["-NoLogo","-NoExit","-Command","if (Test-Path $env:DRIFT_PS_PROFILE) { . $env:DRIFT_PS_PROFILE }"]);const d=Tt.spawn(r,c,{name:"xterm-256color",cols:(t==null?void 0:t.cols)??120,rows:(t==null?void 0:t.rows)??30,cwd:n,env:o});let u=!1,p=n;const y=new Set,C=new Set;return d.onData(h=>{for(const g of y)g(h)}),d.onExit(({exitCode:h,signal:g})=>{for(const w of C)w({exitCode:h,signal:g??void 0})}),{id:s,get pid(){return d.pid},get target(){return{kind:"local",cwd:p}},onData(h){return y.add(h),()=>y.delete(h)},onExit(h){return C.add(h),()=>C.delete(h)},write(h){u||d.write(h)},resize(h,g){u||d.resize(h,g)},async exec(h,g){const w=await Ft(d.pid).catch(()=>null);return In(h,(g==null?void 0:g.cwd)??w??p,g==null?void 0:g.timeoutMs,g==null?void 0:g.onChunk,g==null?void 0:g.abortSignal,g==null?void 0:g.onStdin)},async getCwd(){const h=await Ft(d.pid).catch(()=>null);return h&&(p=h),p},async dispose(){if(!u){u=!0,y.clear(),C.clear();try{d.kill()}catch{}}}}}function xn(t){const e=t.replace(/(?:\\x[0-9a-fA-F]{2})+/g,r=>{const n=[...r.matchAll(/\\x([0-9a-fA-F]{2})/g)].map(s=>parseInt(s[1],16));return Buffer.from(n).toString("utf8")});try{return e.normalize("NFC")}catch{return e}}async function Ft(t){if(!t||t<1)return null;if(process.platform==="linux")try{return await A.readlink(`/proc/${t}/cwd`)}catch{return null}return process.platform==="darwin"?await new Promise(e=>{const r=F.spawn("lsof",["-a","-p",String(t),"-d","cwd","-Fn"],{env:process.env});let n="";r.stdout.on("data",s=>{n+=s.toString("utf8")}),r.on("close",()=>{const s=n.split(`
-`).find(o=>o.startsWith("n"));e(s?xn(s.slice(1)):null)}),r.on("error",()=>e(null))}):null}function In(t,e,r=6e4,n,s,o){return n?En(t,e,r,n,s,o):new Promise(i=>{const a=et();if(W()){const y=F.spawn(process.env.ComSpec||process.env.COMSPEC||"cmd.exe",["/d","/s","/c",t],{cwd:e,env:a,windowsHide:!0});return o==null||o(C=>{var b;try{(b=y.stdin)==null||b.write(C)}catch{}}),jt(y,r,i,s)}const l=At(),c=G();br(l,c,a);const d=we(l),u=d==="zsh"||d==="bash"?["-ilc",t]:["-lc",t],p=F.spawn(l,u,{cwd:e,env:a});return o==null||o(y=>{var C;try{(C=p.stdin)==null||C.write(y)}catch{}}),jt(p,r,i,s)})}function En(t,e,r,n,s,o){return new Promise(i=>{if(s!=null&&s.aborted){i({stdout:"",stderr:"Aborted",exitCode:null});return}const a=et(),l=At(),c=G();W()&&Sr(l,c,a);const d=we(l);let u;W()&&(d==="powershell"||d==="pwsh")?u=["-NoLogo","-Command",t]:W()&&d==="cmd"?u=["/d","/s","/c",t]:d==="zsh"?u=["-lc",`source "$HOME/.zshrc" >/dev/null 2>&1 || true; ${t}`]:d==="bash"?u=["-lc",`eval "$(bash -ic 'alias -p' 2>/dev/null)"; shopt -s expand_aliases 2>/dev/null || true; ${t}`]:u=["-lc",t];let p="",y=!1,C;try{C=Tt.spawn(l,u,{name:"xterm-256color",cols:120,rows:40,cwd:e,env:a})}catch(w){const S=w instanceof Error?w.message:String(w);n(S),i({stdout:"",stderr:S,exitCode:1});return}const b=(w,S)=>{if(!y){y=!0,clearTimeout(g),s==null||s.removeEventListener("abort",h);try{C.kill()}catch{}i({stdout:p,stderr:"",exitCode:w,timedOut:S})}},h=()=>b(null);s==null||s.addEventListener("abort",h,{once:!0}),o==null||o(w=>{try{y||C.write(w)}catch{}});const g=setTimeout(()=>b(null,!0),r);C.onData(w=>{p+=w,p.length>1e5&&(p=p.slice(-1e5)),n(w)}),C.onExit(({exitCode:w})=>b(w??0))})}function jt(t,e,r,n){var d,u;let s="",o="",i=!1;const a=(p,y=!1)=>{if(!i){if(i=!0,clearTimeout(c),n==null||n.removeEventListener("abort",l),y)try{t.kill("SIGKILL")}catch{}r(p)}},l=()=>a({stdout:s,stderr:o||"Aborted",exitCode:null},!0);if(n!=null&&n.aborted){l();return}n==null||n.addEventListener("abort",l,{once:!0});const c=setTimeout(()=>{a({stdout:s,stderr:o,exitCode:null,timedOut:!0},!0)},e);(d=t.stdout)==null||d.on("data",p=>{s+=p.toString("utf8")}),(u=t.stderr)==null||u.on("data",p=>{o+=p.toString("utf8")}),t.on("close",p=>{a({stdout:s,stderr:o,exitCode:p})}),t.on("error",p=>{a({stdout:s,stderr:o||(p instanceof Error?p.message:String(p)),exitCode:null})})}let qe=null;function $n(t){qe=t&&t.trim()?t:null,mt=void 0,pt=void 0}function ge(){return process.platform==="win32"?process.env.USERPROFILE||process.env.HOME||$.homedir():process.env.HOME||$.homedir()}function Te(){const t={};for(const[e,r]of Object.entries(process.env))typeof r=="string"&&(t[e]=r);if(process.platform==="win32"){const e=process.env.SystemRoot||"C:\\Windows",r=Object.keys(t).find(i=>i.toLowerCase()==="path")??"Path",n=t[r]||t.PATH||t.Path||"",o=[...[qe,f.join(e,"System32","OpenSSH"),f.join(e,"System32")].filter(i=>!!i),...n.split(";").map(i=>i.trim()).filter(Boolean)];t[r]=[...new Set(o)].join(";"),t.HOME||(t.HOME=ge()),t.USERPROFILE||(t.USERPROFILE=ge())}else t.PATH||(t.PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");return t.TERM||(t.TERM="xterm-256color"),t.HOME||(t.HOME=ge()),t}function xt(t){const e=k.mkdtempSync(f.join($.tmpdir(),"drift-askpass-")),r=f.join(e,"pw");k.writeFileSync(r,t,{encoding:"utf8",mode:384});let n;if(process.platform==="win32")n=f.join(e,"askpass.cmd"),k.writeFileSync(n,`@echo off\r
-type "${r.replace(/"/g,"")}"\r
-`,"utf8");else{n=f.join(e,"askpass.sh"),k.writeFileSync(n,`#!/bin/sh
-exec cat ${JSON.stringify(r)}
-`,{encoding:"utf8",mode:448});try{k.chmodSync(n,448)}catch{}}return{env:{SSH_ASKPASS:n,SSH_ASKPASS_REQUIRE:"force",DISPLAY:process.env.DISPLAY||":0"},cleanup:()=>{try{k.rmSync(e,{recursive:!0,force:!0})}catch{}}}}function Rn(){if(process.platform!=="win32")return null;const t=process.env.SystemRoot||"C:\\Windows",e=f.join(t,"System32","OpenSSH");return k.existsSync(f.join(e,"ssh.exe"))?e:null}function Bt(t){if(process.platform!=="win32"){const s=(F.spawnSync("which",[t],{encoding:"utf8"}).stdout||"").trim().split(`
-`)[0];return s&&k.existsSync(s)?s:null}return(F.spawnSync("where.exe",[t],{encoding:"utf8",env:Te(),windowsHide:!0}).stdout||"").split(/\r?\n/).map(n=>n.trim()).find(n=>n.length>0&&k.existsSync(n))||null}let mt,pt;function kr(t){const e=t==="ssh"?mt:pt;if(e)return e;const r=`${t}.exe`,n=[],s=Rn();s&&n.push(f.join(s,r)),qe&&n.push(f.join(qe,r));const o=process.resourcesPath;typeof o=="string"&&n.push(f.join(o,"win-openssh",r));let i;for(const a of n)if(k.existsSync(a)){i=a;break}return i||(i=Bt(r)||Bt(t)||r),t==="ssh"?mt=i:pt=i,i}function Nn(){return process.platform!=="win32"}function It(t){const e=t==null?void 0:t.trim();return e?xt(e):null}function tt(t,e){t.push("-o","NumberOfPasswordPrompts=1"),t.push("-o",e!=null&&e.allowPublicKey?"PreferredAuthentications=publickey,password,keyboard-interactive":"PreferredAuthentications=password,keyboard-interactive")}function vr(){const t=f.join(ge(),".ssh","drift");return k.mkdirSync(t,{recursive:!0}),t}function _r(t){return process.platform==="win32"?t.replace(/\\/g,"/"):t}function Dn(t){return _r(f.join(vr(),"cm-%C"))}function On(){return _r(f.join(vr(),"known_hosts"))}function Et(t){t.push("-o","StrictHostKeyChecking=accept-new"),t.push("-o",`UserKnownHostsFile=${On()}`)}function $t(t,e){if(Nn()){t.push("-o","ControlMaster=auto"),t.push("-o",`ControlPath=${Dn()}`),t.push("-o","ControlPersist=600");return}t.push("-o","ControlMaster=no")}function rt(t,e){const r=[];return(e==null?void 0:e.tty)!==!1&&r.push("-tt"),t.port&&r.push("-p",String(t.port)),t.identityFile&&r.push("-i",Rt(t.identityFile)),t.proxyJump&&r.push("-J",t.proxyJump),Et(r),$t(r),e!=null&&e.batch&&r.push("-o","BatchMode=yes"),r.push(`${t.user}@${t.host}`),r}function Rt(t){return t==="~"?ge():t.startsWith("~/")||t.startsWith("~\\")?f.join(ge(),t.slice(2)):t}function Oe(){return process.platform==="win32"?kr("ssh"):"/usr/bin/ssh"}function Ln(t){return(t?`cd ${Ce(t)} 2>/dev/null || true; `:"")+'shell=${SHELL:-/bin/bash}; base=${shell##*/}; if [ "$base" = zsh ]; then exec "$shell" -i -c "pwd_report(){ printf \'\\033]7;file://%s%s\\033\\\\\' \\"\\${HOST:-localhost}\\" \\"\\$PWD\\"; }; precmd_functions+=(pwd_report); [[ -f ~/.zshrc ]] && source ~/.zshrc; exec zsh -i"; else export PROMPT_COMMAND=\'printf "\\033]7;file://%s%s\\033\\\\" "${HOSTNAME:-${HOST:-localhost}}" "$PWD"\'; exec "$shell" -i; fi'}function Cr(t,e){var C,b;const r=G(),n=rt(t,{tty:!0}),s=((C=e==null?void 0:e.password)==null?void 0:C.trim())||"",o=!((b=t.identityFile)!=null&&b.trim())&&s?s:"";o&&n.push("-o","NumberOfPasswordPrompts=1"),n.push(Ln(t.startDir));const i=Oe(),a=o?xt(o):null,l={...Te(),...(a==null?void 0:a.env)??{}};let c;try{c=Tt.spawn(i,n,{name:"xterm-256color",cols:(e==null?void 0:e.cols)??120,rows:(e==null?void 0:e.rows)??30,cwd:ge(),env:l})}catch(h){a==null||a.cleanup();const g=h instanceof Error?h.message:String(h);throw new Error(`Could not start SSH client (${i}): ${g}`+(process.platform==="win32"?". Reinstall Drift so the bundled OpenSSH client is present.":""))}let d=!1,u=t.startDir||"~";const p=new Set,y=new Set;return c.onData(h=>{for(const g of p)g(h)}),c.onExit(({exitCode:h,signal:g})=>{a==null||a.cleanup();for(const w of y)w({exitCode:h,signal:g??void 0})}),{id:r,session:t,authPassword:s||void 0,get target(){return{kind:"ssh",sessionId:t.id,hostLabel:t.name||`${t.user}@${t.host}`,cwd:u}},onData(h){return p.add(h),()=>p.delete(h)},onExit(h){return y.add(h),()=>y.delete(h)},write(h){d||c.write(h)},resize(h,g){d||c.resize(h,g)},async exec(h,g){return Wn(t,h,(g==null?void 0:g.cwd)??u,g==null?void 0:g.timeoutMs,s||void 0,g==null?void 0:g.stdin,g==null?void 0:g.onChunk,g==null?void 0:g.abortSignal,g==null?void 0:g.onStdin)},async getCwd(){return u},setCwd(h){h.trim()&&(u=h.trim())},async dispose(){if(!d){d=!0,p.clear(),y.clear(),a==null||a.cleanup();try{c.kill()}catch{}}}}}async function Fn(t,e,r){const n=e.trim(),s=r.trim();if(!n)return{ok:!1,message:"empty_key"};if(!s)return{ok:!1,message:"empty_password"};const o=`mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && KEY=${Ce(n)}; grep -qxF "$KEY" ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' "$KEY" >> ~/.ssh/authorized_keys`,i=rt({...t,identityFile:void 0},{tty:!1,batch:!1});i.push("-o","NumberOfPasswordPrompts=1"),i.push("-o","PreferredAuthentications=password,keyboard-interactive"),i.push(o);const a=xt(s),l={...Te(),...a.env};try{const c=await new Promise(u=>{const p=F.spawn(Oe(),i,{env:l,windowsHide:!0});let y="",C="",b=!1;const h=setTimeout(()=>{b||(b=!0,p.kill("SIGKILL"),u({stdout:y,stderr:C,exitCode:null,timedOut:!0}))},45e3);p.stdout.on("data",g=>{y+=g.toString("utf8")}),p.stderr.on("data",g=>{C+=g.toString("utf8")}),p.on("error",g=>{b||(b=!0,clearTimeout(h),u({stdout:y,stderr:C||g.message,exitCode:1}))}),p.on("close",g=>{b||(b=!0,clearTimeout(h),u({stdout:y,stderr:C,exitCode:g}))})});return c.timedOut?{ok:!1,message:"timed_out"}:c.exitCode===0?{ok:!0}:{ok:!1,message:(c.stderr||c.stdout||"").trim().slice(0,400)||`exit_${c.exitCode??"null"}`}}finally{a.cleanup()}}function Ce(t){return`'${t.replace(/'/g,`'"'"'`)}'`}function Pr(){return process.platform==="win32"?kr("scp"):"/usr/bin/scp"}function Tr(t,e){var n;const r=["-r"];return t.port&&r.push("-P",String(t.port)),t.identityFile&&r.push("-i",Rt(t.identityFile)),t.proxyJump&&r.push("-o",`ProxyJump=${t.proxyJump}`),Et(r),$t(r),e!=null&&e.passwordAuth?tt(r,{allowPublicKey:!!((n=t.identityFile)!=null&&n.trim())}):(e==null?void 0:e.batch)!==!1&&r.push("-o","BatchMode=yes"),r}function Ve(){if(process.platform==="win32")return"rsync";for(const t of["/opt/homebrew/bin/rsync","/usr/local/bin/rsync","/usr/bin/rsync"])if(k.existsSync(t))return t;return"rsync"}let je=null;function Mr(t){var n;if(je!=null)return je;const e=F.spawnSync(t,["--info=progress2"],{encoding:"utf8",timeout:3e3}),r=`${e.stderr||""}${e.stdout||""}${((n=e.error)==null?void 0:n.message)||""}`;return je=!/unrecognized option|--info/i.test(r),je}function Ar(t,e){var n;const r=[Oe()];return t.port&&r.push("-p",String(t.port)),t.identityFile&&r.push("-i",Rt(t.identityFile)),t.proxyJump&&r.push("-o",`ProxyJump=${t.proxyJump}`),Et(r),$t(r),e!=null&&e.passwordAuth?tt(r,{allowPublicKey:!!((n=t.identityFile)!=null&&n.trim())}):r.push("-o","BatchMode=yes"),r.map(s=>/\s/.test(s)?`"${s.replace(/"/g,'\\"')}"`:s).join(" ")}function xr(t){const e=t.replace(/\r/g,`
-`);let r=null;for(const n of e.split(`
-`)){const s=n.match(/([\d,]+)\s+(\d+)%/);s&&(r={transferred:Number(s[1].replace(/,/g,"")),percent:Math.min(100,Number(s[2]))})}return r}function Ir(t,e,r){const n=e.replace(/\r/g,`
-`);let s=null;for(const o of n.split(`
-`)){const i=o.trim();if(!i)continue;const a=i.match(/^([\d,]+)\s+(\d+)%/);if(a){const l=Number(a[1].replace(/,/g,"")),c=Math.min(100,Number(a[2])),d=Math.min(r||Number.POSITIVE_INFINITY,t.currentFileStart+l),u=r>0?Math.min(99,Math.round(d/r*100)):c;s={transferred:Number.isFinite(d)?d:l,total:r||l||1,percent:u,currentName:t.currentName},(c>=100||/\(xfer#\d+/i.test(i))&&(t.completedBytes=Math.max(t.completedBytes,t.currentFileStart+l),t.currentFileStart=t.completedBytes);continue}!i.includes("%")&&!i.startsWith("rsync:")&&!i.startsWith("building")&&!i.startsWith("sent ")&&!i.startsWith("total ")&&!/^opening /i.test(i)&&(t.currentName=f.basename(i.replace(/\/$/,"")),t.currentFileStart=t.completedBytes)}return s}async function Ht(t){let e=0;async function r(n){let s;try{s=await A.stat(n)}catch{return}if(s.isFile()){e+=s.size;return}if(!s.isDirectory())return;let o;try{o=await A.readdir(n)}catch{return}for(const i of o)i==="."||i===".."||await r(f.join(n,i))}for(const n of t)await r(n);return e}const ht=600*1e3,jn=1440*60*1e3;function Ye(t,e){const r=(e==null?void 0:e.idleMs)??ht,n=(e==null?void 0:e.maxMs)??jn;let s=Date.now();const o=Date.now();let i=!1;const a=setInterval(()=>{if(i)return;const l=Date.now();if(l-o>=n){i=!0,t("max");return}l-s>=r&&(i=!0,t("idle"))},5e3);return{touch:()=>{s=Date.now()},clear:()=>clearInterval(a)}}function Er(t){return t!=null&&t>ht?t:ht}function $r(t,e,r,n){var i;const s=`stat -c%s -- ${Ce(e)} 2>/dev/null || wc -c < ${Ce(e)} 2>/dev/null`,o=rt({...t},{tty:!1,batch:!n});return n&&tt(o,{allowPublicKey:!!((i=t.identityFile)!=null&&i.trim())}),o.push(s),new Promise(a=>{const l=F.spawn(Oe(),o,{env:r,windowsHide:!0});let c="",d=!1;const u=y=>{d||(d=!0,clearTimeout(p),a(y))},p=setTimeout(()=>{l.kill("SIGKILL"),u(null)},8e3);l.stdout.on("data",y=>{c+=y.toString("utf8")}),l.on("error",()=>u(null)),l.on("close",y=>{if(y!==0){u(null);return}const C=Number((c.trim().split(/\s+/).pop()||"").replace(/,/g,""));u(Number.isFinite(C)&&C>=0?C:null)})})}function Bn(t,e){const r=t.trim()||"~";return r==="~"?`~/${e}`:`${r.replace(/\/?$/,"/")}${e}`}async function Rr(t,e,r,n){var C;const s=e.map(b=>b.trim()).filter(Boolean);if(!s.length)return{error:"No files"};if((C=n==null?void 0:n.abortSignal)!=null&&C.aborted)return{error:"Aborted"};const o=Er(n==null?void 0:n.timeoutMs),i=n==null?void 0:n.onProgress,a=n==null?void 0:n.abortSignal,l=It(n==null?void 0:n.password),c=!!l,d=l?{...Te(),...l.env}:process.env,u=r.trim()||"~",p=`${t.user}@${t.host}:${u.replace(/\/?$/,"/")}`,y=await Ht(s);i==null||i({transferred:0,total:y||1,percent:0,currentName:f.basename(s[0]||"")});try{const b=T=>new Promise(M=>{const x=["-a",...T==="progress2"?["--info=progress2"]:["--progress"],"-e",Ar(t,{passwordAuth:c}),...s,p],E=F.spawn(Ve(),x,{env:d,windowsHide:!0});let B="",N=!1;const H={completedBytes:0,currentFileStart:0,currentName:f.basename(s[0]||"")};let O;const j=v=>{N||(N=!0,O==null||O.clear(),a==null||a.removeEventListener("abort",D),M(v))},D=()=>{try{E.kill("SIGKILL")}catch{}j({error:"Aborted"})};if(a!=null&&a.aborted){D();return}a==null||a.addEventListener("abort",D,{once:!0}),O=Ye(v=>{E.kill("SIGKILL"),j({error:v==="max"?"Upload exceeded maximum duration":"Upload timed out (no progress)"})},{idleMs:o});const R=v=>{O==null||O.touch();const I=v.toString("utf8");if(B+=I,!i)return;if(T==="progress2"){const V=xr(I);if(!V)return;const Y=V.transferred,ue=y>0?Math.min(99,Math.round(Y/y*100)):V.percent;i({transferred:y>0?Math.min(Y,y):Y,total:y||Y||1,percent:ue,currentName:H.currentName});return}const U=Ir(H,I,y);U&&i(U)};E.stdout.on("data",R),E.stderr.on("data",R),E.on("error",v=>{v.code==="ENOENT"?j("missing"):j({error:v.message})}),E.on("close",v=>{if(v===0){i==null||i({transferred:y,total:y||1,percent:100}),j({ok:!0});return}const I=(B||`rsync exit ${v}`).trim();if(T==="progress2"&&/unrecognized option|--info/i.test(I)){j("unsupported");return}j({error:I.slice(0,400)})})}),h=Ve(),g=!Mr(h);let w=await b(g?"classic":"progress2");if(w==="unsupported"&&(w=await b("classic")),w!=="missing"&&w!=="unsupported")return w;let S=0;for(const T of s){let M=0;try{M=await Ht([T])}catch{M=0}const x=f.basename(T),E=Bn(u,x);i==null||i({transferred:S,total:y||1,percent:y>0?Math.min(99,Math.round(S/y*100)):0,currentName:x});const B=[...Tr(t,{batch:!c,passwordAuth:c}),T,p];if(a!=null&&a.aborted)return{error:"Aborted"};const N=await new Promise(H=>{var ue;const O=F.spawn(Pr(),B,{env:d,windowsHide:!0});let j="",D=!1,R=0,v,I;const U=K=>{D||(D=!0,I&&clearInterval(I),v==null||v.clear(),a==null||a.removeEventListener("abort",V),H(K))},V=()=>{try{O.kill("SIGKILL")}catch{}U({error:"Aborted"})};if(a!=null&&a.aborted){V();return}a==null||a.addEventListener("abort",V,{once:!0}),v=Ye(K=>{O.kill("SIGKILL"),U({error:K==="max"?"Upload exceeded maximum duration":"Upload timed out (no progress)"})},{idleMs:o});const Y=(K,Le)=>{const z=Math.min(S+K,y||S+K);i==null||i({transferred:Math.max(z,0),total:y||1,percent:y>0?Math.min(99,Math.round(z/y*100)):0,currentName:x}),!Le&&K>R&&(R=K,v==null||v.touch())};I=setInterval(()=>{$r(t,E,d,c).then(K=>{D||(K!=null?Y(K,!1):Y(R,!0))})},1e3),O.stderr.on("data",K=>{v==null||v.touch(),j+=K.toString("utf8")}),(ue=O.stdout)==null||ue.on("data",()=>v==null?void 0:v.touch()),O.on("error",K=>U({error:K.message})),O.on("close",K=>{U(K===0?{ok:!0}:{error:(j||`scp exit ${K}`).trim().slice(0,400)})})});if("error"in N)return N;S+=M,i==null||i({transferred:Math.min(S,y||S),total:y||S||1,percent:y>0?Math.min(100,Math.round(S/y*100)):100,currentName:x})}return{ok:!0}}finally{l==null||l.cleanup()}}async function Hn(t,e,r,n){const s=e.map(b=>b.trim()).filter(Boolean);if(!s.length)return{error:"No files"};const o=r.trim();if(!o)return{error:"No destination"};const i=Er(n==null?void 0:n.timeoutMs),a=n==null?void 0:n.onProgress,l=It(n==null?void 0:n.password),c=!!l,d=l?{...Te(),...l.env}:process.env,u=s.map(b=>`${t.user}@${t.host}:${b}`),p=o.replace(/\/?$/,"/");let y=0;const C=[];for(const b of s){const h=await $r(t,b,d,c);C.push(h??0),y+=h??0}a==null||a({transferred:0,total:y||1,percent:0,currentName:f.basename(s[0]||"")});try{const b=T=>new Promise(M=>{const x=["-a",...T==="progress2"?["--info=progress2"]:["--progress"],"-e",Ar(t,{passwordAuth:c}),...u,p],E=F.spawn(Ve(),x,{env:d,windowsHide:!0});let B="",N=!1;const H={completedBytes:0,currentFileStart:0,currentName:f.basename(s[0]||"")},O=R=>{N||(N=!0,j.clear(),M(R))},j=Ye(R=>{E.kill("SIGKILL"),O({error:R==="max"?"Download exceeded maximum duration":"Download timed out (no progress)"})},{idleMs:i}),D=R=>{j.touch();const v=R.toString("utf8");if(B+=v,!a)return;if(T==="progress2"){const U=xr(v);if(!U)return;const V=U.transferred,Y=y>0?y:Math.max(V,1);a({transferred:Math.min(V,Y),total:Y,percent:y>0?Math.min(99,Math.round(V/y*100)):Math.min(99,U.percent),currentName:H.currentName});return}const I=Ir(H,v,y);I&&a(I)};E.stdout.on("data",D),E.stderr.on("data",D),E.on("error",R=>{R.code==="ENOENT"?O("missing"):O({error:R.message})}),E.on("close",R=>{if(R===0){a==null||a({transferred:y||1,total:y||1,percent:100}),O({ok:!0});return}const v=(B||`rsync exit ${R}`).trim();if(T==="progress2"&&/unrecognized option|--info/i.test(v)){O("unsupported");return}O({error:v.slice(0,400)})})}),h=Ve(),g=!Mr(h);let w=await b(g?"classic":"progress2");if(w==="unsupported"&&(w=await b("classic")),w!=="missing"&&w!=="unsupported")return w;let S=0;for(let T=0;T<u.length;T++){const M=u[T],x=s[T],E=f.basename(x),B=C[T]??0,N=f.join(o,E);a==null||a({transferred:S,total:y||1,percent:y>0?Math.min(99,Math.round(S/y*100)):0,currentName:E});const H=[...Tr(t,{batch:!c,passwordAuth:c}),M,p],O=await new Promise(D=>{var Le;const R=F.spawn(Pr(),H,{env:d,windowsHide:!0});let v="",I=!1,U=0;const V=z=>{I||(I=!0,clearInterval(K),Y.clear(),D(z))},Y=Ye(z=>{R.kill("SIGKILL"),V({error:z==="max"?"Download exceeded maximum duration":"Download timed out (no progress)"})},{idleMs:i}),ue=(z,nn)=>{const ot=S+z,Fe=y>0?y:Math.max(ot,B,1);a==null||a({transferred:Math.min(ot,Fe),total:Fe,percent:Fe>0?Math.min(99,Math.round(ot/Fe*100)):0,currentName:E}),!nn&&z>U&&(U=z,Y.touch())},K=setInterval(()=>{A.stat(N).then(z=>{I||(z.isFile()?ue(z.size,!1):ue(U,!0))}).catch(()=>{I||ue(U,!0)})},500);R.stderr.on("data",z=>{Y.touch(),v+=z.toString("utf8")}),(Le=R.stdout)==null||Le.on("data",()=>Y.touch()),R.on("error",z=>V({error:z.message})),R.on("close",z=>{V(z===0?{ok:!0}:{error:(v||`scp exit ${z}`).trim().slice(0,400)})})});if("error"in O)return O;let j=B;try{j=(await A.stat(N)).size}catch{}S+=j,a==null||a({transferred:Math.min(S,y||S),total:y||S||1,percent:y>0?Math.min(100,Math.round(S/y*100)):100,currentName:E})}return{ok:!0}}finally{l==null||l.cleanup()}}function Un(t,e){const r=[`cd ${Ce(t)} 2>/dev/null || true`,e].join("; "),n=Ce(r);return`if [ -n "\${SHELL:-}" ] && [ -x "$SHELL" ]; then exec "$SHELL" -lic ${n}; elif [ -x /bin/zsh ]; then exec /bin/zsh -lic ${n}; else exec /bin/bash -lic ${n}; fi`}function Wn(t,e,r,n=6e4,s,o,i,a,l){var C;const c=Un(r||"~",e),d=It(s),u=!!d,p=rt({...t},{tty:!0,batch:!u});u&&tt(p,{allowPublicKey:!!((C=t.identityFile)!=null&&C.trim())}),p.push(c);const y=d?{...Te(),...d.env}:process.env;return new Promise(b=>{if(a!=null&&a.aborted){d==null||d.cleanup(),b({stdout:"",stderr:"Aborted",exitCode:null});return}const h=F.spawn(Oe(),p,{env:y,windowsHide:!0,stdio:["pipe","pipe","pipe"]});let g="",w="",S=!1;const T=(N,H)=>{H==="stdout"?g+=N:w+=N,i==null||i(N)},M=(N,H=!1)=>{if(!S){if(S=!0,clearTimeout(E),a==null||a.removeEventListener("abort",x),H)try{h.kill("SIGKILL")}catch{}d==null||d.cleanup(),b(N)}},x=()=>M({stdout:g,stderr:w||"Aborted",exitCode:null},!0);a==null||a.addEventListener("abort",x,{once:!0}),l==null||l(N=>{try{S||h.stdin.write(N)}catch{}});const E=setTimeout(()=>{M({stdout:g,stderr:w,exitCode:null,timedOut:!0},!0)},n);h.stdout.on("data",N=>{T(N.toString("utf8"),"stdout")}),h.stderr.on("data",N=>{T(N.toString("utf8"),"stderr")}),h.on("error",N=>{M({stdout:g,stderr:w||N.message,exitCode:1})}),h.on("close",N=>{M({stdout:g,stderr:w,exitCode:N})});const B=o==null?null:typeof o=="string"?Buffer.from(o,"utf8"):o;if(!(l&&(!B||B.length===0))){if(!B||B.length===0){h.stdin.end();return}h.stdin.on("error",()=>{}),h.stdin.end(B)}})}function oe(t){return!!(t!=null&&t.aborted)}const Nr="composer-2.5";async function Kn(t){if(!t.trim())return Ut();try{const{Cursor:e}=await import("@cursor/sdk");return(await e.models.list({apiKey:t})).map(n=>({id:n.id,displayName:n.displayName||n.id,description:n.description}))}catch{return Ut()}}function Ut(){return[{id:"auto",displayName:"Auto"},{id:Nr,displayName:"Composer 2.5"}]}async function*Wt(t){if(oe(t.signal)){yield{type:"status",status:"cancelled",detail:"Stopped"};return}if(yield{type:"status",status:"running"},!t.apiKey.trim()){yield{type:"status",status:"error",detail:"Cursor API key is not set. Open Settings and paste your key."};return}try{const e=await import("@cursor/sdk");if(e!=null&&e.Agent){yield*Vn(e,t);return}yield{type:"status",status:"error",detail:"Cursor SDK loaded without Agent export. Reinstall Drift or check @cursor/sdk packaging."};return}catch(e){if(oe(t.signal)||e instanceof Error&&e.name==="AbortError"){yield{type:"status",status:"cancelled",detail:"Stopped"};return}yield{type:"status",status:"error",detail:`Cursor SDK unavailable: ${e instanceof Error?e.message:String(e)}`};return}}function zn(t){var o,i;const e=t.chatMode??"agent",r=e==="ask"?["Mode: Ask.","Answer questions only. Explain and advise.","Do NOT propose shell commands to run. Do NOT use propose blocks."]:e==="plan"?["Mode: Plan.","Produce a clear numbered plan (3–8 steps) for the request.","Do NOT run or propose executable shell commands. Do NOT use propose blocks.","Optionally end with a short ```plan block listing one step per line."]:["Mode: Agent.","If you need a shell command run on the user's active host, reply with a single fenced block:","```propose","summary: short reason","command: exact shell command","```","To split work into parallel subagent prompt cards on the Drift board, emit one or more:","```spawn","title: short card title","task: full instructions for the subagent","```","Use spawn when the user asks to divide work, run parallel checks, or hand off a subtask.","Do not spawn from inside a subagent task unless the user explicitly asks.","Otherwise answer briefly in plain text."];return["You are assisting inside Drift, a terminal app.",(t.locale==="en"?"en":"ko")==="ko"?"Respond in Korean (한국어). Keep shell commands and code in their original form.":"Respond in English. Keep shell commands and code in their original form.",...r,`Active target: ${JSON.stringify(t.target)}`,(o=t.context)!=null&&o.notes?`Context notes: ${t.context.notes}`:"",(i=t.context)!=null&&i.terminalTail?`Recent terminal output (scrollback tail):
+"use strict";
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
+var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+const electron = require("electron");
+const path = require("node:path");
+const node_child_process = require("node:child_process");
+const node_fs = require("node:fs");
+const promises = require("node:fs/promises");
+const promises$1 = require("node:stream/promises");
+const os = require("node:os");
+const node_crypto = require("node:crypto");
+const nodePty = require("node-pty");
+const electronUpdater = require("electron-updater");
+const node_stream = require("node:stream");
+const node_http = require("node:http");
+const DESTRUCTIVE = /\b(rm\s+-rf|rm\s+-r|dd\s+|mkfs|shutdown|reboot|git\s+push\s+--force|git\s+push\s+-f|drop\s+table|truncate\s+)\b/i;
+const WRITE = /\b(rm\s+|mv\s+|cp\s+|mkdir\s+|touch\s+|chmod\s+|chown\s+|npm\s+i|npm\s+install|pnpm\s+i|yarn\s+add|pip\s+install|brew\s+install|apt\s+|docker\s+|kubectl\s+apply|git\s+commit|git\s+push|tee\s+|sed\s+-i|>\s*|>>\s*)\b/i;
+const NETWORK = /\b(curl\s+|wget\s+|nc\s+|ssh\s+|scp\s+|rsync\s+|npm\s+publish|pip\s+upload)\b/i;
+const READ = /^(ls|pwd|whoami|date|uname|cat|head|tail|less|more|echo|which|type|file|stat|df|du|ps|top|htop|git\s+status|git\s+diff|git\s+log|git\s+branch)\b/i;
+function classifyCommand(command) {
+  const trimmed = command.trim();
+  if (!trimmed) return "unknown";
+  if (DESTRUCTIVE.test(trimmed)) return "destructive";
+  if (NETWORK.test(trimmed)) return "network";
+  if (WRITE.test(trimmed)) return "write";
+  if (READ.test(trimmed)) return "read";
+  return "unknown";
+}
+class ApprovalPolicy {
+  constructor(mode = "ask") {
+    __publicField(this, "mode");
+    __publicField(this, "sessionRules");
+    this.mode = mode;
+    this.sessionRules = [];
+  }
+  classify(command) {
+    return classifyCommand(command);
+  }
+  needsApproval(action) {
+    if (this.mode === "read-only") {
+      return action.effect !== "read";
+    }
+    if (action.effect === "read") return false;
+    if (this.mode === "session-allow") {
+      return !this.matchesRule(action);
+    }
+    if (this.matchesRule(action)) return false;
+    return true;
+  }
+  remember(action, decision) {
+    var _a;
+    if (decision.type !== "allow-session") return;
+    const sessionId = action.target.kind === "ssh" ? action.target.sessionId : void 0;
+    this.sessionRules.push({
+      sessionId,
+      effect: action.effect,
+      commandPrefix: (_a = action.command) == null ? void 0 : _a.trim().split(/\s+/)[0]
+    });
+  }
+  matchesRule(action) {
+    const sessionId = action.target.kind === "ssh" ? action.target.sessionId : void 0;
+    return this.sessionRules.some((rule) => {
+      if (rule.sessionId && rule.sessionId !== sessionId) return false;
+      if (rule.effect !== action.effect && rule.effect !== "unknown") ;
+      if (rule.commandPrefix && action.command) {
+        return action.command.trim().startsWith(rule.commandPrefix);
+      }
+      return rule.effect === action.effect;
+    });
+  }
+}
+class SessionStore {
+  constructor(dataDir2) {
+    __publicField(this, "filePath");
+    __publicField(this, "sessions", []);
+    this.filePath = path.join(dataDir2, "sessions.json");
+  }
+  async load() {
+    try {
+      const raw = await promises.readFile(this.filePath, "utf8");
+      const parsed = JSON.parse(raw);
+      this.sessions = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      this.sessions = [];
+    }
+    return this.list();
+  }
+  list() {
+    return [...this.sessions].sort(
+      (a, b) => a.name.localeCompare(b.name, "en")
+    );
+  }
+  async upsert(input) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    if (input.id) {
+      const idx = this.sessions.findIndex((s) => s.id === input.id);
+      if (idx >= 0) {
+        const prev = this.sessions[idx];
+        const next = {
+          ...prev,
+          ...input,
+          id: input.id,
+          // Allow clearing optional fields on edit (empty form → undefined).
+          port: input.port,
+          identityFile: input.identityFile,
+          authorizedKeyIdentity: input.authorizedKeyIdentity,
+          proxyJump: input.proxyJump,
+          startDir: input.startDir,
+          folder: input.folder,
+          updatedAt: now,
+          createdAt: prev.createdAt
+        };
+        this.sessions[idx] = next;
+        await this.persist();
+        return next;
+      }
+    }
+    const created = {
+      id: input.id ?? node_crypto.randomUUID(),
+      name: input.name,
+      folder: input.folder,
+      host: input.host,
+      user: input.user,
+      port: input.port,
+      identityFile: input.identityFile,
+      authorizedKeyIdentity: input.authorizedKeyIdentity,
+      proxyJump: input.proxyJump,
+      startDir: input.startDir,
+      sshConfigHost: input.sshConfigHost,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.sessions.push(created);
+    await this.persist();
+    return created;
+  }
+  async remove(id) {
+    const before = this.sessions.length;
+    this.sessions = this.sessions.filter((s) => s.id !== id);
+    if (this.sessions.length === before) return false;
+    await this.persist();
+    return true;
+  }
+  get(id) {
+    return this.sessions.find((s) => s.id === id);
+  }
+  async persist() {
+    await promises.mkdir(path.dirname(this.filePath), { recursive: true });
+    await promises.writeFile(
+      this.filePath,
+      JSON.stringify(this.sessions, null, 2),
+      "utf8"
+    );
+  }
+}
+function parseSshConfig(content) {
+  const lines = content.split(/\r?\n/);
+  const results = [];
+  let current = null;
+  const flush = () => {
+    if (current && current.sshConfigHost && !/[?*]/.test(current.sshConfigHost)) {
+      results.push(current);
+    }
+    current = null;
+  };
+  for (const raw of lines) {
+    const line = raw.replace(/#.*$/, "").trim();
+    if (!line) continue;
+    const [key, ...rest] = line.split(/\s+/);
+    const value = rest.join(" ").trim();
+    const k = key.toLowerCase();
+    if (k === "host") {
+      flush();
+      const name = value.split(/\s+/)[0];
+      current = {
+        sshConfigHost: name,
+        host: name
+      };
+      continue;
+    }
+    if (!current) continue;
+    if (k === "hostname") current.host = value;
+    if (k === "user") current.user = value;
+    if (k === "port") current.port = Number(value) || void 0;
+    if (k === "identityfile") current.identityFile = value;
+    if (k === "proxyjump") current.proxyJump = value;
+  }
+  flush();
+  return results;
+}
+function newId() {
+  return node_crypto.randomUUID();
+}
+const SANDBOX_ENV_RE = /cursor-sandbox-cache/i;
+const STRIP_ENV_KEYS = /* @__PURE__ */ new Set([
+  "CURSOR_AGENT",
+  "CURSOR_AGENT_STORE_FILES_DIR",
+  "CURSOR_AGENT_STORE_SHARED_PATHS",
+  "CURSOR_CONVERSATION_ID",
+  "CURSOR_REQUEST_ID",
+  "CURSOR_SPAWNED_BY_EXTENSION_ID",
+  "CURSOR_SPAWN_CHAIN",
+  "CI",
+  // Electron/Vite set this for Drift itself; Next.js then warns and prerender
+  // diverges from iTerm ("non-standard NODE_ENV"). Leave unset like a normal shell.
+  "NODE_ENV",
+  "ELECTRON_RUN_AS_NODE",
+  "ELECTRON_NO_ASAR",
+  "ELECTRON_NO_ATTACH_CONSOLE",
+  "VITE_DEV_SERVER_URL",
+  "VITE_CJS_IGNORE_WARNING",
+  // npm/pnpm lifecycle — otherwise interactive PATH picks up this repo's bins.
+  "INIT_CWD",
+  "NODE_PATH",
+  "npm_config_prefix",
+  "npm_config_globalconfig",
+  "npm_config_userconfig",
+  "npm_config_cache",
+  "npm_config_node_gyp",
+  "npm_lifecycle_event",
+  "npm_lifecycle_script",
+  "npm_package_name",
+  "npm_package_version",
+  "npm_package_json",
+  "PNPM_SCRIPT_SRC_DIR",
+  "PNPM_PACKAGE_NAME",
+  "npm_command",
+  "npm_execpath",
+  "npm_node_execpath"
+]);
+const STRIP_ENV_PREFIXES = ["npm_package_", "npm_config_", "npm_node_", "ELECTRON_"];
+const PATH_POLLUTION_RE = /(?:^|[/\\])node_modules[/\\]\.bin(?:$|[/\\])|(?:^|[/\\])node-gyp-bin(?:$|[/\\])/i;
+function isWin() {
+  return process.platform === "win32";
+}
+function pathSep() {
+  return isWin() ? ";" : ":";
+}
+function scrubPathValue(raw) {
+  const sep = pathSep();
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const part of raw.split(sep)) {
+    if (!part) continue;
+    if (PATH_POLLUTION_RE.test(part)) continue;
+    const key = isWin() ? part.toLowerCase() : part;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(part);
+  }
+  return out.join(sep);
+}
+let cachedLoginPath;
+function resolveLoginPath() {
+  if (cachedLoginPath !== void 0) return cachedLoginPath;
+  if (isWin()) {
+    cachedLoginPath = null;
+    return null;
+  }
+  const shell = process.env.SHELL || "/bin/zsh";
+  try {
+    const home = os.homedir();
+    const user = os.userInfo().username;
+    const result = node_child_process.spawnSync(shell, ["-il", "-c", "printenv PATH"], {
+      encoding: "utf8",
+      timeout: 12e3,
+      env: {
+        HOME: home,
+        USER: user,
+        LOGNAME: user,
+        SHELL: shell,
+        TERM: "xterm-256color",
+        // Minimal PATH so the login scripts rebuild like Terminal/iTerm.
+        PATH: "/usr/bin:/bin:/usr/sbin:/sbin"
+      }
+    });
+    const pathOut = (result.stdout || "").trim();
+    cachedLoginPath = result.status === 0 && pathOut ? scrubPathValue(pathOut) : null;
+  } catch {
+    cachedLoginPath = null;
+  }
+  return cachedLoginPath;
+}
+function cleanEnv$1() {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value !== "string") continue;
+    if (STRIP_ENV_KEYS.has(key) || SANDBOX_ENV_RE.test(value)) continue;
+    if (STRIP_ENV_PREFIXES.some((p) => key.startsWith(p))) continue;
+    env[key] = value;
+  }
+  isWin() && env.Path && !env.PATH ? "Path" : "PATH";
+  const inherited = scrubPathValue(env.PATH || env.Path || "");
+  const loginPath = resolveLoginPath();
+  if (loginPath || inherited) {
+    const sep = pathSep();
+    const merged = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const part of [...(loginPath || "").split(sep), ...inherited.split(sep)]) {
+      if (!part) continue;
+      const key = isWin() ? part.toLowerCase() : part;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(part);
+    }
+    env.PATH = merged.join(sep);
+    if (isWin() && env.Path) delete env.Path;
+  } else {
+    env.PATH = isWin() ? [
+      process.env.SystemRoot ? path.join(process.env.SystemRoot, "System32") : "",
+      process.env.SystemRoot ?? "",
+      process.env.SystemRoot ? path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0") : ""
+    ].filter(Boolean).join(";") : "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+  }
+  if (!env.TERM || env.TERM === "dumb") env.TERM = "xterm-256color";
+  if (!env.HOME) env.HOME = os.homedir();
+  if (isWin() && !env.USERPROFILE) env.USERPROFILE = os.homedir();
+  if (!isWin()) {
+    const lang = env.LC_ALL || env.LANG || "";
+    if (!/utf-?8/i.test(lang)) {
+      env.LANG = "en_US.UTF-8";
+      if (env.LC_ALL) env.LC_ALL = "en_US.UTF-8";
+    }
+  }
+  return env;
+}
+function localShellEnv() {
+  return cleanEnv$1();
+}
+function firstExisting(paths) {
+  for (const p of paths) {
+    if (p && node_fs.existsSync(p)) return p;
+  }
+  return null;
+}
+function powershellPath() {
+  const systemRoot = process.env.SystemRoot || "C:\\Windows";
+  return firstExisting([
+    path.join(
+      systemRoot,
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe"
+    ),
+    path.join(
+      systemRoot,
+      "SysWOW64",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe"
+    )
+  ]) || "powershell.exe";
+}
+function cmdPath() {
+  const systemRoot = process.env.SystemRoot || "C:\\Windows";
+  return firstExisting([
+    path.join(systemRoot, "System32", "cmd.exe"),
+    path.join(systemRoot, "SysWOW64", "cmd.exe")
+  ]) || "cmd.exe";
+}
+function gitBashPath() {
+  const pf = process.env.ProgramFiles || "C:\\Program Files";
+  const pf86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+  const local = process.env.LOCALAPPDATA || "";
+  return firstExisting([
+    path.join(pf, "Git", "bin", "bash.exe"),
+    path.join(pf, "Git", "usr", "bin", "bash.exe"),
+    path.join(pf86, "Git", "bin", "bash.exe"),
+    path.join(pf86, "Git", "usr", "bin", "bash.exe"),
+    local ? path.join(local, "Programs", "Git", "bin", "bash.exe") : ""
+  ]);
+}
+function resolveWindowsShell(kind) {
+  if (kind === "cmd") return cmdPath();
+  if (kind === "gitbash") {
+    return gitBashPath() || powershellPath();
+  }
+  return powershellPath();
+}
+function detectWindowsShells() {
+  const bash = gitBashPath();
+  return [
+    { id: "powershell", available: true, path: powershellPath() },
+    { id: "cmd", available: true, path: cmdPath() },
+    { id: "gitbash", available: Boolean(bash), path: bash }
+  ];
+}
+function defaultShell(kind) {
+  if (isWin()) {
+    const override = process.env.DRIFT_SHELL;
+    if (override) return override;
+    return resolveWindowsShell(kind ?? "powershell");
+  }
+  const candidates = [process.env.SHELL, "/bin/zsh", "/bin/bash", "/bin/sh"];
+  for (const c of candidates) {
+    if (c && c.startsWith("/")) return c;
+  }
+  return "/bin/zsh";
+}
+function shellBaseName(shell) {
+  return path.basename(shell).toLowerCase().replace(/\.exe$/, "");
+}
+function shellArgs(shell, kind) {
+  if (!isWin()) return ["-l"];
+  if (kind === "gitbash" || shellBaseName(shell) === "bash") {
+    return ["--login", "-i"];
+  }
+  const base = shellBaseName(shell);
+  if (base === "powershell" || base === "pwsh") {
+    return ["-NoLogo"];
+  }
+  if (base === "cmd") {
+    return [];
+  }
+  return [];
+}
+function prepareUnixShellEnv(shell, id, env) {
+  const osc = 'printf "\\033]7;file://%s%s\\033\\\\" "localhost" "$PWD"';
+  if (!env.PROMPT_COMMAND) {
+    env.PROMPT_COMMAND = osc;
+  } else if (!env.PROMPT_COMMAND.includes("]7;")) {
+    env.PROMPT_COMMAND = `${osc}; ${env.PROMPT_COMMAND}`;
+  }
+  if (shellBaseName(shell) !== "zsh") return;
+  const zdot = path.join(os.tmpdir(), `drift-zsh-${id}`);
+  node_fs.mkdirSync(zdot, { recursive: true });
+  node_fs.writeFileSync(
+    path.join(zdot, ".zshrc"),
+    [
+      // Prefer the usual home history before user config runs.
+      'if [[ -f "$HOME/.zsh_history" ]]; then',
+      '  HISTFILE="$HOME/.zsh_history"',
+      'elif [[ -f "$HOME/.zhistory" ]]; then',
+      '  HISTFILE="$HOME/.zhistory"',
+      "else",
+      '  HISTFILE="$HOME/.zsh_history"',
+      "fi",
+      // Source user config (oh-my-zsh may reset precmd hooks / HISTFILE).
+      '[[ -f "$HOME/.zshrc" ]] && source "$HOME/.zshrc"',
+      // If user config left HISTFILE under our temp ZDOTDIR, put it back.
+      'if [[ -z "$HISTFILE" || "$HISTFILE" == "$ZDOTDIR"* ]]; then',
+      '  if [[ -f "$HOME/.zsh_history" ]]; then',
+      '    HISTFILE="$HOME/.zsh_history"',
+      '  elif [[ -f "$HOME/.zhistory" ]]; then',
+      '    HISTFILE="$HOME/.zhistory"',
+      "  else",
+      '    HISTFILE="$HOME/.zsh_history"',
+      "  fi",
+      "fi",
+      // Reload global history into this interactive shell.
+      '[[ -f "$HISTFILE" ]] && fc -R "$HISTFILE" 2>/dev/null || true',
+      // Powerline prompts (agnoster) glitch on wrap if RPROMPT indent is off.
+      "ZLE_RPROMPT_INDENT=${ZLE_RPROMPT_INDENT:-0}",
+      // Emit OSC 7 after omz so cwd tracking survives theme init.
+      'pwd_report(){ printf "\\033]7;file://localhost%s\\033\\\\" "$PWD"; }',
+      "typeset -ga precmd_functions",
+      'precmd_functions=("${(@)precmd_functions:#pwd_report}")',
+      "precmd_functions+=(pwd_report)",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+  node_fs.writeFileSync(
+    path.join(zdot, ".zprofile"),
+    '[[ -f "$HOME/.zprofile" ]] && source "$HOME/.zprofile"\n',
+    "utf8"
+  );
+  node_fs.writeFileSync(
+    path.join(zdot, ".zshenv"),
+    '[[ -f "$HOME/.zshenv" ]] && source "$HOME/.zshenv"\n',
+    "utf8"
+  );
+  env.ZDOTDIR = zdot;
+}
+function prepareWindowsPowerShellEnv(shell, id, env) {
+  const base = shellBaseName(shell);
+  if (base !== "powershell" && base !== "pwsh") return;
+  const dir = path.join(os.tmpdir(), `drift-ps-${id}`);
+  node_fs.mkdirSync(dir, { recursive: true });
+  const profilePath = path.join(dir, "profile.ps1");
+  node_fs.writeFileSync(
+    profilePath,
+    [
+      "function prompt {",
+      "  $cwd = (Get-Location).Path",
+      "  $unix = ($cwd -replace '\\\\','/')",
+      "  if ($unix -notmatch '^/') { $unix = '/' + $unix }",
+      '  [Console]::Write(([char]27 + "]7;file://localhost" + $unix + [char]7))',
+      '  "PS $cwd> "',
+      "}",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+  env.DRIFT_PS_PROFILE = profilePath;
+}
+function createLocalPty(opts) {
+  var _a;
+  const shellKind = (opts == null ? void 0 : opts.shellKind) ?? "powershell";
+  const shell = defaultShell(shellKind);
+  const cwd = (opts == null ? void 0 : opts.cwd) ?? (isWin() ? process.env.USERPROFILE || os.homedir() : process.env.HOME || os.homedir());
+  const id = newId();
+  const env = cleanEnv$1();
+  for (const k of (opts == null ? void 0 : opts.stripEnvKeys) ?? []) delete env[k];
+  if (opts == null ? void 0 : opts.env) Object.assign(env, opts.env);
+  const base = shellBaseName(shell);
+  const isPowerShell = base === "powershell" || base === "pwsh";
+  const command = ((_a = opts == null ? void 0 : opts.command) == null ? void 0 : _a.trim()) || "";
+  if (isWin() && isPowerShell) {
+    prepareWindowsPowerShellEnv(shell, id, env);
+  } else if (!isWin()) {
+    prepareUnixShellEnv(shell, id, env);
+  }
+  let args = shellArgs(shell, isWin() ? shellKind : void 0);
+  if (command) {
+    if (isWin() && isPowerShell) {
+      const profileBoot = env.DRIFT_PS_PROFILE ? `if (Test-Path $env:DRIFT_PS_PROFILE) { . $env:DRIFT_PS_PROFILE }; ` : "";
+      args = ["-NoLogo", "-NoExit", "-Command", `${profileBoot}${command}`];
+    } else if (!isWin()) {
+      args = ["-ilc", `${command}; exec ${shell} -il`];
+    }
+  } else if (isWin() && isPowerShell && env.DRIFT_PS_PROFILE) {
+    args = [
+      "-NoLogo",
+      "-NoExit",
+      "-Command",
+      `if (Test-Path $env:DRIFT_PS_PROFILE) { . $env:DRIFT_PS_PROFILE }`
+    ];
+  }
+  const pty = nodePty.spawn(shell, args, {
+    name: "xterm-256color",
+    cols: (opts == null ? void 0 : opts.cols) ?? 120,
+    rows: (opts == null ? void 0 : opts.rows) ?? 30,
+    cwd,
+    env
+  });
+  let disposed = false;
+  let cwdGuess = cwd;
+  const listeners = /* @__PURE__ */ new Set();
+  const exitListeners = /* @__PURE__ */ new Set();
+  pty.onData((data) => {
+    for (const cb of listeners) cb(data);
+  });
+  pty.onExit(({ exitCode, signal }) => {
+    for (const cb of exitListeners) {
+      cb({ exitCode, signal: signal ?? void 0 });
+    }
+  });
+  return {
+    id,
+    get pid() {
+      return pty.pid;
+    },
+    get target() {
+      return { kind: "local", cwd: cwdGuess };
+    },
+    onData(cb) {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    onExit(cb) {
+      exitListeners.add(cb);
+      return () => exitListeners.delete(cb);
+    },
+    write(data) {
+      if (!disposed) pty.write(data);
+    },
+    resize(cols, rows) {
+      if (!disposed) pty.resize(cols, rows);
+    },
+    async exec(command2, execOpts) {
+      const live = await readProcessCwd(pty.pid).catch(() => null);
+      return runDetached(
+        command2,
+        (execOpts == null ? void 0 : execOpts.cwd) ?? live ?? cwdGuess,
+        execOpts == null ? void 0 : execOpts.timeoutMs,
+        execOpts == null ? void 0 : execOpts.onChunk,
+        execOpts == null ? void 0 : execOpts.abortSignal,
+        execOpts == null ? void 0 : execOpts.onStdin
+      );
+    },
+    async getCwd() {
+      const live = await readProcessCwd(pty.pid).catch(() => null);
+      if (live) cwdGuess = live;
+      return cwdGuess;
+    },
+    async dispose() {
+      if (disposed) return;
+      disposed = true;
+      listeners.clear();
+      exitListeners.clear();
+      try {
+        pty.kill();
+      } catch {
+      }
+    }
+  };
+}
+function decodeLsofPath(raw) {
+  const decoded = raw.replace(/(?:\\x[0-9a-fA-F]{2})+/g, (seq) => {
+    const bytes = [...seq.matchAll(/\\x([0-9a-fA-F]{2})/g)].map(
+      (m) => parseInt(m[1], 16)
+    );
+    return Buffer.from(bytes).toString("utf8");
+  });
+  try {
+    return decoded.normalize("NFC");
+  } catch {
+    return decoded;
+  }
+}
+async function readProcessCwd(pid) {
+  if (!pid || pid < 1) return null;
+  if (process.platform === "linux") {
+    try {
+      return await promises.readlink(`/proc/${pid}/cwd`);
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform === "darwin") {
+    return await new Promise((resolve) => {
+      const child = node_child_process.spawn("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], {
+        env: process.env
+      });
+      let out = "";
+      child.stdout.on("data", (d) => {
+        out += d.toString("utf8");
+      });
+      child.on("close", () => {
+        const line = out.split("\n").find((l) => l.startsWith("n"));
+        resolve(line ? decodeLsofPath(line.slice(1)) : null);
+      });
+      child.on("error", () => resolve(null));
+    });
+  }
+  return null;
+}
+function runDetached(command, cwd, timeoutMs = 6e4, onChunk, abortSignal, onStdin) {
+  if (onChunk) {
+    return runDetachedPty(
+      command,
+      cwd,
+      timeoutMs,
+      onChunk,
+      abortSignal,
+      onStdin
+    );
+  }
+  return new Promise((resolve) => {
+    const env = cleanEnv$1();
+    if (isWin()) {
+      const child2 = node_child_process.spawn(
+        process.env.ComSpec || process.env.COMSPEC || "cmd.exe",
+        ["/d", "/s", "/c", command],
+        { cwd, env, windowsHide: true }
+      );
+      onStdin == null ? void 0 : onStdin((data) => {
+        var _a;
+        try {
+          (_a = child2.stdin) == null ? void 0 : _a.write(data);
+        } catch {
+        }
+      });
+      return settleDetached(child2, timeoutMs, resolve, abortSignal);
+    }
+    const shell = defaultShell();
+    const id = newId();
+    prepareUnixShellEnv(shell, id, env);
+    const base = shellBaseName(shell);
+    const args = base === "zsh" || base === "bash" ? ["-ilc", command] : ["-lc", command];
+    const child = node_child_process.spawn(shell, args, { cwd, env });
+    onStdin == null ? void 0 : onStdin((data) => {
+      var _a;
+      try {
+        (_a = child.stdin) == null ? void 0 : _a.write(data);
+      } catch {
+      }
+    });
+    return settleDetached(child, timeoutMs, resolve, abortSignal);
+  });
+}
+function runDetachedPty(command, cwd, timeoutMs, onChunk, abortSignal, onStdin) {
+  return new Promise((resolve) => {
+    if (abortSignal == null ? void 0 : abortSignal.aborted) {
+      resolve({ stdout: "", stderr: "Aborted", exitCode: null });
+      return;
+    }
+    const env = cleanEnv$1();
+    const shell = defaultShell();
+    const id = newId();
+    if (isWin()) prepareWindowsPowerShellEnv(shell, id, env);
+    const base = shellBaseName(shell);
+    let args;
+    if (isWin() && (base === "powershell" || base === "pwsh")) {
+      args = ["-NoLogo", "-Command", command];
+    } else if (isWin() && base === "cmd") {
+      args = ["/d", "/s", "/c", command];
+    } else if (base === "zsh") {
+      args = [
+        "-lc",
+        `source "$HOME/.zshrc" >/dev/null 2>&1 || true; ${command}`
+      ];
+    } else if (base === "bash") {
+      args = [
+        "-lc",
+        `eval "$(bash -ic 'alias -p' 2>/dev/null)"; shopt -s expand_aliases 2>/dev/null || true; ${command}`
+      ];
+    } else {
+      args = ["-lc", command];
+    }
+    let output = "";
+    let settled = false;
+    let pty;
+    try {
+      pty = nodePty.spawn(shell, args, {
+        name: "xterm-256color",
+        cols: 120,
+        rows: 40,
+        cwd,
+        env
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      onChunk(message);
+      resolve({ stdout: "", stderr: message, exitCode: 1 });
+      return;
+    }
+    const finish = (exitCode, timedOut) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      abortSignal == null ? void 0 : abortSignal.removeEventListener("abort", onAbort);
+      try {
+        pty.kill();
+      } catch {
+      }
+      resolve({
+        stdout: output,
+        stderr: "",
+        exitCode,
+        timedOut
+      });
+    };
+    const onAbort = () => finish(null);
+    abortSignal == null ? void 0 : abortSignal.addEventListener("abort", onAbort, { once: true });
+    onStdin == null ? void 0 : onStdin((data) => {
+      try {
+        if (!settled) pty.write(data);
+      } catch {
+      }
+    });
+    const timer = setTimeout(() => finish(null, true), timeoutMs);
+    pty.onData((chunk) => {
+      output += chunk;
+      if (output.length > 1e5) output = output.slice(-1e5);
+      onChunk(chunk);
+    });
+    pty.onExit(({ exitCode }) => finish(exitCode ?? 0));
+  });
+}
+function settleDetached(child, timeoutMs, resolve, abortSignal) {
+  var _a, _b;
+  let stdout = "";
+  let stderr = "";
+  let settled = false;
+  const finish = (result, kill = false) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    abortSignal == null ? void 0 : abortSignal.removeEventListener("abort", onAbort);
+    if (kill) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+      }
+    }
+    resolve(result);
+  };
+  const onAbort = () => finish({ stdout, stderr: stderr || "Aborted", exitCode: null }, true);
+  if (abortSignal == null ? void 0 : abortSignal.aborted) {
+    onAbort();
+    return;
+  }
+  abortSignal == null ? void 0 : abortSignal.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => {
+    finish({ stdout, stderr, exitCode: null, timedOut: true }, true);
+  }, timeoutMs);
+  (_a = child.stdout) == null ? void 0 : _a.on("data", (d) => {
+    stdout += d.toString("utf8");
+  });
+  (_b = child.stderr) == null ? void 0 : _b.on("data", (d) => {
+    stderr += d.toString("utf8");
+  });
+  child.on("close", (code) => {
+    finish({ stdout, stderr, exitCode: code });
+  });
+  child.on("error", (err) => {
+    finish({
+      stdout,
+      stderr: stderr || (err instanceof Error ? err.message : String(err)),
+      exitCode: null
+    });
+  });
+}
+let winOpenSshDir = null;
+function setWinOpenSshDir(dir) {
+  winOpenSshDir = dir && dir.trim() ? dir : null;
+  sshPathCache = void 0;
+  scpPathCache = void 0;
+}
+function homeDir() {
+  if (process.platform === "win32") {
+    return process.env.USERPROFILE || process.env.HOME || os.homedir();
+  }
+  return process.env.HOME || os.homedir();
+}
+function cleanEnv() {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value === "string") env[key] = value;
+  }
+  if (process.platform === "win32") {
+    const sysRoot = process.env.SystemRoot || "C:\\Windows";
+    const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "Path";
+    const current = env[pathKey] || env.PATH || env.Path || "";
+    const extras = [
+      winOpenSshDir,
+      path.join(sysRoot, "System32", "OpenSSH"),
+      path.join(sysRoot, "System32")
+    ].filter((p) => Boolean(p));
+    const parts = [
+      ...extras,
+      ...current.split(";").map((p) => p.trim()).filter(Boolean)
+    ];
+    env[pathKey] = [...new Set(parts)].join(";");
+    if (!env.HOME) env.HOME = homeDir();
+    if (!env.USERPROFILE) env.USERPROFILE = homeDir();
+  } else if (!env.PATH) {
+    env.PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+  }
+  if (!env.TERM) env.TERM = "xterm-256color";
+  if (!env.HOME) env.HOME = homeDir();
+  return env;
+}
+function createAskpassHandle(password) {
+  const dir = node_fs.mkdtempSync(path.join(os.tmpdir(), "drift-askpass-"));
+  const pwFile = path.join(dir, "pw");
+  node_fs.writeFileSync(pwFile, password, { encoding: "utf8", mode: 384 });
+  let script;
+  if (process.platform === "win32") {
+    script = path.join(dir, "askpass.cmd");
+    node_fs.writeFileSync(
+      script,
+      `@echo off\r
+type "${pwFile.replace(/"/g, "")}"\r
+`,
+      "utf8"
+    );
+  } else {
+    script = path.join(dir, "askpass.sh");
+    node_fs.writeFileSync(script, `#!/bin/sh
+exec cat ${JSON.stringify(pwFile)}
+`, {
+      encoding: "utf8",
+      mode: 448
+    });
+    try {
+      node_fs.chmodSync(script, 448);
+    } catch {
+    }
+  }
+  return {
+    env: {
+      SSH_ASKPASS: script,
+      SSH_ASKPASS_REQUIRE: "force",
+      DISPLAY: process.env.DISPLAY || ":0"
+    },
+    cleanup: () => {
+      try {
+        node_fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+      }
+    }
+  };
+}
+function systemOpenSshDir() {
+  if (process.platform !== "win32") return null;
+  const sysRoot = process.env.SystemRoot || "C:\\Windows";
+  const dir = path.join(sysRoot, "System32", "OpenSSH");
+  return node_fs.existsSync(path.join(dir, "ssh.exe")) ? dir : null;
+}
+function whichOnPath(exe) {
+  if (process.platform !== "win32") {
+    const probe2 = node_child_process.spawnSync("which", [exe], { encoding: "utf8" });
+    const line2 = (probe2.stdout || "").trim().split("\n")[0];
+    return line2 && node_fs.existsSync(line2) ? line2 : null;
+  }
+  const probe = node_child_process.spawnSync("where.exe", [exe], {
+    encoding: "utf8",
+    env: cleanEnv(),
+    windowsHide: true
+  });
+  const line = (probe.stdout || "").split(/\r?\n/).map((s) => s.trim()).find((s) => s.length > 0 && node_fs.existsSync(s));
+  return line || null;
+}
+let sshPathCache;
+let scpPathCache;
+function resolveWinClient(kind) {
+  const cached = kind === "ssh" ? sshPathCache : scpPathCache;
+  if (cached) return cached;
+  const exe = `${kind}.exe`;
+  const candidates = [];
+  const systemDir = systemOpenSshDir();
+  if (systemDir) candidates.push(path.join(systemDir, exe));
+  if (winOpenSshDir) candidates.push(path.join(winOpenSshDir, exe));
+  const resourcesPath = process.resourcesPath;
+  if (typeof resourcesPath === "string") {
+    candidates.push(path.join(resourcesPath, "win-openssh", exe));
+  }
+  let resolved;
+  for (const candidate of candidates) {
+    if (node_fs.existsSync(candidate)) {
+      resolved = candidate;
+      break;
+    }
+  }
+  if (!resolved) {
+    resolved = whichOnPath(exe) || whichOnPath(kind) || exe;
+  }
+  if (kind === "ssh") sshPathCache = resolved;
+  else scpPathCache = resolved;
+  return resolved;
+}
+function sshMuxSupported() {
+  return process.platform !== "win32";
+}
+function createNonMuxAskpass(password) {
+  const pw = password == null ? void 0 : password.trim();
+  if (!pw) return null;
+  return createAskpassHandle(pw);
+}
+function pushPasswordAuthOptions(args, opts) {
+  args.push("-o", "NumberOfPasswordPrompts=1");
+  args.push(
+    "-o",
+    (opts == null ? void 0 : opts.allowPublicKey) ? "PreferredAuthentications=publickey,password,keyboard-interactive" : "PreferredAuthentications=password,keyboard-interactive"
+  );
+}
+function sshDriftDir() {
+  const dir = path.join(homeDir(), ".ssh", "drift");
+  node_fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+function toOpenSshPath(p) {
+  return process.platform === "win32" ? p.replace(/\\/g, "/") : p;
+}
+function sshControlPath(session) {
+  return toOpenSshPath(path.join(sshDriftDir(), "cm-%C"));
+}
+function sshKnownHostsPath() {
+  return toOpenSshPath(path.join(sshDriftDir(), "known_hosts"));
+}
+function pushHostKeyOptions(args) {
+  args.push("-o", "StrictHostKeyChecking=accept-new");
+  args.push("-o", `UserKnownHostsFile=${sshKnownHostsPath()}`);
+}
+function pushMuxOptions(args, session) {
+  if (sshMuxSupported()) {
+    args.push("-o", "ControlMaster=auto");
+    args.push("-o", `ControlPath=${sshControlPath()}`);
+    args.push("-o", "ControlPersist=600");
+    return;
+  }
+  args.push("-o", "ControlMaster=no");
+}
+function buildSshArgs(session, opts) {
+  const args = [];
+  if ((opts == null ? void 0 : opts.tty) !== false) args.push("-tt");
+  if (session.port) args.push("-p", String(session.port));
+  if (session.identityFile) args.push("-i", expandHome(session.identityFile));
+  if (session.proxyJump) args.push("-J", session.proxyJump);
+  pushHostKeyOptions(args);
+  pushMuxOptions(args);
+  if (opts == null ? void 0 : opts.batch) args.push("-o", "BatchMode=yes");
+  args.push(`${session.user}@${session.host}`);
+  return args;
+}
+function expandHome(p) {
+  if (p === "~") return homeDir();
+  if (p.startsWith("~/") || p.startsWith("~\\")) {
+    return path.join(homeDir(), p.slice(2));
+  }
+  return p;
+}
+function sshBinary() {
+  if (process.platform === "win32") return resolveWinClient("ssh");
+  return "/usr/bin/ssh";
+}
+function buildRemoteShellCommand(startDir) {
+  const cd = startDir ? `cd ${shellQuote(startDir)} 2>/dev/null || true; ` : "";
+  return cd + `shell=\${SHELL:-/bin/bash}; base=\${shell##*/}; if [ "$base" = zsh ]; then exec "$shell" -i -c "pwd_report(){ printf '\\033]7;file://%s%s\\033\\\\' \\"\\\${HOST:-localhost}\\" \\"\\$PWD\\"; }; precmd_functions+=(pwd_report); [[ -f ~/.zshrc ]] && source ~/.zshrc; exec zsh -i"; else export PROMPT_COMMAND='printf "\\033]7;file://%s%s\\033\\\\" "\${HOSTNAME:-\${HOST:-localhost}}" "$PWD"'; exec "$shell" -i; fi`;
+}
+function createSshPty(session, opts) {
+  var _a, _b;
+  const id = newId();
+  const args = buildSshArgs(session, { tty: true });
+  const storedPassword = ((_a = opts == null ? void 0 : opts.password) == null ? void 0 : _a.trim()) || "";
+  const ptyPassword = !((_b = session.identityFile) == null ? void 0 : _b.trim()) && storedPassword ? storedPassword : "";
+  if (ptyPassword) {
+    args.push("-o", "NumberOfPasswordPrompts=1");
+  }
+  args.push(buildRemoteShellCommand(session.startDir));
+  const bin = sshBinary();
+  const askpass = ptyPassword ? createAskpassHandle(ptyPassword) : null;
+  const env = { ...cleanEnv(), ...(askpass == null ? void 0 : askpass.env) ?? {} };
+  let pty;
+  try {
+    pty = nodePty.spawn(bin, args, {
+      name: "xterm-256color",
+      cols: (opts == null ? void 0 : opts.cols) ?? 120,
+      rows: (opts == null ? void 0 : opts.rows) ?? 30,
+      cwd: homeDir(),
+      env
+    });
+  } catch (err) {
+    askpass == null ? void 0 : askpass.cleanup();
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Could not start SSH client (${bin}): ${detail}` + (process.platform === "win32" ? ". Reinstall Drift so the bundled OpenSSH client is present." : "")
+    );
+  }
+  let disposed = false;
+  let cwdGuess = session.startDir || "~";
+  const listeners = /* @__PURE__ */ new Set();
+  const exitListeners = /* @__PURE__ */ new Set();
+  pty.onData((data) => {
+    for (const cb of listeners) cb(data);
+  });
+  pty.onExit(({ exitCode, signal }) => {
+    askpass == null ? void 0 : askpass.cleanup();
+    for (const cb of exitListeners) {
+      cb({ exitCode, signal: signal ?? void 0 });
+    }
+  });
+  return {
+    id,
+    session,
+    authPassword: storedPassword || void 0,
+    get target() {
+      return {
+        kind: "ssh",
+        sessionId: session.id,
+        hostLabel: session.name || `${session.user}@${session.host}`,
+        cwd: cwdGuess
+      };
+    },
+    onData(cb) {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    onExit(cb) {
+      exitListeners.add(cb);
+      return () => exitListeners.delete(cb);
+    },
+    write(data) {
+      if (!disposed) pty.write(data);
+    },
+    resize(cols, rows) {
+      if (!disposed) pty.resize(cols, rows);
+    },
+    async exec(command, execOpts) {
+      return runSshExec(
+        session,
+        command,
+        (execOpts == null ? void 0 : execOpts.cwd) ?? cwdGuess,
+        execOpts == null ? void 0 : execOpts.timeoutMs,
+        storedPassword || void 0,
+        execOpts == null ? void 0 : execOpts.stdin,
+        execOpts == null ? void 0 : execOpts.onChunk,
+        execOpts == null ? void 0 : execOpts.abortSignal,
+        execOpts == null ? void 0 : execOpts.onStdin
+      );
+    },
+    async getCwd() {
+      return cwdGuess;
+    },
+    setCwd(cwd) {
+      if (cwd.trim()) cwdGuess = cwd.trim();
+    },
+    async dispose() {
+      if (disposed) return;
+      disposed = true;
+      listeners.clear();
+      exitListeners.clear();
+      askpass == null ? void 0 : askpass.cleanup();
+      try {
+        pty.kill();
+      } catch {
+      }
+    }
+  };
+}
+async function installAuthorizedKey(session, publicKeyLine, password) {
+  const key = publicKeyLine.trim();
+  const pw = password.trim();
+  if (!key) return { ok: false, message: "empty_key" };
+  if (!pw) return { ok: false, message: "empty_password" };
+  const remote = `mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && KEY=${shellQuote(key)}; grep -qxF "$KEY" ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' "$KEY" >> ~/.ssh/authorized_keys`;
+  const args = buildSshArgs(
+    { ...session, identityFile: void 0 },
+    { tty: false, batch: false }
+  );
+  args.push("-o", "NumberOfPasswordPrompts=1");
+  args.push("-o", "PreferredAuthentications=password,keyboard-interactive");
+  args.push(remote);
+  const askpass = createAskpassHandle(pw);
+  const env = { ...cleanEnv(), ...askpass.env };
+  try {
+    const result = await new Promise((resolve) => {
+      const child = node_child_process.spawn(sshBinary(), args, {
+        env,
+        windowsHide: true
+      });
+      let stdout = "";
+      let stderr = "";
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        child.kill("SIGKILL");
+        resolve({ stdout, stderr, exitCode: null, timedOut: true });
+      }, 45e3);
+      child.stdout.on("data", (d) => {
+        stdout += d.toString("utf8");
+      });
+      child.stderr.on("data", (d) => {
+        stderr += d.toString("utf8");
+      });
+      child.on("error", (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({
+          stdout,
+          stderr: stderr || err.message,
+          exitCode: 1
+        });
+      });
+      child.on("close", (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ stdout, stderr, exitCode: code });
+      });
+    });
+    if (result.timedOut) {
+      return { ok: false, message: "timed_out" };
+    }
+    if (result.exitCode === 0) return { ok: true };
+    const detail = (result.stderr || result.stdout || "").trim();
+    return {
+      ok: false,
+      message: detail.slice(0, 400) || `exit_${result.exitCode ?? "null"}`
+    };
+  } finally {
+    askpass.cleanup();
+  }
+}
+function shellQuote(s) {
+  return `'${s.replace(/'/g, `'"'"'`)}'`;
+}
+function scpBinary() {
+  if (process.platform === "win32") return resolveWinClient("scp");
+  return "/usr/bin/scp";
+}
+function buildScpArgs(session, opts) {
+  var _a;
+  const args = ["-r"];
+  if (session.port) args.push("-P", String(session.port));
+  if (session.identityFile) args.push("-i", expandHome(session.identityFile));
+  if (session.proxyJump) args.push("-o", `ProxyJump=${session.proxyJump}`);
+  pushHostKeyOptions(args);
+  pushMuxOptions(args);
+  if (opts == null ? void 0 : opts.passwordAuth) {
+    pushPasswordAuthOptions(args, {
+      allowPublicKey: Boolean((_a = session.identityFile) == null ? void 0 : _a.trim())
+    });
+  } else if ((opts == null ? void 0 : opts.batch) !== false) {
+    args.push("-o", "BatchMode=yes");
+  }
+  return args;
+}
+function rsyncBinary() {
+  if (process.platform === "win32") return "rsync";
+  for (const candidate of [
+    "/opt/homebrew/bin/rsync",
+    "/usr/local/bin/rsync",
+    "/usr/bin/rsync"
+  ]) {
+    if (node_fs.existsSync(candidate)) return candidate;
+  }
+  return "rsync";
+}
+let progress2Support = null;
+function rsyncSupportsProgress2(bin) {
+  var _a;
+  if (progress2Support != null) return progress2Support;
+  const probe = node_child_process.spawnSync(bin, ["--info=progress2"], {
+    encoding: "utf8",
+    timeout: 3e3
+  });
+  const err = `${probe.stderr || ""}${probe.stdout || ""}${((_a = probe.error) == null ? void 0 : _a.message) || ""}`;
+  progress2Support = !/unrecognized option|--info/i.test(err);
+  return progress2Support;
+}
+function buildRsyncShell(session, opts) {
+  var _a;
+  const parts = [sshBinary()];
+  if (session.port) parts.push("-p", String(session.port));
+  if (session.identityFile) parts.push("-i", expandHome(session.identityFile));
+  if (session.proxyJump) parts.push("-o", `ProxyJump=${session.proxyJump}`);
+  pushHostKeyOptions(parts);
+  pushMuxOptions(parts);
+  if (opts == null ? void 0 : opts.passwordAuth) {
+    pushPasswordAuthOptions(parts, {
+      allowPublicKey: Boolean((_a = session.identityFile) == null ? void 0 : _a.trim())
+    });
+  } else {
+    parts.push("-o", "BatchMode=yes");
+  }
+  return parts.map((p) => /\s/.test(p) ? `"${p.replace(/"/g, '\\"')}"` : p).join(" ");
+}
+function parseProgress2(chunk) {
+  const text = chunk.replace(/\r/g, "\n");
+  let best = null;
+  for (const line of text.split("\n")) {
+    const m = line.match(/([\d,]+)\s+(\d+)%/);
+    if (!m) continue;
+    best = {
+      transferred: Number(m[1].replace(/,/g, "")),
+      percent: Math.min(100, Number(m[2]))
+    };
+  }
+  return best;
+}
+function applyClassicProgress(state, chunk, total) {
+  const text = chunk.replace(/\r/g, "\n");
+  let latest = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const prog = line.match(/^([\d,]+)\s+(\d+)%/);
+    if (prog) {
+      const fileBytes = Number(prog[1].replace(/,/g, ""));
+      const filePct = Math.min(100, Number(prog[2]));
+      const transferred = Math.min(
+        total || Number.POSITIVE_INFINITY,
+        state.currentFileStart + fileBytes
+      );
+      const percent = total > 0 ? Math.min(99, Math.round(transferred / total * 100)) : filePct;
+      latest = {
+        transferred: Number.isFinite(transferred) ? transferred : fileBytes,
+        total: total || fileBytes || 1,
+        percent,
+        currentName: state.currentName
+      };
+      if (filePct >= 100 || /\(xfer#\d+/i.test(line)) {
+        state.completedBytes = Math.max(
+          state.completedBytes,
+          state.currentFileStart + fileBytes
+        );
+        state.currentFileStart = state.completedBytes;
+      }
+      continue;
+    }
+    if (!line.includes("%") && !line.startsWith("rsync:") && !line.startsWith("building") && !line.startsWith("sent ") && !line.startsWith("total ") && !/^opening /i.test(line)) {
+      state.currentName = path.basename(line.replace(/\/$/, ""));
+      state.currentFileStart = state.completedBytes;
+    }
+  }
+  return latest;
+}
+async function totalLocalBytes(paths) {
+  let total = 0;
+  async function walk(p) {
+    let st;
+    try {
+      st = await promises.stat(p);
+    } catch {
+      return;
+    }
+    if (st.isFile()) {
+      total += st.size;
+      return;
+    }
+    if (!st.isDirectory()) return;
+    let entries;
+    try {
+      entries = await promises.readdir(p);
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      if (name === "." || name === "..") continue;
+      await walk(path.join(p, name));
+    }
+  }
+  for (const p of paths) await walk(p);
+  return total;
+}
+const TRANSFER_IDLE_MS = 10 * 60 * 1e3;
+const TRANSFER_MAX_MS = 24 * 60 * 60 * 1e3;
+function createIdleWatch(onTimeout, opts) {
+  const idleMs = (opts == null ? void 0 : opts.idleMs) ?? TRANSFER_IDLE_MS;
+  const maxMs = (opts == null ? void 0 : opts.maxMs) ?? TRANSFER_MAX_MS;
+  let lastActivity = Date.now();
+  const started2 = Date.now();
+  let fired = false;
+  const tick = setInterval(() => {
+    if (fired) return;
+    const now = Date.now();
+    if (now - started2 >= maxMs) {
+      fired = true;
+      onTimeout("max");
+      return;
+    }
+    if (now - lastActivity >= idleMs) {
+      fired = true;
+      onTimeout("idle");
+    }
+  }, 5e3);
+  return {
+    touch: () => {
+      lastActivity = Date.now();
+    },
+    clear: () => clearInterval(tick)
+  };
+}
+function resolveTransferIdleMs(optsTimeoutMs) {
+  if (optsTimeoutMs != null && optsTimeoutMs > TRANSFER_IDLE_MS) {
+    return optsTimeoutMs;
+  }
+  return TRANSFER_IDLE_MS;
+}
+function probeRemoteFileSize(session, remotePath, env, passwordAuth) {
+  var _a;
+  const cmd = `stat -c%s -- ${shellQuote(remotePath)} 2>/dev/null || wc -c < ${shellQuote(remotePath)} 2>/dev/null`;
+  const args = buildSshArgs(
+    { ...session },
+    { tty: false, batch: !passwordAuth }
+  );
+  if (passwordAuth) {
+    pushPasswordAuthOptions(args, {
+      allowPublicKey: Boolean((_a = session.identityFile) == null ? void 0 : _a.trim())
+    });
+  }
+  args.push(cmd);
+  return new Promise((resolve) => {
+    const child = node_child_process.spawn(sshBinary(), args, {
+      env,
+      windowsHide: true
+    });
+    let stdout = "";
+    let settled = false;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      done(null);
+    }, 8e3);
+    child.stdout.on("data", (d) => {
+      stdout += d.toString("utf8");
+    });
+    child.on("error", () => done(null));
+    child.on("close", (code) => {
+      if (code !== 0) {
+        done(null);
+        return;
+      }
+      const n = Number((stdout.trim().split(/\s+/).pop() || "").replace(/,/g, ""));
+      done(Number.isFinite(n) && n >= 0 ? n : null);
+    });
+  });
+}
+function joinRemoteDir(remoteDir, name) {
+  const base = remoteDir.trim() || "~";
+  if (base === "~") return `~/${name}`;
+  return `${base.replace(/\/?$/, "/")}${name}`;
+}
+async function uploadFilesViaScp(session, localPaths, remoteDir, opts) {
+  var _a;
+  const cleaned = localPaths.map((p) => p.trim()).filter(Boolean);
+  if (!cleaned.length) return { error: "No files" };
+  if ((_a = opts == null ? void 0 : opts.abortSignal) == null ? void 0 : _a.aborted) return { error: "Aborted" };
+  const idleMs = resolveTransferIdleMs(opts == null ? void 0 : opts.timeoutMs);
+  const onProgress = opts == null ? void 0 : opts.onProgress;
+  const abortSignal = opts == null ? void 0 : opts.abortSignal;
+  const askpass = createNonMuxAskpass(opts == null ? void 0 : opts.password);
+  const passwordAuth = Boolean(askpass);
+  const transferEnv = askpass ? { ...cleanEnv(), ...askpass.env } : process.env;
+  const remote = remoteDir.trim() || "~";
+  const dest = `${session.user}@${session.host}:${remote.replace(/\/?$/, "/")}`;
+  const total = await totalLocalBytes(cleaned);
+  onProgress == null ? void 0 : onProgress({
+    transferred: 0,
+    total: total || 1,
+    percent: 0,
+    currentName: path.basename(cleaned[0] || "")
+  });
+  try {
+    const tryRsync = (progressMode) => new Promise((resolve) => {
+      const args = [
+        "-a",
+        ...progressMode === "progress2" ? ["--info=progress2"] : ["--progress"],
+        "-e",
+        buildRsyncShell(session, { passwordAuth }),
+        ...cleaned,
+        dest
+      ];
+      const child = node_child_process.spawn(rsyncBinary(), args, {
+        env: transferEnv,
+        windowsHide: true
+      });
+      let stderr = "";
+      let settled = false;
+      const classicState = {
+        completedBytes: 0,
+        currentFileStart: 0,
+        currentName: path.basename(cleaned[0] || "")
+      };
+      let watch;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        watch == null ? void 0 : watch.clear();
+        abortSignal == null ? void 0 : abortSignal.removeEventListener("abort", onAbort);
+        resolve(result);
+      };
+      const onAbort = () => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+        }
+        finish({ error: "Aborted" });
+      };
+      if (abortSignal == null ? void 0 : abortSignal.aborted) {
+        onAbort();
+        return;
+      }
+      abortSignal == null ? void 0 : abortSignal.addEventListener("abort", onAbort, { once: true });
+      watch = createIdleWatch(
+        (reason) => {
+          child.kill("SIGKILL");
+          finish({
+            error: reason === "max" ? "Upload exceeded maximum duration" : "Upload timed out (no progress)"
+          });
+        },
+        { idleMs }
+      );
+      const onChunk = (d) => {
+        watch == null ? void 0 : watch.touch();
+        const text = d.toString("utf8");
+        stderr += text;
+        if (!onProgress) return;
+        if (progressMode === "progress2") {
+          const parsed = parseProgress2(text);
+          if (!parsed) return;
+          const transferred = parsed.transferred;
+          const percent = total > 0 ? Math.min(99, Math.round(transferred / total * 100)) : parsed.percent;
+          onProgress({
+            transferred: total > 0 ? Math.min(transferred, total) : transferred,
+            total: total || transferred || 1,
+            percent,
+            currentName: classicState.currentName
+          });
+          return;
+        }
+        const latest = applyClassicProgress(classicState, text, total);
+        if (latest) onProgress(latest);
+      };
+      child.stdout.on("data", onChunk);
+      child.stderr.on("data", onChunk);
+      child.on("error", (err) => {
+        if (err.code === "ENOENT") finish("missing");
+        else finish({ error: err.message });
+      });
+      child.on("close", (code) => {
+        if (code === 0) {
+          onProgress == null ? void 0 : onProgress({
+            transferred: total,
+            total: total || 1,
+            percent: 100
+          });
+          finish({ ok: true });
+          return;
+        }
+        const errText = (stderr || `rsync exit ${code}`).trim();
+        if (progressMode === "progress2" && /unrecognized option|--info/i.test(errText)) {
+          finish("unsupported");
+          return;
+        }
+        finish({ error: errText.slice(0, 400) });
+      });
+    });
+    const bin = rsyncBinary();
+    const preferClassic = !rsyncSupportsProgress2(bin);
+    let rsyncResult = await tryRsync(preferClassic ? "classic" : "progress2");
+    if (rsyncResult === "unsupported") {
+      rsyncResult = await tryRsync("classic");
+    }
+    if (rsyncResult !== "missing" && rsyncResult !== "unsupported") {
+      return rsyncResult;
+    }
+    let doneBytes = 0;
+    for (const src of cleaned) {
+      let size = 0;
+      try {
+        size = await totalLocalBytes([src]);
+      } catch {
+        size = 0;
+      }
+      const name = path.basename(src);
+      const remoteFile = joinRemoteDir(remote, name);
+      onProgress == null ? void 0 : onProgress({
+        transferred: doneBytes,
+        total: total || 1,
+        percent: total > 0 ? Math.min(99, Math.round(doneBytes / total * 100)) : 0,
+        currentName: name
+      });
+      const args = [
+        ...buildScpArgs(session, {
+          batch: !passwordAuth,
+          passwordAuth
+        }),
+        src,
+        dest
+      ];
+      if (abortSignal == null ? void 0 : abortSignal.aborted) return { error: "Aborted" };
+      const one = await new Promise((resolve) => {
+        var _a2;
+        const child = node_child_process.spawn(scpBinary(), args, {
+          env: transferEnv,
+          windowsHide: true
+        });
+        let stderr = "";
+        let settled = false;
+        let lastRemoteBytes = 0;
+        let watch;
+        let poll;
+        const finish = (result) => {
+          if (settled) return;
+          settled = true;
+          if (poll) clearInterval(poll);
+          watch == null ? void 0 : watch.clear();
+          abortSignal == null ? void 0 : abortSignal.removeEventListener("abort", onAbort);
+          resolve(result);
+        };
+        const onAbort = () => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+          }
+          finish({ error: "Aborted" });
+        };
+        if (abortSignal == null ? void 0 : abortSignal.aborted) {
+          onAbort();
+          return;
+        }
+        abortSignal == null ? void 0 : abortSignal.addEventListener("abort", onAbort, { once: true });
+        watch = createIdleWatch(
+          (reason) => {
+            child.kill("SIGKILL");
+            finish({
+              error: reason === "max" ? "Upload exceeded maximum duration" : "Upload timed out (no progress)"
+            });
+          },
+          { idleMs }
+        );
+        const emitPartial = (fileBytes, heartbeat) => {
+          const transferred = Math.min(doneBytes + fileBytes, total || doneBytes + fileBytes);
+          onProgress == null ? void 0 : onProgress({
+            transferred: Math.max(transferred, 0),
+            total: total || 1,
+            percent: total > 0 ? Math.min(99, Math.round(transferred / total * 100)) : 0,
+            currentName: name
+          });
+          if (!heartbeat && fileBytes > lastRemoteBytes) {
+            lastRemoteBytes = fileBytes;
+            watch == null ? void 0 : watch.touch();
+          }
+        };
+        poll = setInterval(() => {
+          void probeRemoteFileSize(
+            session,
+            remoteFile,
+            transferEnv,
+            passwordAuth
+          ).then((n) => {
+            if (settled) return;
+            if (n != null) emitPartial(n, false);
+            else emitPartial(lastRemoteBytes, true);
+          });
+        }, 1e3);
+        child.stderr.on("data", (d) => {
+          watch == null ? void 0 : watch.touch();
+          stderr += d.toString("utf8");
+        });
+        (_a2 = child.stdout) == null ? void 0 : _a2.on("data", () => watch == null ? void 0 : watch.touch());
+        child.on("error", (err) => finish({ error: err.message }));
+        child.on("close", (code) => {
+          if (code === 0) finish({ ok: true });
+          else
+            finish({
+              error: (stderr || `scp exit ${code}`).trim().slice(0, 400)
+            });
+        });
+      });
+      if ("error" in one) return one;
+      doneBytes += size;
+      onProgress == null ? void 0 : onProgress({
+        transferred: Math.min(doneBytes, total || doneBytes),
+        total: total || doneBytes || 1,
+        percent: total > 0 ? Math.min(100, Math.round(doneBytes / total * 100)) : 100,
+        currentName: name
+      });
+    }
+    return { ok: true };
+  } finally {
+    askpass == null ? void 0 : askpass.cleanup();
+  }
+}
+async function downloadFilesViaScp(session, remotePaths, localDir, opts) {
+  const cleaned = remotePaths.map((p) => p.trim()).filter(Boolean);
+  if (!cleaned.length) return { error: "No files" };
+  const destDir = localDir.trim();
+  if (!destDir) return { error: "No destination" };
+  const idleMs = resolveTransferIdleMs(opts == null ? void 0 : opts.timeoutMs);
+  const onProgress = opts == null ? void 0 : opts.onProgress;
+  const askpass = createNonMuxAskpass(opts == null ? void 0 : opts.password);
+  const passwordAuth = Boolean(askpass);
+  const transferEnv = askpass ? { ...cleanEnv(), ...askpass.env } : process.env;
+  const remotes = cleaned.map(
+    (p) => `${session.user}@${session.host}:${p}`
+  );
+  const dest = destDir.replace(/\/?$/, "/");
+  let totalBytes = 0;
+  const remoteSizes = [];
+  for (const p of cleaned) {
+    const n = await probeRemoteFileSize(
+      session,
+      p,
+      transferEnv,
+      passwordAuth
+    );
+    remoteSizes.push(n ?? 0);
+    totalBytes += n ?? 0;
+  }
+  onProgress == null ? void 0 : onProgress({
+    transferred: 0,
+    total: totalBytes || 1,
+    percent: 0,
+    currentName: path.basename(cleaned[0] || "")
+  });
+  try {
+    const tryRsync = (progressMode) => new Promise((resolve) => {
+      const args = [
+        "-a",
+        ...progressMode === "progress2" ? ["--info=progress2"] : ["--progress"],
+        "-e",
+        buildRsyncShell(session, { passwordAuth }),
+        ...remotes,
+        dest
+      ];
+      const child = node_child_process.spawn(rsyncBinary(), args, {
+        env: transferEnv,
+        windowsHide: true
+      });
+      let stderr = "";
+      let settled = false;
+      const classicState = {
+        completedBytes: 0,
+        currentFileStart: 0,
+        currentName: path.basename(cleaned[0] || "")
+      };
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        watch.clear();
+        resolve(result);
+      };
+      const watch = createIdleWatch(
+        (reason) => {
+          child.kill("SIGKILL");
+          finish({
+            error: reason === "max" ? "Download exceeded maximum duration" : "Download timed out (no progress)"
+          });
+        },
+        { idleMs }
+      );
+      const onChunk = (d) => {
+        watch.touch();
+        const text = d.toString("utf8");
+        stderr += text;
+        if (!onProgress) return;
+        if (progressMode === "progress2") {
+          const parsed = parseProgress2(text);
+          if (!parsed) return;
+          const transferred = parsed.transferred;
+          const knownTotal = totalBytes > 0 ? totalBytes : Math.max(transferred, 1);
+          onProgress({
+            transferred: Math.min(transferred, knownTotal),
+            total: knownTotal,
+            percent: totalBytes > 0 ? Math.min(99, Math.round(transferred / totalBytes * 100)) : Math.min(99, parsed.percent),
+            currentName: classicState.currentName
+          });
+          return;
+        }
+        const latest = applyClassicProgress(
+          classicState,
+          text,
+          totalBytes
+        );
+        if (latest) onProgress(latest);
+      };
+      child.stdout.on("data", onChunk);
+      child.stderr.on("data", onChunk);
+      child.on("error", (err) => {
+        if (err.code === "ENOENT") finish("missing");
+        else finish({ error: err.message });
+      });
+      child.on("close", (code) => {
+        if (code === 0) {
+          onProgress == null ? void 0 : onProgress({
+            transferred: totalBytes || 1,
+            total: totalBytes || 1,
+            percent: 100
+          });
+          finish({ ok: true });
+          return;
+        }
+        const errText = (stderr || `rsync exit ${code}`).trim();
+        if (progressMode === "progress2" && /unrecognized option|--info/i.test(errText)) {
+          finish("unsupported");
+          return;
+        }
+        finish({ error: errText.slice(0, 400) });
+      });
+    });
+    const bin = rsyncBinary();
+    const preferClassic = !rsyncSupportsProgress2(bin);
+    let rsyncResult = await tryRsync(preferClassic ? "classic" : "progress2");
+    if (rsyncResult === "unsupported") {
+      rsyncResult = await tryRsync("classic");
+    }
+    if (rsyncResult !== "missing" && rsyncResult !== "unsupported") {
+      return rsyncResult;
+    }
+    let doneBytes = 0;
+    for (let i = 0; i < remotes.length; i++) {
+      const remote = remotes[i];
+      const remotePath = cleaned[i];
+      const name = path.basename(remotePath);
+      const expected = remoteSizes[i] ?? 0;
+      const localPath = path.join(destDir, name);
+      onProgress == null ? void 0 : onProgress({
+        transferred: doneBytes,
+        total: totalBytes || 1,
+        percent: totalBytes > 0 ? Math.min(99, Math.round(doneBytes / totalBytes * 100)) : 0,
+        currentName: name
+      });
+      const args = [
+        ...buildScpArgs(session, {
+          batch: !passwordAuth,
+          passwordAuth
+        }),
+        remote,
+        dest
+      ];
+      const one = await new Promise((resolve) => {
+        var _a;
+        const child = node_child_process.spawn(scpBinary(), args, {
+          env: transferEnv,
+          windowsHide: true
+        });
+        let stderr = "";
+        let settled = false;
+        let lastLocalBytes = 0;
+        const finish = (result) => {
+          if (settled) return;
+          settled = true;
+          clearInterval(poll);
+          watch.clear();
+          resolve(result);
+        };
+        const watch = createIdleWatch(
+          (reason) => {
+            child.kill("SIGKILL");
+            finish({
+              error: reason === "max" ? "Download exceeded maximum duration" : "Download timed out (no progress)"
+            });
+          },
+          { idleMs }
+        );
+        const emitPartial = (fileBytes, heartbeat) => {
+          const transferred = doneBytes + fileBytes;
+          const knownTotal = totalBytes > 0 ? totalBytes : Math.max(transferred, expected, 1);
+          onProgress == null ? void 0 : onProgress({
+            transferred: Math.min(transferred, knownTotal),
+            total: knownTotal,
+            percent: knownTotal > 0 ? Math.min(99, Math.round(transferred / knownTotal * 100)) : 0,
+            currentName: name
+          });
+          if (!heartbeat && fileBytes > lastLocalBytes) {
+            lastLocalBytes = fileBytes;
+            watch.touch();
+          }
+        };
+        const poll = setInterval(() => {
+          void promises.stat(localPath).then((st) => {
+            if (settled) return;
+            if (st.isFile()) emitPartial(st.size, false);
+            else emitPartial(lastLocalBytes, true);
+          }).catch(() => {
+            if (!settled) emitPartial(lastLocalBytes, true);
+          });
+        }, 500);
+        child.stderr.on("data", (d) => {
+          watch.touch();
+          stderr += d.toString("utf8");
+        });
+        (_a = child.stdout) == null ? void 0 : _a.on("data", () => watch.touch());
+        child.on("error", (err) => finish({ error: err.message }));
+        child.on("close", (code) => {
+          if (code === 0) finish({ ok: true });
+          else
+            finish({
+              error: (stderr || `scp exit ${code}`).trim().slice(0, 400)
+            });
+        });
+      });
+      if ("error" in one) return one;
+      let finalSize = expected;
+      try {
+        finalSize = (await promises.stat(localPath)).size;
+      } catch {
+      }
+      doneBytes += finalSize;
+      onProgress == null ? void 0 : onProgress({
+        transferred: Math.min(doneBytes, totalBytes || doneBytes),
+        total: totalBytes || doneBytes || 1,
+        percent: totalBytes > 0 ? Math.min(100, Math.round(doneBytes / totalBytes * 100)) : 100,
+        currentName: name
+      });
+    }
+    return { ok: true };
+  } finally {
+    askpass == null ? void 0 : askpass.cleanup();
+  }
+}
+function wrapRemoteLoginCommand(cwd, command) {
+  const body = [
+    `cd ${shellQuote(cwd)} 2>/dev/null || true`,
+    command
+  ].join("; ");
+  const quoted = shellQuote(body);
+  return `if [ -n "\${SHELL:-}" ] && [ -x "$SHELL" ]; then exec "$SHELL" -lic ${quoted}; elif [ -x /bin/zsh ]; then exec /bin/zsh -lic ${quoted}; else exec /bin/bash -lic ${quoted}; fi`;
+}
+function runSshExec(session, command, cwd, timeoutMs = 6e4, password, stdin, onChunk, abortSignal, onStdin) {
+  var _a;
+  const remote = wrapRemoteLoginCommand(cwd || "~", command);
+  const askpass = createNonMuxAskpass(password);
+  const passwordAuth = Boolean(askpass);
+  const base = buildSshArgs(
+    { ...session },
+    { tty: true, batch: !passwordAuth }
+  );
+  if (passwordAuth) {
+    pushPasswordAuthOptions(base, {
+      allowPublicKey: Boolean((_a = session.identityFile) == null ? void 0 : _a.trim())
+    });
+  }
+  base.push(remote);
+  const env = askpass ? { ...cleanEnv(), ...askpass.env } : process.env;
+  return new Promise((resolve) => {
+    if (abortSignal == null ? void 0 : abortSignal.aborted) {
+      askpass == null ? void 0 : askpass.cleanup();
+      resolve({ stdout: "", stderr: "Aborted", exitCode: null });
+      return;
+    }
+    const child = node_child_process.spawn(sshBinary(), base, {
+      env,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const push = (chunk, sink) => {
+      if (sink === "stdout") stdout += chunk;
+      else stderr += chunk;
+      onChunk == null ? void 0 : onChunk(chunk);
+    };
+    const finish = (result, kill = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      abortSignal == null ? void 0 : abortSignal.removeEventListener("abort", onAbort);
+      if (kill) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+        }
+      }
+      askpass == null ? void 0 : askpass.cleanup();
+      resolve(result);
+    };
+    const onAbort = () => finish({ stdout, stderr: stderr || "Aborted", exitCode: null }, true);
+    abortSignal == null ? void 0 : abortSignal.addEventListener("abort", onAbort, { once: true });
+    onStdin == null ? void 0 : onStdin((data) => {
+      try {
+        if (!settled) child.stdin.write(data);
+      } catch {
+      }
+    });
+    const timer = setTimeout(() => {
+      finish({ stdout, stderr, exitCode: null, timedOut: true }, true);
+    }, timeoutMs);
+    child.stdout.on("data", (d) => {
+      push(d.toString("utf8"), "stdout");
+    });
+    child.stderr.on("data", (d) => {
+      push(d.toString("utf8"), "stderr");
+    });
+    child.on("error", (err) => {
+      finish({
+        stdout,
+        stderr: stderr || err.message,
+        exitCode: 1
+      });
+    });
+    child.on("close", (code) => {
+      finish({ stdout, stderr, exitCode: code });
+    });
+    const payload = stdin == null ? null : typeof stdin === "string" ? Buffer.from(stdin, "utf8") : stdin;
+    if (onStdin && (!payload || payload.length === 0)) {
+      return;
+    }
+    if (!payload || payload.length === 0) {
+      child.stdin.end();
+      return;
+    }
+    child.stdin.on("error", () => {
+    });
+    child.stdin.end(payload);
+  });
+}
+function isAborted(signal) {
+  return Boolean(signal == null ? void 0 : signal.aborted);
+}
+const DEFAULT_MODEL = "composer-2.5";
+async function listModels(apiKey) {
+  if (!apiKey.trim()) return fallbackModels();
+  try {
+    const { Cursor } = await import("@cursor/sdk");
+    const models = await Cursor.models.list({ apiKey });
+    return models.map((m) => ({
+      id: m.id,
+      displayName: m.displayName || m.id,
+      description: m.description
+    }));
+  } catch {
+    return fallbackModels();
+  }
+}
+function fallbackModels() {
+  return [
+    { id: "auto", displayName: "Auto" },
+    { id: DEFAULT_MODEL, displayName: "Composer 2.5" }
+  ];
+}
+async function* sendAgent(input) {
+  if (isAborted(input.signal)) {
+    yield { type: "status", status: "cancelled", detail: "Stopped" };
+    return;
+  }
+  yield { type: "status", status: "running" };
+  if (!input.apiKey.trim()) {
+    yield {
+      type: "status",
+      status: "error",
+      detail: "Cursor API key is not set. Open Settings and paste your key."
+    };
+    return;
+  }
+  try {
+    const sdk = await import("@cursor/sdk");
+    if (sdk == null ? void 0 : sdk.Agent) {
+      yield* runWithCursorSdk(sdk, input);
+      return;
+    }
+    yield {
+      type: "status",
+      status: "error",
+      detail: "Cursor SDK loaded without Agent export. Reinstall Drift or check @cursor/sdk packaging."
+    };
+    return;
+  } catch (err) {
+    if (isAborted(input.signal) || err instanceof Error && err.name === "AbortError") {
+      yield { type: "status", status: "cancelled", detail: "Stopped" };
+      return;
+    }
+    yield {
+      type: "status",
+      status: "error",
+      detail: `Cursor SDK unavailable: ${err instanceof Error ? err.message : String(err)}`
+    };
+    return;
+  }
+}
+function buildPrompt(input) {
+  var _a, _b;
+  const mode = input.chatMode ?? "agent";
+  const modeBlock = mode === "ask" ? [
+    "Mode: Ask.",
+    "Answer questions only. Explain and advise.",
+    "Do NOT propose shell commands to run. Do NOT use propose blocks."
+  ] : mode === "plan" ? [
+    "Mode: Plan.",
+    "Produce a clear numbered plan (3–8 steps) for the request.",
+    "Do NOT run or propose executable shell commands. Do NOT use propose blocks.",
+    "Optionally end with a short ```plan block listing one step per line."
+  ] : [
+    "Mode: Agent.",
+    "If you need a shell command run on the user's active host, reply with a single fenced block:",
+    "```propose",
+    "summary: short reason",
+    "command: exact shell command",
+    "```",
+    "To split work into parallel subagent prompt cards on the Drift board, emit one or more:",
+    "```spawn",
+    "title: short card title",
+    "task: full instructions for the subagent",
+    "```",
+    "Use spawn when the user asks to divide work, run parallel checks, or hand off a subtask.",
+    "Do not spawn from inside a subagent task unless the user explicitly asks.",
+    "Otherwise answer briefly in plain text."
+  ];
+  const locale = input.locale === "en" ? "en" : "ko";
+  const languageLine = locale === "ko" ? "Respond in Korean (한국어). Keep shell commands and code in their original form." : "Respond in English. Keep shell commands and code in their original form.";
+  return [
+    "You are assisting inside Drift, a terminal app.",
+    languageLine,
+    ...modeBlock,
+    `Active target: ${JSON.stringify(input.target)}`,
+    ((_a = input.context) == null ? void 0 : _a.notes) ? `Context notes: ${input.context.notes}` : "",
+    ((_b = input.context) == null ? void 0 : _b.terminalTail) ? `Recent terminal output (scrollback tail):
 \`\`\`
-${t.context.terminalTail}
-\`\`\``:"","",`User: ${t.message}`].filter(Boolean).join(`
-`)}function Jn(t){var e,r;return[`Active target: ${JSON.stringify(t.target)}`,(e=t.context)!=null&&e.notes?`Context notes: ${t.context.notes}`:"",(r=t.context)!=null&&r.terminalTail?`Recent terminal output (scrollback tail):
+${input.context.terminalTail}
+\`\`\`` : "",
+    "",
+    `User: ${input.message}`
+  ].filter(Boolean).join("\n");
+}
+function buildFollowUpPrompt(input) {
+  var _a, _b;
+  return [
+    `Active target: ${JSON.stringify(input.target)}`,
+    ((_a = input.context) == null ? void 0 : _a.notes) ? `Context notes: ${input.context.notes}` : "",
+    ((_b = input.context) == null ? void 0 : _b.terminalTail) ? `Recent terminal output (scrollback tail):
 \`\`\`
-${t.context.terminalTail}
-\`\`\``:"","",t.message].filter(Boolean).join(`
-`)}function Gn(t){var e;return(e=t.agentStoreCwd)!=null&&e.trim()?t.agentStoreCwd.trim():t.target.kind==="local"&&t.target.cwd.startsWith("/")?t.target.cwd:process.cwd()}function qn(t){const e=t.match(/```plan\s*([\s\S]*?)```/i),n=((e==null?void 0:e[1])??t).split(/\r?\n/).map(o=>o.replace(/^\s*(?:\d+[.)]\s+|[-*]\s+)/,"").trim()).filter(o=>o.length>0&&o.length<200);if(e&&n.length>=2)return n.slice(0,10);const s=t.split(/\r?\n/).map(o=>{var i,a;return(a=(i=o.match(/^\s*\d+[.)]\s+(.+)$/))==null?void 0:i[1])==null?void 0:a.trim()}).filter(o=>!!o);return s.length>=2?s.slice(0,10):null}async function*Vn(t,e){var y,C,b,h,g,w;const r=Gn(e),n=((y=e.modelId)==null?void 0:y.trim())||Nr,s=e.chatMode??"agent",o=(e.images||[]).filter(S=>{var T,M;return((T=S.data)==null?void 0:T.trim())&&((M=S.mimeType)==null?void 0:M.trim())}).slice(0,5).map(S=>({data:S.data,mimeType:S.mimeType}));if(oe(e.signal)){yield{type:"status",status:"cancelled",detail:"Stopped"};return}const i={apiKey:e.apiKey,model:{id:n},mode:s==="plan"?"plan":"agent",local:{cwd:r}};let a,l=!1;const c=(C=e.agentId)==null?void 0:C.trim();if(c)try{a=await t.Agent.resume(c,i),l=!0}catch{a=await t.Agent.create(i)}else a=await t.Agent.create(i);yield{type:"session",agentId:a.agentId,storeCwd:r};const d=l?Jn(e):zn(e);let u=null;const p=()=>{u&&u.cancel().catch(()=>{})};try{if(oe(e.signal)){yield{type:"status",status:"cancelled",detail:"Stopped"};return}if(u=await a.send(o.length?{text:d,images:o}:d),(b=e.signal)==null||b.addEventListener("abort",p,{once:!0}),oe(e.signal)){p(),yield{type:"status",status:"cancelled",detail:"Stopped"};return}let S="",T,M=0,x=0,E=0,B=0,N=0;const H=()=>{const v=[];return x>0&&v.push(`${x} tools`),E>0&&v.push(`${E} searches`),B>0&&v.push(`${B} edits`),N>0&&v.push(`${N} commands`),v.length?v.join(" · "):void 0};yield{type:"progress",phase:"status",title:"Working",detail:"Starting…"};for await(const v of u.stream()){if(oe(e.signal))break;if(v.type==="thinking"&&(yield{type:"progress",phase:"thinking",title:"Thinking",detail:v.text.trim().replace(/\s+/g," ").slice(0,140)||void 0,summary:H(),done:!!v.thinking_duration_ms}),v.type==="task"&&(v.text||v.status)&&(yield{type:"progress",phase:"task",title:((h=v.status)==null?void 0:h.trim())||"Working",detail:((g=v.text)==null?void 0:g.trim().slice(0,160))||void 0,summary:H()}),v.type==="tool_call"){v.status==="running"&&(M+=1),(v.status==="completed"||v.status==="error")&&(x+=1);const I=Kt(v.name);v.status==="running"&&(I==="search"&&(E+=1),I==="edit"&&(B+=1),I==="command"&&(N+=1)),yield{type:"progress",phase:"tool",title:zt(I,v.name,v.status),detail:Jt(v.args)||v.name,summary:H(),done:v.status!=="running"}}if(v.type==="status"&&v.message&&(yield{type:"progress",phase:"status",title:v.status.toLowerCase(),detail:v.message.slice(0,160),summary:H()}),v.type==="assistant"){for(const I of v.message.content)if(I.type==="text"&&"text"in I&&(S||(yield{type:"progress",phase:"replying",title:"Replying",summary:H()}),S+=I.text,yield{type:"text",text:I.text}),I.type==="tool_use"){const U=Kt(I.name);yield{type:"progress",phase:"tool",title:zt(U,I.name,"running"),detail:Jt(I.input)||I.name,summary:H()}}}if(v.type==="usage"){const I=Be(v.usage);I&&(T=I,yield{type:"usage",usage:I,modelId:n})}}if(oe(e.signal)||u.status==="cancelled"){yield{type:"status",status:"cancelled",detail:"Stopped"};return}const O=await u.wait();if(oe(e.signal)||O.status==="cancelled"){yield{type:"status",status:"cancelled",detail:"Stopped"};return}const j=Be(O.usage??u.usage??T);let D;try{const v=await a.getUsage();if(v.usage){!j&&v.usage&&(T=Be(v.usage)),v.cost&&(D={rawCostCents:v.cost.rawCostCents,chargedCents:v.cost.chargedCents});const I=v.runs.at(-1);I!=null&&I.cost&&(D={rawCostCents:I.cost.rawCostCents,chargedCents:I.cost.chargedCents}),I!=null&&I.usage&&(T=Be(I.usage))}}catch{}const R=j??T;if(R&&(yield{type:"usage",usage:R,cost:D,modelId:n}),s==="plan"){const v=qn(S);v&&(yield{type:"plan",steps:v})}else if(s==="agent"){const v=Zn(S);for(const U of v){if(oe(e.signal)){yield{type:"status",status:"cancelled",detail:"Stopped"};return}yield{type:"spawn",title:U.title,task:U.task}}const I=Yn(S,e.target);if(I){if(oe(e.signal)){yield{type:"status",status:"cancelled",detail:"Stopped"};return}yield{type:"status",status:"waiting-approval"},yield{type:"propose",action:I}}}yield{type:"status",status:"done"}}finally{(w=e.signal)==null||w.removeEventListener("abort",p),a.close()}}function Be(t){if(t)return{inputTokens:t.inputTokens??0,outputTokens:t.outputTokens??0,cacheReadTokens:t.cacheReadTokens??0,cacheWriteTokens:t.cacheWriteTokens??0,totalTokens:t.totalTokens??0,reasoningTokens:t.reasoningTokens}}function Yn(t,e){var i,a,l,c;const r=t.match(/```propose\s*([\s\S]*?)```/i);if(!r)return null;const n=r[1],s=((a=(i=n.match(/summary:\s*(.+)/i))==null?void 0:i[1])==null?void 0:a.trim())||"Proposed command",o=(c=(l=n.match(/command:\s*(.+)/i))==null?void 0:l[1])==null?void 0:c.trim();return o?{id:G(),target:e,effect:mr(o),summary:s,command:o}:null}function Zn(t){var s,o,i,a,l;const e=[],r=/```spawn\s*([\s\S]*?)```/gi;let n;for(;(n=r.exec(t))!=null;){const c=n[1]??"",d=((o=(s=c.match(/title:\s*(.+)/i))==null?void 0:s[1])==null?void 0:o.trim())||((a=(i=c.match(/summary:\s*(.+)/i))==null?void 0:i[1])==null?void 0:a.trim())||"Subagent",u=c.match(/task:\s*([\s\S]+)/i);let p=((l=u==null?void 0:u[1])==null?void 0:l.trim())||"";p=p.replace(/\n(?:title|summary|command)\s*:[\s\S]*$/i,"").trim(),p&&e.push({title:d.slice(0,80),task:p})}return e}function Kt(t){const e=t.toLowerCase();return e.includes("grep")||e.includes("search")||e.includes("find")||e.includes("glob")?"search":e.includes("edit")||e.includes("write")||e.includes("apply")||e.includes("patch")||e.includes("strreplace")?"edit":e.includes("shell")||e.includes("bash")||e.includes("exec")||e.includes("terminal")||e.includes("command")?"command":e.includes("read")||e.includes("cat")||e.includes("open")?"read":"other"}function zt(t,e,r){const n=r==="running";switch(t){case"search":return n?"Searching":"Searched";case"edit":return n?"Editing":"Edited";case"command":return n?"Running command":"Ran command";case"read":return n?"Reading":"Read";default:return n?e:`${e} done`}}function Jt(t){if(!t||typeof t!="object")return;const e=t;for(const r of["command","cmd","query","pattern","path","file_path","filePath","target_file","relative_workspace_path"]){const n=e[r];if(typeof n=="string"&&n.trim())return n.trim().slice(0,140)}}const yt="cursor-safe-storage:v1:";let He;function Xn(){if(process.platform==="darwin")return f.join($.homedir(),"Library/Application Support/Cursor/User/globalStorage/state.vscdb");if(process.platform==="win32"){const t=process.env.APPDATA;return t?f.join(t,"Cursor/User/globalStorage/state.vscdb"):null}return f.join($.homedir(),".config/Cursor/User/globalStorage/state.vscdb")}function Qn(){if(process.platform==="win32"){const t=process.env.APPDATA;return t?f.join(t,"Cursor/Local State"):null}return process.platform==="darwin"?f.join($.homedir(),"Library/Application Support/Cursor/Local State"):f.join($.homedir(),".config/Cursor/Local State")}async function es(t,e){try{const r=await import("node:sqlite"),n=new r.DatabaseSync(t,{readOnly:!0});try{const s=n.prepare("SELECT value FROM ItemTable WHERE key = ?").get(e),o=s==null?void 0:s.value;return typeof o=="string"&&o.trim()?o.trim():o!=null&&typeof o!="string"&&String(o).trim()||null}finally{n.close()}}catch{return null}}function ts(t,e){return new Promise(r=>{const n=`SELECT value FROM ItemTable WHERE key = '${e.replace(/'/g,"''")}';`,s=F.spawn("sqlite3",[t,n],{env:process.env,windowsHide:!0});let o="";s.stdout.on("data",i=>{o+=i.toString("utf8")}),s.on("error",()=>r(null)),s.on("close",i=>{if(i!==0){r(null);return}const a=o.trim();r(a||null)})})}async function rs(t,e){if(!k.existsSync(t))return null;const r=await es(t,e);return r??ts(t,e)}function ns(t){const e=t.split(".");return e.length===3&&e.every(r=>r.length>0)}function ss(){if(He!==void 0)return He;for(const t of["Cursor Key","Cursor"]){const e=F.spawnSync("security",["find-generic-password","-s","Cursor Safe Storage","-a",t,"-w"],{encoding:"utf8",timeout:15e3,windowsHide:!0});if(e.status===0){const r=(e.stdout||"").replace(/\r?\n$/,"");if(r)return He=r,r}}return He=null,null}function os(t){if(t.length<19||t.subarray(0,3).toString("utf8")!=="v10")return null;const e=ss();if(!e)return null;try{const r=ie.pbkdf2Sync(e,"saltysalt",1003,16,"sha1"),n=Buffer.alloc(16,32),s=ie.createDecipheriv("aes-128-cbc",r,n);return Buffer.concat([s.update(t.subarray(3)),s.final()]).toString("utf8").replace(/\0+$/g,"").trim()||null}catch{return null}}function is(){var e;const t=Qn();if(!t||!k.existsSync(t))return null;try{const n=(e=JSON.parse(k.readFileSync(t,"utf8")).os_crypt)==null?void 0:e.encrypted_key;if(!n)return null;const s=Buffer.from(n,"base64");if(s.length<6||s.subarray(0,5).toString("utf8")!=="DPAPI")return null;const i=["Add-Type -AssemblyName System.Security",`$p = [Convert]::FromBase64String('${s.subarray(5).toString("base64")}')`,"$b = [System.Security.Cryptography.ProtectedData]::Unprotect($p, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)","[Convert]::ToBase64String($b)"].join("; "),a=F.spawnSync("powershell.exe",["-NoProfile","-NonInteractive","-Command",i],{encoding:"utf8",timeout:15e3,windowsHide:!0});if(a.status!==0)return null;const l=(a.stdout||"").trim().split(/\r?\n/).filter(Boolean).pop();if(!l)return null;const c=Buffer.from(l,"base64");return c.length===32?c:null}catch{return null}}function as(t){if(t.length<31||t.subarray(0,3).toString("utf8")!=="v10")return null;const e=is();if(!e)return null;try{const r=t.subarray(3,15),n=t.subarray(t.length-16),s=t.subarray(15,t.length-16),o=ie.createDecipheriv("aes-256-gcm",e,r);return o.setAuthTag(n),Buffer.concat([o.update(s),o.final()]).toString("utf8").replace(/\0+$/g,"").trim()||null}catch{return null}}function cs(t){const e=t.trim();if(!e)return null;if(!e.startsWith(yt))return e;let r;try{r=Buffer.from(e.slice(yt.length),"base64")}catch{return null}if(process.platform==="darwin")return os(r);if(process.platform==="win32")return as(r);try{const n=ie.pbkdf2Sync("peanuts","saltysalt",1,16,"sha1"),s=Buffer.alloc(16,32);if(r.subarray(0,3).toString("utf8")!=="v10")return null;const o=ie.createDecipheriv("aes-128-cbc",n,s);return Buffer.concat([o.update(r.subarray(3)),o.final()]).toString("utf8").replace(/\0+$/g,"").trim()||null}catch{return null}}async function ls(){const t=Xn();if(!t)return null;const e=await rs(t,"cursorAuth/accessToken");if(!e)return null;const r=cs(e);return!r||r.startsWith(yt)?null:r}function us(t){if(!ns(t))return null;try{const e=Buffer.from(t.split(".")[1],"base64url").toString("utf8"),r=JSON.parse(e);return r&&typeof r=="object"?r:null}catch{return null}}function fe(t){return typeof t=="number"&&Number.isFinite(t)?t:typeof t=="string"&&t.trim()&&Number.isFinite(Number(t))?Number(t):null}function Gt(t){const e=fe(t);return e!=null&&e>0?new Date(e).toISOString():typeof t=="string"&&t.includes("T")?t:null}function at(t){var a,l,c;const e=t.planUsage??((a=t.individualUsage)==null?void 0:a.plan)??null,r=fe(e==null?void 0:e.apiPercentUsed),n=fe(e==null?void 0:e.totalPercentUsed),s=n??r??(()=>{const d=fe(e==null?void 0:e.used),u=fe(e==null?void 0:e.limit);if(d!=null&&u!=null&&u>0)return d/u*100;const p=fe(e==null?void 0:e.remaining);if(p!=null&&u!=null&&u>0)return(u-p)/u*100;const y=fe(e==null?void 0:e.includedSpend),C=fe(e==null?void 0:e.limit);return y!=null&&C!=null&&C>0?y/C*100:null})();if(s==null||!Number.isFinite(s))return null;const o=Math.max(0,Math.min(100,Math.round(100-s))),i=typeof t.membershipType=="string"&&t.membershipType||typeof((l=t.planInfo)==null?void 0:l.planName)=="string"&&t.planInfo.planName||null;return{usedPercent:Math.max(0,s),remainingPercent:o,apiPercentUsed:r,totalPercentUsed:n,membershipType:i,resetAt:Gt(t.billingCycleEnd)||Gt((c=t.planInfo)==null?void 0:c.billingCycleEnd),displayMessage:typeof t.displayMessage=="string"&&t.displayMessage||typeof t.namedModelSelectedDisplayMessage=="string"&&t.namedModelSelectedDisplayMessage||null}}async function ct(t,e){try{const r=await fetch(t,e);if(!r.ok)return null;const n=await r.json();return!n||typeof n!="object"?null:n}catch{return null}}async function ds(t){const e=await ct("https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",{method:"POST",headers:{Authorization:`Bearer ${t}`,"Content-Type":"application/json","Connect-Protocol-Version":"1"},body:"{}"});if(e){const o=at(e);if(o)return o}const r=await ct("https://cursor.com/api/usage-summary",{method:"GET",headers:{Authorization:`Bearer ${t}`,Accept:"application/json"}});if(r){const o=at(r);if(o)return o}const n=us(t),s=typeof(n==null?void 0:n.sub)=="string"?n.sub:null;if(s){const o=`WorkosCursorSessionToken=${encodeURIComponent(`${s}::${t}`)}`,i=await ct("https://cursor.com/api/usage-summary",{method:"GET",headers:{Cookie:o,Accept:"application/json"}});if(i){const a=at(i);if(a)return a}}return null}async function fs(t){const e=[],r=await ls();r&&e.push(r);const n=t==null?void 0:t.trim();n&&!e.includes(n)&&e.push(n);for(const s of e){const o=await ds(s);if(o)return o}return null}function Nt(){return f.join(m.app.getPath("userData"),"drift","meetings")}function pe(t){return f.join(Nt(),t)}async function Dr(){await A.mkdir(Nt(),{recursive:!0})}async function Or(t){try{return JSON.parse(await A.readFile(t,"utf8"))}catch{return null}}async function ce(t,e){await A.writeFile(t,e,"utf8")}async function lt(t){try{return await A.readFile(t,"utf8")}catch{return""}}function ms(t=new Date){const e=r=>String(r).padStart(2,"0");return`Meeting ${t.getFullYear()}-${e(t.getMonth()+1)}-${e(t.getDate())} ${e(t.getHours())}:${e(t.getMinutes())}`}async function Dt(t){const e=pe(t.id),r={...t,hasAudio:!1,hasTranscript:!1,hasNotes:!1,hasSummary:!1};try{const n=await A.readdir(e);r.hasAudio=n.includes("audio.webm"),r.hasTranscript=n.includes("transcript.txt"),r.hasNotes=n.includes("notes.md"),r.hasSummary=n.includes("summary.md")}catch{}return r}async function ps(){await Dr();const t=await A.readdir(Nt()).catch(()=>[]),e=[];for(const r of t){const n=await Or(f.join(pe(r),"meta.json"));n&&e.push(await Dt(n))}return e.sort((r,n)=>{const s=n.updatedAt.localeCompare(r.updatedAt);return s!==0?s:n.createdAt.localeCompare(r.createdAt)}),e}async function hs(t){await Dr();const e=G(),r=new Date().toISOString(),n=pe(e);await A.mkdir(n,{recursive:!0});const s={id:e,title:(t==null?void 0:t.trim())||ms(),createdAt:r,updatedAt:r,durationMs:0,status:"idle",hasAudio:!1,hasTranscript:!1,hasNotes:!1,hasSummary:!1};return await ce(f.join(n,"meta.json"),JSON.stringify(s,null,2)),await ce(f.join(n,"transcript.txt"),""),await ce(f.join(n,"notes.md"),""),await ce(f.join(n,"summary.md"),""),{meta:s,transcript:"",notes:"",summary:"",audioPath:null}}async function Pe(t){const e=pe(t),r=await Or(f.join(e,"meta.json"));if(!r)return null;const n=await Dt(r);return{meta:n,transcript:await lt(f.join(e,"transcript.txt")),notes:await lt(f.join(e,"notes.md")),summary:await lt(f.join(e,"summary.md")),audioPath:n.hasAudio?f.join(e,"audio.webm"):null}}async function gt(t,e){var i;const r=await Pe(t);if(!r)return null;const n=pe(t),s={...r.meta,title:((i=e.title)==null?void 0:i.trim())||r.meta.title,durationMs:e.durationMs!=null?e.durationMs:r.meta.durationMs,status:e.status??r.meta.status,updatedAt:new Date().toISOString()};e.transcript!=null&&await ce(f.join(n,"transcript.txt"),e.transcript),e.notes!=null&&await ce(f.join(n,"notes.md"),e.notes),e.summary!=null&&await ce(f.join(n,"summary.md"),e.summary);const o=await Dt(s);return await ce(f.join(n,"meta.json"),JSON.stringify(o,null,2)),Pe(t)}async function ys(t,e){if(!await Pe(t))return null;const n=pe(t);return await A.writeFile(f.join(n,"audio.webm"),Buffer.from(e)),gt(t,{status:"done"})}async function gs(t){return await A.rm(pe(t),{recursive:!0,force:!0}),{ok:!0}}async function ws(t,e){const r=await Pe(t);if(!r)return{ok:!1,error:"Meeting not found"};const n=r.meta.title.replace(/[\\/:*?"<>|]+/g,"-").trim().slice(0,80),s=e?await m.dialog.showSaveDialog(e,{title:"Export meeting",defaultPath:n||`meeting-${t.slice(0,8)}`,buttonLabel:"Export",properties:["createDirectory","showOverwriteConfirmation"]}):await m.dialog.showSaveDialog({title:"Export meeting",defaultPath:n||`meeting-${t.slice(0,8)}`,buttonLabel:"Export",properties:["createDirectory","showOverwriteConfirmation"]});if(s.canceled||!s.filePath)return{ok:!1,canceled:!0};const o=s.filePath;await A.mkdir(o,{recursive:!0});const i=pe(t),a=[["meta.json","meta.json"],["transcript.txt","transcript.txt"],["notes.md","notes.md"],["summary.md","summary.md"]];r.meta.hasAudio&&a.push(["audio.webm","audio.webm"]);for(const[c,d]of a)try{await A.copyFile(f.join(i,c),f.join(o,d))}catch{}const l=[`# ${r.meta.title}`,"",`Created: ${r.meta.createdAt}`,`Duration: ${Math.round(r.meta.durationMs/1e3)}s`,"","## Summary","",r.summary.trim()||"_(no summary)_","","## Notes","",r.notes.trim()||"_(no notes)_","","## Transcript","",r.transcript.trim()||"_(no transcript)_",""].join(`
-`);return await ce(f.join(o,"meeting.md"),l),{ok:!0,path:o}}const bs=14400*1e3,Ss="doob9p",ks="drift-app";let qt=!1,Ke=null,ze=null,Je=null;function Ot(){return f.join(m.app.getPath("userData"),"drift","update-dismissed.json")}function Vt(){try{const t=Ot();return k.existsSync(t)?JSON.parse(k.readFileSync(t,"utf8")):{}}catch{return{}}}function vs(t){const e=Ot();k.mkdirSync(f.dirname(e),{recursive:!0}),k.writeFileSync(e,JSON.stringify({version:t}),"utf8")}function Yt(t){const e=[];if(typeof t=="string")e.push(t);else if(Array.isArray(t)){for(const s of t)if(typeof s=="string")e.push(s);else if(s&&typeof s=="object"&&"note"in s){const o=s.note;typeof o=="string"&&e.push(o)}}const r=e.join(`
-`).trim();return r&&r.replace(/<\s*br\s*\/?\s*>/gi,`
-`).replace(/<\/\s*p\s*>/gi,`
-`).replace(/<\/\s*div\s*>/gi,`
-`).replace(/<[^>]+>/g,"").replace(/&nbsp;/gi," ").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,"&").replace(/[ \t]+\n/g,`
-`).replace(/\n{3,}/g,`
-
-`).split(`
-`).filter(s=>!/^\s*Co-authored-by:/i.test(s)).join(`
-`).trim()||null}function Lr(){const t=Ot();k.mkdirSync(f.dirname(t),{recursive:!0}),k.writeFileSync(t,JSON.stringify({}),"utf8")}function he(t,e,r){!t||t.isDestroyed()||t.webContents.send(e,r)}function _s(){return f.resolve(process.execPath,"../../..")}function Cs(t){const r=(t.files??[]).find(s=>/\.zip$/i.test(s.url))??(/\.zip$/i.test(t.path??"")?{url:t.path,sha512:t.sha512,size:void 0}:void 0);if(!(r!=null&&r.url)||!r.sha512)throw new Error("No macOS zip asset found in update feed");return{fileName:f.basename(r.url),sha512:r.sha512,size:r.size}}function Ps(t,e){return`https://github.com/${Ss}/${ks}/releases/download/v${t}/${e}`}async function Ts(t){const e=ie.createHash("sha512"),{createReadStream:r}=await import("node:fs");return await Pt.pipeline(r(t),e),e.digest("base64")}async function Ms(t,e,r){const n=await fetch(t,{redirect:"follow"});if(!n.ok||!n.body)throw new Error(`Download failed (${n.status})`);const s=Number(n.headers.get("content-length")||0);let o=0,i=Date.now(),a=0;await A.mkdir(f.dirname(e),{recursive:!0});const l=`${e}.partial`,c=fn.Readable.fromWeb(n.body);c.on("data",d=>{o+=d.length;const u=Date.now(),p=Math.max(1,u-i),y=(o-a)*1e3/p;(u-i>=200||o===s)&&(i=u,a=o,r({percent:s>0?o/s*100:0,bytesPerSecond:y,transferred:o,total:s}))}),await Pt.pipeline(c,k.createWriteStream(l)),k.renameSync(l,e)}async function As(t){if(!ze)throw new Error("No pending update");const e=ze.version,{fileName:r,sha512:n}=Cs(ze),s=Ps(e,r),o=f.join(m.app.getPath("temp"),"drift-updates",`Drift-${e}-mac-arm64.zip`);if(k.existsSync(o)&&k.rmSync(o,{force:!0}),await Ms(s,o,a=>{he(t(),"updater:progress",a)}),await Ts(o)!==n)throw k.rmSync(o,{force:!0}),new Error("Update archive checksum mismatch");Je=o,Ke=e,Lr(),he(t(),"updater:downloaded",{version:e,currentVersion:m.app.getVersion()})}async function xs(){if(!Je||!k.existsSync(Je))throw new Error("Update archive missing — download again");const t=_s();if(!t.endsWith(".app")||!k.existsSync(t))throw new Error(`Cannot locate Drift.app (${t})`);const e=await A.mkdtemp(f.join($.tmpdir(),"drift-install-")),r=f.join(e,"install.sh"),n=f.join(m.app.getPath("logs"),"drift-update.log"),s=`#!/bin/bash
+${input.context.terminalTail}
+\`\`\`` : "",
+    "",
+    input.message
+  ].filter(Boolean).join("\n");
+}
+function resolveAgentStoreCwd(input) {
+  var _a;
+  if ((_a = input.agentStoreCwd) == null ? void 0 : _a.trim()) return input.agentStoreCwd.trim();
+  if (input.target.kind === "local" && input.target.cwd.startsWith("/")) {
+    return input.target.cwd;
+  }
+  return process.cwd();
+}
+function extractPlanSteps(text) {
+  const fenced = text.match(/```plan\s*([\s\S]*?)```/i);
+  const body = (fenced == null ? void 0 : fenced[1]) ?? text;
+  const lines = body.split(/\r?\n/).map((l) => l.replace(/^\s*(?:\d+[.)]\s+|[-*]\s+)/, "").trim()).filter((l) => l.length > 0 && l.length < 200);
+  if (fenced && lines.length >= 2) return lines.slice(0, 10);
+  const numbered = text.split(/\r?\n/).map((l) => {
+    var _a, _b;
+    return (_b = (_a = l.match(/^\s*\d+[.)]\s+(.+)$/)) == null ? void 0 : _a[1]) == null ? void 0 : _b.trim();
+  }).filter((x) => Boolean(x));
+  return numbered.length >= 2 ? numbered.slice(0, 10) : null;
+}
+async function* runWithCursorSdk(sdk, input) {
+  var _a, _b, _c, _d, _e, _f;
+  const storeCwd = resolveAgentStoreCwd(input);
+  const modelId = ((_a = input.modelId) == null ? void 0 : _a.trim()) || DEFAULT_MODEL;
+  const chatMode = input.chatMode ?? "agent";
+  const images = (input.images || []).filter((img) => {
+    var _a2, _b2;
+    return ((_a2 = img.data) == null ? void 0 : _a2.trim()) && ((_b2 = img.mimeType) == null ? void 0 : _b2.trim());
+  }).slice(0, 5).map((img) => ({
+    data: img.data,
+    mimeType: img.mimeType
+  }));
+  if (isAborted(input.signal)) {
+    yield { type: "status", status: "cancelled", detail: "Stopped" };
+    return;
+  }
+  const agentOpts = {
+    apiKey: input.apiKey,
+    model: { id: modelId },
+    mode: chatMode === "plan" ? "plan" : "agent",
+    local: { cwd: storeCwd }
+  };
+  let agent;
+  let followUp = false;
+  const resumeId = (_b = input.agentId) == null ? void 0 : _b.trim();
+  if (resumeId) {
+    try {
+      agent = await sdk.Agent.resume(resumeId, agentOpts);
+      followUp = true;
+    } catch {
+      agent = await sdk.Agent.create(agentOpts);
+    }
+  } else {
+    agent = await sdk.Agent.create(agentOpts);
+  }
+  yield {
+    type: "session",
+    agentId: agent.agentId,
+    storeCwd
+  };
+  const prompt = followUp ? buildFollowUpPrompt(input) : buildPrompt(input);
+  let run = null;
+  const cancelRun = () => {
+    if (!run) return;
+    void run.cancel().catch(() => {
+    });
+  };
+  try {
+    if (isAborted(input.signal)) {
+      yield { type: "status", status: "cancelled", detail: "Stopped" };
+      return;
+    }
+    run = await agent.send(
+      images.length ? { text: prompt, images } : prompt
+    );
+    (_c = input.signal) == null ? void 0 : _c.addEventListener("abort", cancelRun, { once: true });
+    if (isAborted(input.signal)) {
+      cancelRun();
+      yield { type: "status", status: "cancelled", detail: "Stopped" };
+      return;
+    }
+    let text = "";
+    let lastUsage;
+    let toolRuns = 0;
+    let toolDone = 0;
+    let searches = 0;
+    let edits = 0;
+    let commands = 0;
+    const summaryLine = () => {
+      const bits = [];
+      if (toolDone > 0) bits.push(`${toolDone} tools`);
+      if (searches > 0) bits.push(`${searches} searches`);
+      if (edits > 0) bits.push(`${edits} edits`);
+      if (commands > 0) bits.push(`${commands} commands`);
+      return bits.length ? bits.join(" · ") : void 0;
+    };
+    yield {
+      type: "progress",
+      phase: "status",
+      title: "Working",
+      detail: "Starting…"
+    };
+    for await (const event of run.stream()) {
+      if (isAborted(input.signal)) break;
+      if (event.type === "thinking") {
+        const snippet = event.text.trim().replace(/\s+/g, " ").slice(0, 140);
+        yield {
+          type: "progress",
+          phase: "thinking",
+          title: "Thinking",
+          detail: snippet || void 0,
+          summary: summaryLine(),
+          done: Boolean(event.thinking_duration_ms)
+        };
+      }
+      if (event.type === "task" && (event.text || event.status)) {
+        yield {
+          type: "progress",
+          phase: "task",
+          title: ((_d = event.status) == null ? void 0 : _d.trim()) || "Working",
+          detail: ((_e = event.text) == null ? void 0 : _e.trim().slice(0, 160)) || void 0,
+          summary: summaryLine()
+        };
+      }
+      if (event.type === "tool_call") {
+        if (event.status === "running") toolRuns += 1;
+        if (event.status === "completed" || event.status === "error") {
+          toolDone += 1;
+        }
+        const kind = classifyToolName(event.name);
+        if (event.status === "running") {
+          if (kind === "search") searches += 1;
+          if (kind === "edit") edits += 1;
+          if (kind === "command") commands += 1;
+        }
+        yield {
+          type: "progress",
+          phase: "tool",
+          title: toolTitle(kind, event.name, event.status),
+          detail: toolDetail(event.args) || event.name,
+          summary: summaryLine(),
+          done: event.status !== "running"
+        };
+      }
+      if (event.type === "status" && event.message) {
+        yield {
+          type: "progress",
+          phase: "status",
+          title: event.status.toLowerCase(),
+          detail: event.message.slice(0, 160),
+          summary: summaryLine()
+        };
+      }
+      if (event.type === "assistant") {
+        for (const block of event.message.content) {
+          if (block.type === "text" && "text" in block) {
+            if (!text) {
+              yield {
+                type: "progress",
+                phase: "replying",
+                title: "Replying",
+                summary: summaryLine()
+              };
+            }
+            text += block.text;
+            yield { type: "text", text: block.text };
+          }
+          if (block.type === "tool_use") {
+            const kind = classifyToolName(block.name);
+            yield {
+              type: "progress",
+              phase: "tool",
+              title: toolTitle(kind, block.name, "running"),
+              detail: toolDetail(block.input) || block.name,
+              summary: summaryLine()
+            };
+          }
+        }
+      }
+      if (event.type === "usage") {
+        const usage2 = normalizeUsage$1(event.usage);
+        if (usage2) {
+          lastUsage = usage2;
+          yield { type: "usage", usage: usage2, modelId };
+        }
+      }
+    }
+    if (isAborted(input.signal) || run.status === "cancelled") {
+      yield { type: "status", status: "cancelled", detail: "Stopped" };
+      return;
+    }
+    const result = await run.wait();
+    if (isAborted(input.signal) || result.status === "cancelled") {
+      yield { type: "status", status: "cancelled", detail: "Stopped" };
+      return;
+    }
+    const usageFromResult = normalizeUsage$1(result.usage ?? run.usage ?? lastUsage);
+    let cost;
+    try {
+      const billed = await agent.getUsage();
+      if (billed.usage) {
+        if (!usageFromResult && billed.usage) {
+          lastUsage = normalizeUsage$1(billed.usage);
+        }
+        if (billed.cost) {
+          cost = {
+            rawCostCents: billed.cost.rawCostCents,
+            chargedCents: billed.cost.chargedCents
+          };
+        }
+        const latest = billed.runs.at(-1);
+        if (latest == null ? void 0 : latest.cost) {
+          cost = {
+            rawCostCents: latest.cost.rawCostCents,
+            chargedCents: latest.cost.chargedCents
+          };
+        }
+        if (latest == null ? void 0 : latest.usage) {
+          lastUsage = normalizeUsage$1(latest.usage);
+        }
+      }
+    } catch {
+    }
+    const usage = usageFromResult ?? lastUsage;
+    if (usage) {
+      yield { type: "usage", usage, cost, modelId };
+    }
+    if (chatMode === "plan") {
+      const steps = extractPlanSteps(text);
+      if (steps) yield { type: "plan", steps };
+    } else if (chatMode === "agent") {
+      const spawns = extractSpawns(text);
+      for (const spawn of spawns) {
+        if (isAborted(input.signal)) {
+          yield { type: "status", status: "cancelled", detail: "Stopped" };
+          return;
+        }
+        yield { type: "spawn", title: spawn.title, task: spawn.task };
+      }
+      const proposed = extractPropose(text, input.target);
+      if (proposed) {
+        if (isAborted(input.signal)) {
+          yield { type: "status", status: "cancelled", detail: "Stopped" };
+          return;
+        }
+        yield { type: "status", status: "waiting-approval" };
+        yield { type: "propose", action: proposed };
+      }
+    }
+    yield { type: "status", status: "done" };
+  } finally {
+    (_f = input.signal) == null ? void 0 : _f.removeEventListener("abort", cancelRun);
+    agent.close();
+  }
+}
+function normalizeUsage$1(usage) {
+  if (!usage) return void 0;
+  return {
+    inputTokens: usage.inputTokens ?? 0,
+    outputTokens: usage.outputTokens ?? 0,
+    cacheReadTokens: usage.cacheReadTokens ?? 0,
+    cacheWriteTokens: usage.cacheWriteTokens ?? 0,
+    totalTokens: usage.totalTokens ?? 0,
+    reasoningTokens: usage.reasoningTokens
+  };
+}
+function extractPropose(text, target) {
+  var _a, _b, _c, _d;
+  const match = text.match(/```propose\s*([\s\S]*?)```/i);
+  if (!match) return null;
+  const body = match[1];
+  const summary = ((_b = (_a = body.match(/summary:\s*(.+)/i)) == null ? void 0 : _a[1]) == null ? void 0 : _b.trim()) || "Proposed command";
+  const command = (_d = (_c = body.match(/command:\s*(.+)/i)) == null ? void 0 : _c[1]) == null ? void 0 : _d.trim();
+  if (!command) return null;
+  return {
+    id: newId(),
+    target,
+    effect: classifyCommand(command),
+    summary,
+    command
+  };
+}
+function extractSpawns(text) {
+  var _a, _b, _c, _d, _e;
+  const out = [];
+  const re = /```spawn\s*([\s\S]*?)```/gi;
+  let match;
+  while ((match = re.exec(text)) != null) {
+    const body = match[1] ?? "";
+    const title = ((_b = (_a = body.match(/title:\s*(.+)/i)) == null ? void 0 : _a[1]) == null ? void 0 : _b.trim()) || ((_d = (_c = body.match(/summary:\s*(.+)/i)) == null ? void 0 : _c[1]) == null ? void 0 : _d.trim()) || "Subagent";
+    const taskMatch = body.match(/task:\s*([\s\S]+)/i);
+    let task = ((_e = taskMatch == null ? void 0 : taskMatch[1]) == null ? void 0 : _e.trim()) || "";
+    task = task.replace(/\n(?:title|summary|command)\s*:[\s\S]*$/i, "").trim();
+    if (!task) continue;
+    out.push({ title: title.slice(0, 80), task });
+  }
+  return out;
+}
+function classifyToolName(name) {
+  const n = name.toLowerCase();
+  if (n.includes("grep") || n.includes("search") || n.includes("find") || n.includes("glob")) {
+    return "search";
+  }
+  if (n.includes("edit") || n.includes("write") || n.includes("apply") || n.includes("patch") || n.includes("strreplace")) {
+    return "edit";
+  }
+  if (n.includes("shell") || n.includes("bash") || n.includes("exec") || n.includes("terminal") || n.includes("command")) {
+    return "command";
+  }
+  if (n.includes("read") || n.includes("cat") || n.includes("open")) {
+    return "read";
+  }
+  return "other";
+}
+function toolTitle(kind, name, status) {
+  const running = status === "running";
+  switch (kind) {
+    case "search":
+      return running ? "Searching" : "Searched";
+    case "edit":
+      return running ? "Editing" : "Edited";
+    case "command":
+      return running ? "Running command" : "Ran command";
+    case "read":
+      return running ? "Reading" : "Read";
+    default:
+      return running ? name : `${name} done`;
+  }
+}
+function toolDetail(args) {
+  if (!args || typeof args !== "object") return void 0;
+  const o = args;
+  for (const key of [
+    "command",
+    "cmd",
+    "query",
+    "pattern",
+    "path",
+    "file_path",
+    "filePath",
+    "target_file",
+    "relative_workspace_path"
+  ]) {
+    const v = o[key];
+    if (typeof v === "string" && v.trim()) return v.trim().slice(0, 140);
+  }
+  return void 0;
+}
+const SAFE_STORAGE_PREFIX = "cursor-safe-storage:v1:";
+let cachedMacMasterPassword;
+function cursorStateDbPath() {
+  if (process.platform === "darwin") {
+    return path.join(
+      os.homedir(),
+      "Library/Application Support/Cursor/User/globalStorage/state.vscdb"
+    );
+  }
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA;
+    if (!appData) return null;
+    return path.join(appData, "Cursor/User/globalStorage/state.vscdb");
+  }
+  return path.join(
+    os.homedir(),
+    ".config/Cursor/User/globalStorage/state.vscdb"
+  );
+}
+function cursorLocalStatePath() {
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA;
+    if (!appData) return null;
+    return path.join(appData, "Cursor/Local State");
+  }
+  if (process.platform === "darwin") {
+    return path.join(os.homedir(), "Library/Application Support/Cursor/Local State");
+  }
+  return path.join(os.homedir(), ".config/Cursor/Local State");
+}
+async function readSqliteValueNative(dbPath, key) {
+  try {
+    const mod = await import("node:sqlite");
+    const db = new mod.DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const row = db.prepare("SELECT value FROM ItemTable WHERE key = ?").get(key);
+      const value = row == null ? void 0 : row.value;
+      if (typeof value === "string" && value.trim()) return value.trim();
+      if (value != null && typeof value !== "string") {
+        const asText = String(value).trim();
+        return asText || null;
+      }
+      return null;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
+}
+function readSqliteValueViaCli(dbPath, key) {
+  return new Promise((resolve) => {
+    const sql = `SELECT value FROM ItemTable WHERE key = '${key.replace(/'/g, "''")}';`;
+    const child = node_child_process.spawn("sqlite3", [dbPath, sql], {
+      env: process.env,
+      windowsHide: true
+    });
+    let out = "";
+    child.stdout.on("data", (d) => {
+      out += d.toString("utf8");
+    });
+    child.on("error", () => resolve(null));
+    child.on("close", (code) => {
+      if (code !== 0) {
+        resolve(null);
+        return;
+      }
+      const value = out.trim();
+      resolve(value || null);
+    });
+  });
+}
+async function readSqliteValue(dbPath, key) {
+  if (!node_fs.existsSync(dbPath)) return null;
+  const native = await readSqliteValueNative(dbPath, key);
+  if (native != null) return native;
+  return readSqliteValueViaCli(dbPath, key);
+}
+function looksLikeJwt(token) {
+  const parts = token.split(".");
+  return parts.length === 3 && parts.every((p) => p.length > 0);
+}
+function readMacSafeStoragePassword() {
+  if (cachedMacMasterPassword !== void 0) return cachedMacMasterPassword;
+  for (const account of ["Cursor Key", "Cursor"]) {
+    const result = node_child_process.spawnSync(
+      "security",
+      ["find-generic-password", "-s", "Cursor Safe Storage", "-a", account, "-w"],
+      { encoding: "utf8", timeout: 15e3, windowsHide: true }
+    );
+    if (result.status === 0) {
+      const pw = (result.stdout || "").replace(/\r?\n$/, "");
+      if (pw) {
+        cachedMacMasterPassword = pw;
+        return pw;
+      }
+    }
+  }
+  cachedMacMasterPassword = null;
+  return null;
+}
+function decryptMacSafeStorageBlob(blob) {
+  if (blob.length < 19 || blob.subarray(0, 3).toString("utf8") !== "v10") {
+    return null;
+  }
+  const password = readMacSafeStoragePassword();
+  if (!password) return null;
+  try {
+    const key = node_crypto.pbkdf2Sync(password, "saltysalt", 1003, 16, "sha1");
+    const iv = Buffer.alloc(16, 32);
+    const decipher = node_crypto.createDecipheriv("aes-128-cbc", key, iv);
+    const plain = Buffer.concat([
+      decipher.update(blob.subarray(3)),
+      decipher.final()
+    ]);
+    const text = plain.toString("utf8").replace(/\0+$/g, "").trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+function readWindowsOsCryptKey() {
+  var _a;
+  const localStatePath = cursorLocalStatePath();
+  if (!localStatePath || !node_fs.existsSync(localStatePath)) return null;
+  try {
+    const localState = JSON.parse(node_fs.readFileSync(localStatePath, "utf8"));
+    const encryptedKeyB64 = (_a = localState.os_crypt) == null ? void 0 : _a.encrypted_key;
+    if (!encryptedKeyB64) return null;
+    const encryptedKey = Buffer.from(encryptedKeyB64, "base64");
+    if (encryptedKey.length < 6) return null;
+    if (encryptedKey.subarray(0, 5).toString("utf8") !== "DPAPI") return null;
+    const protectedB64 = encryptedKey.subarray(5).toString("base64");
+    const script = [
+      "Add-Type -AssemblyName System.Security",
+      `$p = [Convert]::FromBase64String('${protectedB64}')`,
+      "$b = [System.Security.Cryptography.ProtectedData]::Unprotect($p, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)",
+      "[Convert]::ToBase64String($b)"
+    ].join("; ");
+    const result = node_child_process.spawnSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      { encoding: "utf8", timeout: 15e3, windowsHide: true }
+    );
+    if (result.status !== 0) return null;
+    const out = (result.stdout || "").trim().split(/\r?\n/).filter(Boolean).pop();
+    if (!out) return null;
+    const key = Buffer.from(out, "base64");
+    return key.length === 32 ? key : null;
+  } catch {
+    return null;
+  }
+}
+function decryptWindowsSafeStorageBlob(blob) {
+  if (blob.length < 3 + 12 + 16 || blob.subarray(0, 3).toString("utf8") !== "v10") {
+    return null;
+  }
+  const key = readWindowsOsCryptKey();
+  if (!key) return null;
+  try {
+    const nonce = blob.subarray(3, 15);
+    const tag = blob.subarray(blob.length - 16);
+    const ciphertext = blob.subarray(15, blob.length - 16);
+    const decipher = node_crypto.createDecipheriv("aes-256-gcm", key, nonce);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([
+      decipher.update(ciphertext),
+      decipher.final()
+    ]);
+    const text = plain.toString("utf8").replace(/\0+$/g, "").trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+function unwrapCursorToken(raw) {
+  const value = raw.trim();
+  if (!value) return null;
+  if (!value.startsWith(SAFE_STORAGE_PREFIX)) {
+    return value;
+  }
+  let blob;
+  try {
+    blob = Buffer.from(value.slice(SAFE_STORAGE_PREFIX.length), "base64");
+  } catch {
+    return null;
+  }
+  if (process.platform === "darwin") {
+    return decryptMacSafeStorageBlob(blob);
+  }
+  if (process.platform === "win32") {
+    return decryptWindowsSafeStorageBlob(blob);
+  }
+  try {
+    const key = node_crypto.pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1");
+    const iv = Buffer.alloc(16, 32);
+    if (blob.subarray(0, 3).toString("utf8") !== "v10") return null;
+    const decipher = node_crypto.createDecipheriv("aes-128-cbc", key, iv);
+    const plain = Buffer.concat([
+      decipher.update(blob.subarray(3)),
+      decipher.final()
+    ]);
+    const text = plain.toString("utf8").replace(/\0+$/g, "").trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+async function readCursorAccessToken() {
+  const db = cursorStateDbPath();
+  if (!db) return null;
+  const raw = await readSqliteValue(db, "cursorAuth/accessToken");
+  if (!raw) return null;
+  const token = unwrapCursorToken(raw);
+  if (!token) return null;
+  if (token.startsWith(SAFE_STORAGE_PREFIX)) return null;
+  return token;
+}
+function jwtPayload(token) {
+  if (!looksLikeJwt(token)) return null;
+  try {
+    const json = Buffer.from(token.split(".")[1], "base64url").toString(
+      "utf8"
+    );
+    const data = JSON.parse(json);
+    return data && typeof data === "object" ? data : null;
+  } catch {
+    return null;
+  }
+}
+function asNumber(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) {
+    return Number(value);
+  }
+  return null;
+}
+function msToIso(value) {
+  const n = asNumber(value);
+  if (n != null && n > 0) return new Date(n).toISOString();
+  if (typeof value === "string" && value.includes("T")) return value;
+  return null;
+}
+function normalizeUsage(raw) {
+  var _a, _b, _c;
+  const planUsage = raw.planUsage ?? ((_a = raw.individualUsage) == null ? void 0 : _a.plan) ?? null;
+  const apiPercentUsed = asNumber(planUsage == null ? void 0 : planUsage.apiPercentUsed);
+  const totalPercentUsed = asNumber(planUsage == null ? void 0 : planUsage.totalPercentUsed);
+  const used = totalPercentUsed ?? apiPercentUsed ?? (() => {
+    const usedAmt = asNumber(planUsage == null ? void 0 : planUsage.used);
+    const limit = asNumber(planUsage == null ? void 0 : planUsage.limit);
+    if (usedAmt != null && limit != null && limit > 0) {
+      return usedAmt / limit * 100;
+    }
+    const remaining = asNumber(planUsage == null ? void 0 : planUsage.remaining);
+    if (remaining != null && limit != null && limit > 0) {
+      return (limit - remaining) / limit * 100;
+    }
+    const includedSpend = asNumber(planUsage == null ? void 0 : planUsage.includedSpend);
+    const spendLimit = asNumber(planUsage == null ? void 0 : planUsage.limit);
+    if (includedSpend != null && spendLimit != null && spendLimit > 0) {
+      return includedSpend / spendLimit * 100;
+    }
+    return null;
+  })();
+  if (used == null || !Number.isFinite(used)) return null;
+  const remainingPercent = Math.max(0, Math.min(100, Math.round(100 - used)));
+  const membershipType = typeof raw.membershipType === "string" && raw.membershipType || typeof ((_b = raw.planInfo) == null ? void 0 : _b.planName) === "string" && raw.planInfo.planName || null;
+  return {
+    usedPercent: Math.max(0, used),
+    remainingPercent,
+    apiPercentUsed,
+    totalPercentUsed,
+    membershipType,
+    resetAt: msToIso(raw.billingCycleEnd) || msToIso((_c = raw.planInfo) == null ? void 0 : _c.billingCycleEnd),
+    displayMessage: typeof raw.displayMessage === "string" && raw.displayMessage || typeof raw.namedModelSelectedDisplayMessage === "string" && raw.namedModelSelectedDisplayMessage || null
+  };
+}
+async function fetchJson(url, init) {
+  try {
+    const res = await fetch(url, init);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || typeof data !== "object") return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+async function fetchWithToken(token) {
+  const connect = await fetchJson(
+    "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1"
+      },
+      body: "{}"
+    }
+  );
+  if (connect) {
+    const normalized = normalizeUsage(connect);
+    if (normalized) return normalized;
+  }
+  const summaryBearer = await fetchJson("https://cursor.com/api/usage-summary", {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json"
+    }
+  });
+  if (summaryBearer) {
+    const normalized = normalizeUsage(summaryBearer);
+    if (normalized) return normalized;
+  }
+  const payload = jwtPayload(token);
+  const sub = typeof (payload == null ? void 0 : payload.sub) === "string" ? payload.sub : null;
+  if (sub) {
+    const cookie = `WorkosCursorSessionToken=${encodeURIComponent(`${sub}::${token}`)}`;
+    const summaryCookie = await fetchJson(
+      "https://cursor.com/api/usage-summary",
+      {
+        method: "GET",
+        headers: {
+          Cookie: cookie,
+          Accept: "application/json"
+        }
+      }
+    );
+    if (summaryCookie) {
+      const normalized = normalizeUsage(summaryCookie);
+      if (normalized) return normalized;
+    }
+  }
+  return null;
+}
+async function fetchCursorAccountUsage(apiKey) {
+  const tokens = [];
+  const desktopToken = await readCursorAccessToken();
+  if (desktopToken) tokens.push(desktopToken);
+  const key = apiKey == null ? void 0 : apiKey.trim();
+  if (key && !tokens.includes(key)) tokens.push(key);
+  for (const token of tokens) {
+    const usage = await fetchWithToken(token);
+    if (usage) return usage;
+  }
+  return null;
+}
+function meetingsRoot() {
+  return path.join(electron.app.getPath("userData"), "drift", "meetings");
+}
+function meetingDir(id) {
+  return path.join(meetingsRoot(), id);
+}
+async function ensureRoot() {
+  await promises.mkdir(meetingsRoot(), { recursive: true });
+}
+async function readJson(file) {
+  try {
+    return JSON.parse(await promises.readFile(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+async function writeText(file, content) {
+  await promises.writeFile(file, content, "utf8");
+}
+async function readText(file) {
+  try {
+    return await promises.readFile(file, "utf8");
+  } catch {
+    return "";
+  }
+}
+function defaultTitle(when = /* @__PURE__ */ new Date()) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `Meeting ${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())} ${pad(when.getHours())}:${pad(when.getMinutes())}`;
+}
+async function refreshFlags(meta) {
+  const dir = meetingDir(meta.id);
+  const next = {
+    ...meta,
+    hasAudio: false,
+    hasTranscript: false,
+    hasNotes: false,
+    hasSummary: false
+  };
+  try {
+    const files = await promises.readdir(dir);
+    next.hasAudio = files.includes("audio.webm");
+    next.hasTranscript = files.includes("transcript.txt");
+    next.hasNotes = files.includes("notes.md");
+    next.hasSummary = files.includes("summary.md");
+  } catch {
+  }
+  return next;
+}
+async function listMeetings() {
+  await ensureRoot();
+  const ids = await promises.readdir(meetingsRoot()).catch(() => []);
+  const items = [];
+  for (const id of ids) {
+    const meta = await readJson(path.join(meetingDir(id), "meta.json"));
+    if (meta) items.push(await refreshFlags(meta));
+  }
+  items.sort((a, b) => {
+    const byUpdated = b.updatedAt.localeCompare(a.updatedAt);
+    if (byUpdated !== 0) return byUpdated;
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+  return items;
+}
+async function createMeeting(title) {
+  await ensureRoot();
+  const id = newId();
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const dir = meetingDir(id);
+  await promises.mkdir(dir, { recursive: true });
+  const meta = {
+    id,
+    title: (title == null ? void 0 : title.trim()) || defaultTitle(),
+    createdAt: now,
+    updatedAt: now,
+    durationMs: 0,
+    status: "idle",
+    hasAudio: false,
+    hasTranscript: false,
+    hasNotes: false,
+    hasSummary: false
+  };
+  await writeText(path.join(dir, "meta.json"), JSON.stringify(meta, null, 2));
+  await writeText(path.join(dir, "transcript.txt"), "");
+  await writeText(path.join(dir, "notes.md"), "");
+  await writeText(path.join(dir, "summary.md"), "");
+  return {
+    meta,
+    transcript: "",
+    notes: "",
+    summary: "",
+    audioPath: null
+  };
+}
+async function getMeeting(id) {
+  const dir = meetingDir(id);
+  const meta = await readJson(path.join(dir, "meta.json"));
+  if (!meta) return null;
+  const refreshed = await refreshFlags(meta);
+  return {
+    meta: refreshed,
+    transcript: await readText(path.join(dir, "transcript.txt")),
+    notes: await readText(path.join(dir, "notes.md")),
+    summary: await readText(path.join(dir, "summary.md")),
+    audioPath: refreshed.hasAudio ? path.join(dir, "audio.webm") : null
+  };
+}
+async function saveMeeting(id, patch) {
+  var _a;
+  const current = await getMeeting(id);
+  if (!current) return null;
+  const dir = meetingDir(id);
+  const meta = {
+    ...current.meta,
+    title: ((_a = patch.title) == null ? void 0 : _a.trim()) || current.meta.title,
+    durationMs: patch.durationMs != null ? patch.durationMs : current.meta.durationMs,
+    status: patch.status ?? current.meta.status,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  if (patch.transcript != null) {
+    await writeText(path.join(dir, "transcript.txt"), patch.transcript);
+  }
+  if (patch.notes != null) {
+    await writeText(path.join(dir, "notes.md"), patch.notes);
+  }
+  if (patch.summary != null) {
+    await writeText(path.join(dir, "summary.md"), patch.summary);
+  }
+  const refreshed = await refreshFlags(meta);
+  await writeText(path.join(dir, "meta.json"), JSON.stringify(refreshed, null, 2));
+  return getMeeting(id);
+}
+async function saveMeetingAudio(id, data) {
+  const current = await getMeeting(id);
+  if (!current) return null;
+  const dir = meetingDir(id);
+  await promises.writeFile(path.join(dir, "audio.webm"), Buffer.from(data));
+  return saveMeeting(id, { status: "done" });
+}
+async function deleteMeeting(id) {
+  await promises.rm(meetingDir(id), { recursive: true, force: true });
+  return { ok: true };
+}
+async function exportMeeting(id, parentWindow) {
+  const meeting = await getMeeting(id);
+  if (!meeting) return { ok: false, error: "Meeting not found" };
+  const safeTitle = meeting.meta.title.replace(/[\\/:*?"<>|]+/g, "-").trim().slice(0, 80);
+  const result = parentWindow ? await electron.dialog.showSaveDialog(parentWindow, {
+    title: "Export meeting",
+    defaultPath: safeTitle || `meeting-${id.slice(0, 8)}`,
+    buttonLabel: "Export",
+    properties: ["createDirectory", "showOverwriteConfirmation"]
+  }) : await electron.dialog.showSaveDialog({
+    title: "Export meeting",
+    defaultPath: safeTitle || `meeting-${id.slice(0, 8)}`,
+    buttonLabel: "Export",
+    properties: ["createDirectory", "showOverwriteConfirmation"]
+  });
+  if (result.canceled || !result.filePath) {
+    return { ok: false, canceled: true };
+  }
+  const dest = result.filePath;
+  await promises.mkdir(dest, { recursive: true });
+  const dir = meetingDir(id);
+  const copies = [
+    ["meta.json", "meta.json"],
+    ["transcript.txt", "transcript.txt"],
+    ["notes.md", "notes.md"],
+    ["summary.md", "summary.md"]
+  ];
+  if (meeting.meta.hasAudio) {
+    copies.push(["audio.webm", "audio.webm"]);
+  }
+  for (const [srcName, destName] of copies) {
+    try {
+      await promises.copyFile(path.join(dir, srcName), path.join(dest, destName));
+    } catch {
+    }
+  }
+  const bundle = [
+    `# ${meeting.meta.title}`,
+    "",
+    `Created: ${meeting.meta.createdAt}`,
+    `Duration: ${Math.round(meeting.meta.durationMs / 1e3)}s`,
+    "",
+    "## Summary",
+    "",
+    meeting.summary.trim() || "_(no summary)_",
+    "",
+    "## Notes",
+    "",
+    meeting.notes.trim() || "_(no notes)_",
+    "",
+    "## Transcript",
+    "",
+    meeting.transcript.trim() || "_(no transcript)_",
+    ""
+  ].join("\n");
+  await writeText(path.join(dest, "meeting.md"), bundle);
+  return { ok: true, path: dest };
+}
+const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1e3;
+const GITHUB_OWNER = "doob9p";
+const GITHUB_REPO = "drift-app";
+let started = false;
+let downloadedVersion = null;
+let pendingInfo = null;
+let downloadedZipPath = null;
+function dismissedPath() {
+  return path.join(electron.app.getPath("userData"), "drift", "update-dismissed.json");
+}
+function readDismissed() {
+  try {
+    const file = dismissedPath();
+    if (!node_fs.existsSync(file)) return {};
+    return JSON.parse(node_fs.readFileSync(file, "utf8"));
+  } catch {
+    return {};
+  }
+}
+function writeDismissed(version) {
+  const file = dismissedPath();
+  node_fs.mkdirSync(path.dirname(file), { recursive: true });
+  node_fs.writeFileSync(file, JSON.stringify({ version }), "utf8");
+}
+function toPlainReleaseNotes(raw) {
+  const parts = [];
+  if (typeof raw === "string") {
+    parts.push(raw);
+  } else if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === "string") parts.push(item);
+      else if (item && typeof item === "object" && "note" in item) {
+        const note = item.note;
+        if (typeof note === "string") parts.push(note);
+      }
+    }
+  }
+  const joined = parts.join("\n").trim();
+  if (!joined) return null;
+  const text = joined.replace(/<\s*br\s*\/?\s*>/gi, "\n").replace(/<\/\s*p\s*>/gi, "\n").replace(/<\/\s*div\s*>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/gi, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").split("\n").filter((line) => !/^\s*Co-authored-by:/i.test(line)).join("\n").trim();
+  return text || null;
+}
+function clearDismissed() {
+  const file = dismissedPath();
+  node_fs.mkdirSync(path.dirname(file), { recursive: true });
+  node_fs.writeFileSync(file, JSON.stringify({}), "utf8");
+}
+function send(win, channel, payload) {
+  if (!win || win.isDestroyed()) return;
+  win.webContents.send(channel, payload);
+}
+function appBundlePath() {
+  return path.resolve(process.execPath, "../../..");
+}
+function pickMacZip(info) {
+  const files = info.files ?? [];
+  const zip = files.find((f) => /\.zip$/i.test(f.url)) ?? (/\.zip$/i.test(info.path ?? "") ? { url: info.path, sha512: info.sha512, size: void 0 } : void 0);
+  if (!(zip == null ? void 0 : zip.url) || !zip.sha512) {
+    throw new Error("No macOS zip asset found in update feed");
+  }
+  const fileName = path.basename(zip.url);
+  return { fileName, sha512: zip.sha512, size: zip.size };
+}
+function releaseAssetUrl(version, fileName) {
+  return `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/v${version}/${fileName}`;
+}
+async function sha512File(filePath) {
+  const hash = node_crypto.createHash("sha512");
+  const { createReadStream } = await import("node:fs");
+  await promises$1.pipeline(createReadStream(filePath), hash);
+  return hash.digest("base64");
+}
+async function downloadToFile(url, dest, onProgress) {
+  const res = await fetch(url, { redirect: "follow" });
+  if (!res.ok || !res.body) {
+    throw new Error(`Download failed (${res.status})`);
+  }
+  const total = Number(res.headers.get("content-length") || 0);
+  let transferred = 0;
+  let lastTs = Date.now();
+  let lastBytes = 0;
+  await promises.mkdir(path.dirname(dest), { recursive: true });
+  const partial = `${dest}.partial`;
+  const nodeStream = node_stream.Readable.fromWeb(res.body);
+  nodeStream.on("data", (chunk) => {
+    transferred += chunk.length;
+    const now = Date.now();
+    const dt = Math.max(1, now - lastTs);
+    const bytesPerSecond = (transferred - lastBytes) * 1e3 / dt;
+    if (now - lastTs >= 200 || transferred === total) {
+      lastTs = now;
+      lastBytes = transferred;
+      onProgress({
+        percent: total > 0 ? transferred / total * 100 : 0,
+        bytesPerSecond,
+        transferred,
+        total
+      });
+    }
+  });
+  await promises$1.pipeline(nodeStream, node_fs.createWriteStream(partial));
+  node_fs.renameSync(partial, dest);
+}
+async function downloadMacUpdate(getWindow) {
+  if (!pendingInfo) {
+    throw new Error("No pending update");
+  }
+  const version = pendingInfo.version;
+  const { fileName, sha512 } = pickMacZip(pendingInfo);
+  const url = releaseAssetUrl(version, fileName);
+  const dest = path.join(
+    electron.app.getPath("temp"),
+    "drift-updates",
+    `Drift-${version}-mac-arm64.zip`
+  );
+  if (node_fs.existsSync(dest)) {
+    node_fs.rmSync(dest, { force: true });
+  }
+  await downloadToFile(url, dest, (progress) => {
+    send(getWindow(), "updater:progress", progress);
+  });
+  const actual = await sha512File(dest);
+  if (actual !== sha512) {
+    node_fs.rmSync(dest, { force: true });
+    throw new Error("Update archive checksum mismatch");
+  }
+  downloadedZipPath = dest;
+  downloadedVersion = version;
+  clearDismissed();
+  send(getWindow(), "updater:downloaded", {
+    version,
+    currentVersion: electron.app.getVersion()
+  });
+}
+async function installMacUpdate() {
+  if (!downloadedZipPath || !node_fs.existsSync(downloadedZipPath)) {
+    throw new Error("Update archive missing — download again");
+  }
+  const appPath = appBundlePath();
+  if (!appPath.endsWith(".app") || !node_fs.existsSync(appPath)) {
+    throw new Error(`Cannot locate Drift.app (${appPath})`);
+  }
+  const work = await promises.mkdtemp(path.join(os.tmpdir(), "drift-install-"));
+  const scriptPath = path.join(work, "install.sh");
+  const logPath = path.join(electron.app.getPath("logs"), "drift-update.log");
+  const script = `#!/bin/bash
 set -euo pipefail
-APP_PATH=${JSON.stringify(t)}
-ZIP_PATH=${JSON.stringify(Je)}
-LOG=${JSON.stringify(n)}
+APP_PATH=${JSON.stringify(appPath)}
+ZIP_PATH=${JSON.stringify(downloadedZipPath)}
+LOG=${JSON.stringify(logPath)}
 mkdir -p "$(dirname "$LOG")"
 exec >>"$LOG" 2>&1
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) install start"
@@ -75,29 +3190,1014 @@ rm -rf "$BACKUP"
 rm -f "$ZIP_PATH"
 open "$APP_PATH"
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) install done"
-`;await A.writeFile(r,s,{mode:493}),await A.chmod(r,493),F.spawn("/bin/bash",[r],{detached:!0,stdio:"ignore"}).unref(),setTimeout(()=>m.app.quit(),300)}function Is(t){if(qt||(qt=!0,m.ipcMain.handle("updater:get-version",()=>({version:m.app.getVersion(),packaged:m.app.isPackaged})),m.ipcMain.handle("updater:check",async()=>{if(!m.app.isPackaged)return{ok:!1,reason:"dev"};try{const r=await re.autoUpdater.checkForUpdates(),n=(r==null?void 0:r.updateInfo)??null,s=(n==null?void 0:n.version)??null,o=Vt(),i=!!s&&s!==m.app.getVersion()&&o.version!==s,a=i&&n?{version:n.version,currentVersion:m.app.getVersion(),releaseName:n.releaseName,releaseNotes:Yt(n.releaseNotes)}:null;return{ok:!0,versionInfo:s,available:i,update:a}}catch(r){return{ok:!1,reason:"error",message:r instanceof Error?r.message:String(r)}}}),m.ipcMain.handle("updater:download",async()=>{if(!m.app.isPackaged)return{ok:!1,reason:"dev"};try{return process.platform==="darwin"?await As(t):await re.autoUpdater.downloadUpdate(),{ok:!0}}catch(r){return{ok:!1,reason:"error",message:r instanceof Error?r.message:String(r)}}}),m.ipcMain.handle("updater:install",async()=>{if(!m.app.isPackaged)return{ok:!1,reason:"dev"};try{return process.platform==="darwin"?(await xs(),{ok:!0,version:Ke}):(re.autoUpdater.quitAndInstall(!1,!0),{ok:!0,version:Ke})}catch(r){const n=r instanceof Error?r.message:String(r);return he(t(),"updater:error",{message:n}),{ok:!1,reason:"error",message:n}}}),m.ipcMain.handle("updater:dismiss",(r,n)=>(typeof n=="string"&&n.length>0&&vs(n),{ok:!0})),!m.app.isPackaged))return;re.autoUpdater.autoDownload=!1,re.autoUpdater.autoInstallOnAppQuit=process.platform!=="darwin",re.autoUpdater.allowPrerelease=!1,re.autoUpdater.on("update-available",r=>{ze=r;const n=Vt();if(n.version&&n.version===r.version)return;const s={version:r.version,currentVersion:m.app.getVersion(),releaseName:r.releaseName,releaseNotes:Yt(r.releaseNotes)};he(t(),"updater:available",s)}),re.autoUpdater.on("download-progress",r=>{if(process.platform==="darwin")return;const n={percent:r.percent,bytesPerSecond:r.bytesPerSecond,transferred:r.transferred,total:r.total};he(t(),"updater:progress",n)}),re.autoUpdater.on("update-downloaded",r=>{process.platform!=="darwin"&&(Ke=r.version,Lr(),he(t(),"updater:downloaded",{version:r.version,currentVersion:m.app.getVersion()}))}),re.autoUpdater.on("error",r=>{he(t(),"updater:error",{message:(r==null?void 0:r.message)||String(r)})}),setInterval(()=>{re.autoUpdater.checkForUpdates().catch(()=>{})},bs)}const wt=["id_ed25519","id_ecdsa","id_rsa","id_ed25519_sk","id_ecdsa_sk"],Es=new Set(["config","known_hosts","known_hosts.old","authorized_keys","authorized_keys2"]);function Lt(){return f.join($.homedir(),".ssh")}function Re(t){const e=$.homedir(),r=f.resolve(t);return r===e?"~":r.startsWith(e+f.sep)?`~/${r.slice(e.length+1).split(f.sep).join("/")}`:r}function bt(t){const e=t.trim();return e&&(e==="~"?$.homedir():e.startsWith("~/")||e.startsWith("~\\")?f.join($.homedir(),e.slice(2)):e)}function Zt(t){const e=wt.indexOf(t);return e===-1?wt.length+1:e}async function $s(t,e){if(wt.includes(e)||e.startsWith("id_"))return!0;try{const r=(await A.readFile(t,{encoding:"utf8"})).slice(0,120);return/BEGIN .*PRIVATE KEY|BEGIN OPENSSH PRIVATE KEY/i.test(r)}catch{return!1}}async function Fr(){const t=Lt();if(!k.existsSync(t))return[];let e;try{e=await A.readdir(t)}catch{return[]}const r=[];for(const n of e){if(n.endsWith(".pub")||n.startsWith(".")||Es.has(n))continue;const s=f.join(t,n);try{if(!(await A.stat(s)).isFile()||!await $s(s,n))continue}catch{continue}r.push({path:Re(s),label:`~/.ssh/${n}`,hasPublicKey:k.existsSync(`${s}.pub`)})}return r.sort((n,s)=>{const o=f.basename(bt(n.path)),i=f.basename(bt(s.path)),a=Zt(o)-Zt(i);return a!==0?a:o.localeCompare(i)}),r}async function Rs(){var e;return((e=(await Fr())[0])==null?void 0:e.path)??null}async function Ns(t){const e=Lt(),r={title:"Select SSH private key",defaultPath:k.existsSync(e)?e:$.homedir(),properties:["openFile","treatPackageAsDirectory"]},n=t?await m.dialog.showOpenDialog(t,r):await m.dialog.showOpenDialog(r);return n.canceled||!n.filePaths[0]?null:Re(n.filePaths[0])}async function St(t){const e=bt(t);if(!e)return{ok:!1,reason:"empty"};const r=e.endsWith(".pub")?e:`${e}.pub`;if(!k.existsSync(r))return{ok:!1,reason:"missing"};try{const n=(await A.readFile(r,"utf8")).trim();return n?{ok:!0,content:n,path:Re(r)}:{ok:!1,reason:"empty"}}catch{return{ok:!1,reason:"read_failed"}}}function Ds(){if(process.platform==="win32"){const t=process.env.SystemRoot||"C:\\Windows",e=f.join(t,"System32","OpenSSH","ssh-keygen.exe");return k.existsSync(e)?e:"ssh-keygen"}return"/usr/bin/ssh-keygen"}function Os(t){return(((t||"drift").trim().toLowerCase()||"drift").replace(/[^a-z0-9_-]+/g,"_").replace(/^_+|_+$/g,"")||"drift").slice(0,32)}async function Ls(t){var a;const e=Lt();try{k.mkdirSync(e,{recursive:!0,mode:448})}catch(l){return{ok:!1,reason:"mkdir_failed",detail:l instanceof Error?l.message:String(l)}}const r=Os(t);let n=f.join(e,`drift_${r}_ed25519`),s=0;for(;k.existsSync(n)||k.existsSync(`${n}.pub`);)s+=1,n=f.join(e,`drift_${r}_ed25519_${s}`);const o=Ds(),i=F.spawnSync(o,["-t","ed25519","-N","","-f",n,"-C",`drift@${$.hostname()}`],{encoding:"utf8",windowsHide:!0});return i.status!==0||!k.existsSync(n)||!k.existsSync(`${n}.pub`)?{ok:!1,reason:"keygen_failed",detail:(i.stderr||i.stdout||((a=i.error)==null?void 0:a.message)||"").trim()}:{ok:!0,path:Re(n),publicKeyPath:Re(`${n}.pub`)}}async function Fs(t){const e=await St(t.identityPath);if(!e.ok)return{ok:!1,reason:e.reason};const r=await Fn(t.session,e.content,t.password);return r.ok?{ok:!0}:{ok:!1,reason:"install_failed",detail:r.message}}function jr(){return f.join(m.app.getPath("userData"),"drift","ssh-secrets")}function nt(t){const e=t.replace(/[^a-zA-Z0-9_-]/g,"_");return f.join(jr(),`${e}.bin`)}async function js(t){return t.trim()?k.existsSync(nt(t)):!1}async function kt(t){if(!t.trim())return"";try{const e=await A.readFile(nt(t));return m.safeStorage.isEncryptionAvailable()?m.safeStorage.decryptString(e):e.toString("utf8")}catch{return""}}async function Bs(t,e){const r=t.trim();if(!r)throw new Error("Missing session id");const n=e.trim();if(!n){await vt(r);return}await A.mkdir(jr(),{recursive:!0});const s=nt(r);m.safeStorage.isEncryptionAvailable()?await A.writeFile(s,m.safeStorage.encryptString(n)):await A.writeFile(s,n,{encoding:"utf8",mode:384})}async function vt(t){if(t.trim())try{await A.unlink(nt(t))}catch{}}function Br(t){if(!t||typeof t!="object")return null;const e=t,r=e.kind;if(r!=="local"&&r!=="ssh"&&r!=="approve"&&r!=="upload")return null;const n=typeof e.id=="string"&&e.id?e.id:G(),s=typeof e.label=="string"&&e.label.trim()?e.label.trim():r==="approve"?"Approve":r==="upload"?"Upload":"Command",o={id:n,kind:r,label:s};return typeof e.command=="string"&&(o.command=e.command),typeof e.cwd=="string"&&e.cwd.trim()&&(o.cwd=e.cwd.trim()),typeof e.sessionId=="string"&&e.sessionId&&(o.sessionId=e.sessionId),typeof e.remoteDir=="string"&&e.remoteDir.trim()&&(o.remoteDir=e.remoteDir.trim()),Array.isArray(e.paths)&&(o.paths=e.paths.filter(i=>typeof i=="string").map(i=>i.trim()).filter(Boolean)),Array.isArray(e.autoInputs)?o.autoInputs=e.autoInputs.filter(i=>typeof i=="string").map(i=>i.replace(/\r$/,"")).filter(i=>i.length>0):typeof e.autoInputs=="string"&&e.autoInputs.trim()&&(o.autoInputs=e.autoInputs.split(`
-`).map(i=>i.replace(/\r$/,"")).filter(i=>i.length>0)),typeof e.timeoutMs=="number"&&Number.isFinite(e.timeoutMs)&&(o.timeoutMs=Math.max(1e3,Math.min(36e5,e.timeoutMs))),o}function Hs(t){if(!t||typeof t!="object")return null;const e=t,r=typeof e.id=="string"&&e.id?e.id:G(),n=typeof e.name=="string"&&e.name.trim()?e.name.trim():"Untitled flow",o=(Array.isArray(e.steps)?e.steps:[]).map(Br).filter(l=>!!l),i=new Date().toISOString(),a=typeof e.folder=="string"&&e.folder.trim()?e.folder.trim():void 0;return{id:r,name:n,steps:o,...a?{folder:a}:{},createdAt:typeof e.createdAt=="string"?e.createdAt:i,updatedAt:typeof e.updatedAt=="string"?e.updatedAt:i}}function Us(t){const e=()=>f.join(t(),"flows.json");async function r(){try{const s=await A.readFile(e(),"utf8"),o=JSON.parse(s);return(Array.isArray(o)?o:o&&typeof o=="object"&&Array.isArray(o.flows)?o.flows:[]).map(Hs).filter(a=>!!a)}catch{return[]}}async function n(s){await A.mkdir(t(),{recursive:!0}),await A.writeFile(e(),JSON.stringify({flows:s},null,2),"utf8")}return{list:r,async get(s){return(await r()).find(i=>i.id===s)??null},async upsert(s){const o=await r(),i=new Date().toISOString(),a=s.id?o.find(u=>u.id===s.id):void 0;let l=a==null?void 0:a.folder;"folder"in s&&(l=typeof s.folder=="string"&&s.folder.trim()?s.folder.trim():void 0);const c={id:(a==null?void 0:a.id)??s.id??G(),name:s.name.trim()||"Untitled flow",steps:s.steps.map(Br).filter(u=>!!u),...l?{folder:l}:{},createdAt:(a==null?void 0:a.createdAt)??i,updatedAt:i},d=a?o.map(u=>u.id===c.id?c:u):[...o,c];return await n(d),c},async remove(s){const o=await r(),i=o.filter(a=>a.id!==s);return i.length===o.length?!1:(await n(i),!0)}}}function Ws(t){return(t.autoInputs||[]).map(e=>e.replace(/\r$/,"")).filter(e=>e.length>0)}function Ks(t){const e=t.replace(/\r/g,""),r=e.split(`
-`);let n="";for(let s=r.length-1;s>=0;s--){const o=r[s];if(o.trim()){n=o;break}}return n?/password\s*:\s*$/i.test(n)||/yes\s*\/\s*no/i.test(n)||/계정명/i.test(n)||/fingerprint/i.test(n)&&/continue connecting/i.test(e.slice(-500))?!0:/[$#]\s*$/.test(n)||/%\s*$/.test(n)||/\bETA\b/i.test(n)||n.length>160?!1:/[?？]\s*$/.test(n)||/[:：]\s*$/.test(n):!1}function zs(t,e,r){if(!e.length)return r;const n=[...e];let s="",o="",i=!1,a=null,l=null;const c=u=>{a&&clearTimeout(a),a=setTimeout(()=>{a=null,d()},u)},d=()=>{if(!n.length||i||!Ks(s))return;if(!t.stdinWrite){c(120);return}i=!0,o="";const u=n.shift(),p=u.endsWith(`
-`)?u:`${u}
-`;setTimeout(()=>{var y;try{(y=t.stdinWrite)==null||y.call(t,p)}finally{l&&clearTimeout(l),l=setTimeout(()=>{l=null,i=!1,s=o,o="",d(),n.length&&c(300)},300)}},60)};return u=>{if(r==null||r(u),!!n.length){if(i){o=(o+u).slice(-6e3);return}s=(s+u).slice(-6e3),d()}}}function Js(t){const e=new Map;function r(c){t.emit(c)}function n(c){if(process.platform==="win32")return c;const d=c.trim();return d.includes(`
-`)?`set -e
-${d}`:d}function s(c){let d=c.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g,"").replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g,"").replace(/\u001b[()][0-9A-Za-z]/g,"").replace(/\u001b./g,"").replace(/\r\n/g,`
-`).replace(/\r/g,`
-`);const u=/cannot set terminal process group|no job control|Inappropriate ioctl|^\s*\[oh-my-zsh\]|^\s*Using Node|^\s*npm warn Unknown env config|^\$ cd /i;return d.split(`
-`).filter(p=>!(u.test(p)||/^\$\s+\S+$/.test(p.trim()))).join(`
-`)}function o(c){let d="",u=null;const p=()=>{if(u&&(clearTimeout(u),u=null),!d)return;const C=s(d);d="",C&&r({type:"output",...c,chunk:C})};return{onChunk:C=>{if(C){if(d+=C,d.length>4e3){p();return}u||(u=setTimeout(p,40))}},flush:p}}async function i(c,d,u,p,y,C){const b=n(d),h={timeoutMs:u,cwd:p||void 0,onChunk:y,abortSignal:C,onStdin:w=>{c.stdinWrite=w}},g=t.findBackend(w=>w.target.kind==="local");try{if(g){const S=await g.exec(b,h),T=[S.stdout,S.stderr].filter(Boolean).join(`
-`);return{exitCode:S.exitCode,output:T}}const w=Ge(t.localPtyOpts({cols:80,rows:24}));try{const S=await w.exec(b,h),T=[S.stdout,S.stderr].filter(Boolean).join(`
-`);return{exitCode:S.exitCode,output:T}}finally{await w.dispose()}}finally{c.stdinWrite=null}}async function a(c,d,u,p,y,C,b){const h={timeoutMs:p,cwd:y||void 0,onChunk:C,abortSignal:b,onStdin:w=>{c.stdinWrite=w}},g=t.findBackend(w=>w.target.kind==="ssh"&&w.target.sessionId===d);try{if(g){const M=await g.exec(u,h),x=[M.stdout,M.stderr].filter(Boolean).join(`
-`);return{exitCode:M.exitCode,output:x}}const w=t.getSession(d);if(!w)throw new Error(`SSH session not found: ${d}`);const S=await t.loadSshPassword(w.id),T=Cr(w,{cols:80,rows:24,password:S||void 0});try{const M=await T.exec(u,h),x=[M.stdout,M.stderr].filter(Boolean).join(`
-`);return{exitCode:M.exitCode,output:x}}finally{await T.dispose()}}finally{c.stdinWrite=null}}async function l(c,d){var g,w,S,T;if(c.abort.signal.aborted)return"aborted";const u={runId:c.runId,flowId:c.flowId,cardId:c.cardId,stepId:d.id};if(d.kind==="approve")return r({type:"step",...u,status:"waiting"}),r({type:"waiting",...u,label:d.label}),!await new Promise(x=>{c.approveWaiters.set(d.id,{resolve:x}),c.abort.signal.addEventListener("abort",()=>{c.approveWaiters.delete(d.id),x(!1)},{once:!0})})||c.abort.signal.aborted?(r({type:"step",...u,status:"fail",error:"Cancelled"}),"aborted"):(r({type:"step",...u,status:"ok"}),"ok");if(d.kind==="upload"){const M=(d.sessionId||"").trim();if(!M)return r({type:"step",...u,status:"fail",error:"SSH session not selected"}),"fail";const x=t.getSession(M);if(!x)return r({type:"step",...u,status:"fail",error:`SSH session not found: ${M}`}),"fail";const E=(d.paths||[]).map(D=>D.trim()).filter(Boolean);if(!E.length)return r({type:"step",...u,status:"fail",error:"No files to upload"}),"fail";r({type:"step",...u,status:"running"});const B=d.timeoutMs??6e5,N=((g=d.cwd)==null?void 0:g.trim())||$.homedir(),H=((w=d.remoteDir)==null?void 0:w.trim())||"~",O=E.map(D=>f.isAbsolute(D)?D:f.resolve(N,D)),j=O.filter(D=>!k.existsSync(D));if(j.length){const D=`Local file not found:
-${j.map(R=>`  ${R}`).join(`
-`)}`;return r({type:"output",...u,chunk:`${D}
-`}),r({type:"step",...u,status:"fail",error:"Local file not found"}),"fail"}try{const D=await t.loadSshPassword(x.id);if(!(D!=null&&D.trim())&&!((S=x.identityFile)!=null&&S.trim()))return r({type:"step",...u,status:"fail",error:"No SSH password or key for this session. Save the password on the SSH host (or set an identity file), then retry."}),"fail";const R=await Rr(x,O,H,{timeoutMs:B,password:D||void 0,abortSignal:c.abort.signal});return c.abort.signal.aborted||"error"in R&&R.error==="Aborted"?(r({type:"step",...u,status:"fail",error:"Stopped"}),"aborted"):"error"in R?(r({type:"output",...u,chunk:`${s(R.error)}
-`}),r({type:"step",...u,status:"fail",error:R.error}),"fail"):(r({type:"step",...u,status:"ok"}),"ok")}catch(D){const R=D instanceof Error?D.message:String(D);return r({type:"output",...u,chunk:`${R}
-`}),r({type:"step",...u,status:"fail",error:R}),"fail"}}const p=(d.command||"").trim();if(!p)return r({type:"step",...u,status:"fail",error:"Empty command"}),"fail";if(d.kind==="ssh"&&!(d.sessionId||"").trim())return r({type:"step",...u,status:"fail",error:"SSH session not selected"}),"fail";r({type:"step",...u,status:"running"});const y=((T=d.cwd)==null?void 0:T.trim())||void 0,C=o(u),b=zs(c,Ws(d),C.onChunk),h=d.timeoutMs??6e5;try{const M=d.kind==="local"?await i(c,p,h,y,b,c.abort.signal):await a(c,d.sessionId,p,h,y,b,c.abort.signal);if(C.flush(),c.abort.signal.aborted)return r({type:"step",...u,status:"fail",error:"Stopped"}),"aborted";const x=M.exitCode??1,E=x===0;return r({type:"step",...u,status:E?"ok":"fail",exitCode:M.exitCode,error:E?void 0:`Exit ${x}`}),E?"ok":"fail"}catch(M){if(C.flush(),c.abort.signal.aborted)return r({type:"step",...u,status:"fail",error:"Stopped"}),"aborted";const x=M instanceof Error?M.message:String(M);return r({type:"output",...u,chunk:`${x}
-`}),r({type:"step",...u,status:"fail",error:x}),"fail"}}return{async start(c){const d=await t.getFlow(c.flowId);if(!d)return{error:"Flow not found"};if(d.steps.length===0)return{error:"Flow has no steps"};const u=G(),p={runId:u,flowId:d.id,cardId:c.cardId,abort:new AbortController,approveWaiters:new Map,stdinWrite:null,terminalEmitted:!1};return e.set(u,p),r({type:"started",runId:u,flowId:d.id,cardId:c.cardId}),(async()=>{let y=!1,C=!1;try{for(const b of d.steps){if(p.abort.signal.aborted){C=!0;break}if(y){r({type:"step",runId:u,flowId:d.id,cardId:c.cardId,stepId:b.id,status:"skipped"});continue}const h=await l(p,b);if(h==="aborted"){C=!0;break}h==="fail"&&(y=!0)}}finally{if(e.delete(u),p.stdinWrite=null,p.terminalEmitted)return;if(p.terminalEmitted=!0,C||p.abort.signal.aborted){r({type:"aborted",runId:u,flowId:d.id,cardId:c.cardId});return}r({type:"finished",runId:u,flowId:d.id,cardId:c.cardId,status:y?"error":"done",error:y?"A step failed":void 0})}})(),{runId:u}},approve(c,d){const u=e.get(c);if(!u)return{error:"Run not found"};if(u.terminalEmitted||u.abort.signal.aborted)return{error:"Run is stopping"};const p=u.approveWaiters.get(d);return p?(u.approveWaiters.delete(d),p.resolve(!0),{ok:!0}):{error:"Step is not waiting"}},writeStdin(c,d){const u=e.get(c);if(!u)return{error:"Run not found"};if(u.terminalEmitted||u.abort.signal.aborted)return{error:"Run is stopping"};if(!u.stdinWrite)return{error:"Step is not accepting input"};const p=d.endsWith(`
-`)?d:`${d}
-`;try{return u.stdinWrite(p),{ok:!0}}catch(y){return{error:y instanceof Error?y.message:String(y)}}},abort(c){const d=[];for(const[u,p]of[...e.entries()])if(!(c&&u!==c)){for(const[,y]of p.approveWaiters)y.resolve(!1);p.approveWaiters.clear(),p.stdinWrite=null,p.abort.abort(),p.terminalEmitted||(p.terminalEmitted=!0,d.push(u),r({type:"aborted",runId:u,flowId:p.flowId,cardId:p.cardId}))}return{stopped:d}}}}const Gs=`/**
+`;
+  await promises.writeFile(scriptPath, script, { mode: 493 });
+  await promises.chmod(scriptPath, 493);
+  const child = node_child_process.spawn("/bin/bash", [scriptPath], {
+    detached: true,
+    stdio: "ignore"
+  });
+  child.unref();
+  setTimeout(() => electron.app.quit(), 300);
+}
+function initAutoUpdater(getWindow) {
+  if (started) return;
+  started = true;
+  electron.ipcMain.handle("updater:get-version", () => ({
+    version: electron.app.getVersion(),
+    packaged: electron.app.isPackaged
+  }));
+  electron.ipcMain.handle("updater:check", async () => {
+    if (!electron.app.isPackaged) return { ok: false, reason: "dev" };
+    try {
+      const result = await electronUpdater.autoUpdater.checkForUpdates();
+      const info = (result == null ? void 0 : result.updateInfo) ?? null;
+      const version = (info == null ? void 0 : info.version) ?? null;
+      const dismissed = readDismissed();
+      const available = !!version && version !== electron.app.getVersion() && dismissed.version !== version;
+      const update = available && info ? {
+        version: info.version,
+        currentVersion: electron.app.getVersion(),
+        releaseName: info.releaseName,
+        releaseNotes: toPlainReleaseNotes(info.releaseNotes)
+      } : null;
+      return {
+        ok: true,
+        versionInfo: version,
+        available,
+        update
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        reason: "error",
+        message: err instanceof Error ? err.message : String(err)
+      };
+    }
+  });
+  electron.ipcMain.handle("updater:download", async () => {
+    if (!electron.app.isPackaged) return { ok: false, reason: "dev" };
+    try {
+      if (process.platform === "darwin") {
+        await downloadMacUpdate(getWindow);
+      } else {
+        await electronUpdater.autoUpdater.downloadUpdate();
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        reason: "error",
+        message: err instanceof Error ? err.message : String(err)
+      };
+    }
+  });
+  electron.ipcMain.handle("updater:install", async () => {
+    if (!electron.app.isPackaged) return { ok: false, reason: "dev" };
+    try {
+      if (process.platform === "darwin") {
+        await installMacUpdate();
+        return { ok: true, version: downloadedVersion };
+      }
+      electronUpdater.autoUpdater.quitAndInstall(false, true);
+      return { ok: true, version: downloadedVersion };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      send(getWindow(), "updater:error", { message });
+      return {
+        ok: false,
+        reason: "error",
+        message
+      };
+    }
+  });
+  electron.ipcMain.handle("updater:dismiss", (_e, version) => {
+    if (typeof version === "string" && version.length > 0) {
+      writeDismissed(version);
+    }
+    return { ok: true };
+  });
+  if (!electron.app.isPackaged) return;
+  electronUpdater.autoUpdater.autoDownload = false;
+  electronUpdater.autoUpdater.autoInstallOnAppQuit = process.platform !== "darwin";
+  electronUpdater.autoUpdater.allowPrerelease = false;
+  electronUpdater.autoUpdater.on("update-available", (info) => {
+    pendingInfo = info;
+    const dismissed = readDismissed();
+    if (dismissed.version && dismissed.version === info.version) {
+      return;
+    }
+    const payload = {
+      version: info.version,
+      currentVersion: electron.app.getVersion(),
+      releaseName: info.releaseName,
+      releaseNotes: toPlainReleaseNotes(info.releaseNotes)
+    };
+    send(getWindow(), "updater:available", payload);
+  });
+  electronUpdater.autoUpdater.on("download-progress", (progress) => {
+    if (process.platform === "darwin") return;
+    const payload = {
+      percent: progress.percent,
+      bytesPerSecond: progress.bytesPerSecond,
+      transferred: progress.transferred,
+      total: progress.total
+    };
+    send(getWindow(), "updater:progress", payload);
+  });
+  electronUpdater.autoUpdater.on("update-downloaded", (info) => {
+    if (process.platform === "darwin") return;
+    downloadedVersion = info.version;
+    clearDismissed();
+    send(getWindow(), "updater:downloaded", {
+      version: info.version,
+      currentVersion: electron.app.getVersion()
+    });
+  });
+  electronUpdater.autoUpdater.on("error", (err) => {
+    send(getWindow(), "updater:error", {
+      message: (err == null ? void 0 : err.message) || String(err)
+    });
+  });
+  const runCheck = () => {
+    void electronUpdater.autoUpdater.checkForUpdates().catch(() => {
+    });
+  };
+  setInterval(runCheck, CHECK_INTERVAL_MS);
+}
+const PREFERRED = [
+  "id_ed25519",
+  "id_ecdsa",
+  "id_rsa",
+  "id_ed25519_sk",
+  "id_ecdsa_sk"
+];
+const SKIP_NAMES = /* @__PURE__ */ new Set([
+  "config",
+  "known_hosts",
+  "known_hosts.old",
+  "authorized_keys",
+  "authorized_keys2"
+]);
+function sshDir() {
+  return path.join(os.homedir(), ".ssh");
+}
+function toSshDisplayPath(absPath) {
+  const home = os.homedir();
+  const normalized = path.resolve(absPath);
+  if (normalized === home) return "~";
+  if (normalized.startsWith(home + path.sep)) {
+    return `~/${normalized.slice(home.length + 1).split(path.sep).join("/")}`;
+  }
+  return normalized;
+}
+function expandSshPath(p) {
+  const trimmed = p.trim();
+  if (!trimmed) return trimmed;
+  if (trimmed === "~") return os.homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+function preferredRank(name) {
+  const idx = PREFERRED.indexOf(name);
+  return idx === -1 ? PREFERRED.length + 1 : idx;
+}
+async function looksLikePrivateKey(filePath, name) {
+  if (PREFERRED.includes(name) || name.startsWith("id_")) {
+    return true;
+  }
+  try {
+    const head = (await promises.readFile(filePath, { encoding: "utf8" })).slice(0, 120);
+    return /BEGIN .*PRIVATE KEY|BEGIN OPENSSH PRIVATE KEY/i.test(head);
+  } catch {
+    return false;
+  }
+}
+async function listSshIdentities() {
+  const dir = sshDir();
+  if (!node_fs.existsSync(dir)) return [];
+  let names;
+  try {
+    names = await promises.readdir(dir);
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const name of names) {
+    if (name.endsWith(".pub") || name.startsWith(".")) continue;
+    if (SKIP_NAMES.has(name)) continue;
+    const full = path.join(dir, name);
+    try {
+      const st = await promises.stat(full);
+      if (!st.isFile()) continue;
+      if (!await looksLikePrivateKey(full, name)) continue;
+    } catch {
+      continue;
+    }
+    out.push({
+      path: toSshDisplayPath(full),
+      label: `~/.ssh/${name}`,
+      hasPublicKey: node_fs.existsSync(`${full}.pub`)
+    });
+  }
+  out.sort((a, b) => {
+    const an = path.basename(expandSshPath(a.path));
+    const bn = path.basename(expandSshPath(b.path));
+    const rank = preferredRank(an) - preferredRank(bn);
+    if (rank !== 0) return rank;
+    return an.localeCompare(bn);
+  });
+  return out;
+}
+async function defaultSshIdentity() {
+  var _a;
+  const list = await listSshIdentities();
+  return ((_a = list[0]) == null ? void 0 : _a.path) ?? null;
+}
+async function pickSshIdentity(parent) {
+  const dir = sshDir();
+  const opts = {
+    title: "Select SSH private key",
+    defaultPath: node_fs.existsSync(dir) ? dir : os.homedir(),
+    properties: ["openFile", "treatPackageAsDirectory"]
+  };
+  const result = parent ? await electron.dialog.showOpenDialog(parent, opts) : await electron.dialog.showOpenDialog(opts);
+  if (result.canceled || !result.filePaths[0]) return null;
+  return toSshDisplayPath(result.filePaths[0]);
+}
+async function readSshPublicKey(identityPath) {
+  const privatePath = expandSshPath(identityPath);
+  if (!privatePath) return { ok: false, reason: "empty" };
+  const pubPath = privatePath.endsWith(".pub") ? privatePath : `${privatePath}.pub`;
+  if (!node_fs.existsSync(pubPath)) return { ok: false, reason: "missing" };
+  try {
+    const content = (await promises.readFile(pubPath, "utf8")).trim();
+    if (!content) return { ok: false, reason: "empty" };
+    return { ok: true, content, path: toSshDisplayPath(pubPath) };
+  } catch {
+    return { ok: false, reason: "read_failed" };
+  }
+}
+function sshKeygenBinary() {
+  if (process.platform === "win32") {
+    const sysRoot = process.env.SystemRoot || "C:\\Windows";
+    const system = path.join(sysRoot, "System32", "OpenSSH", "ssh-keygen.exe");
+    if (node_fs.existsSync(system)) return system;
+    return "ssh-keygen";
+  }
+  return "/usr/bin/ssh-keygen";
+}
+function safeKeyStem(nameHint) {
+  const raw = (nameHint || "drift").trim().toLowerCase() || "drift";
+  const cleaned = raw.replace(/[^a-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
+  return (cleaned || "drift").slice(0, 32);
+}
+async function generateSshIdentity(nameHint) {
+  var _a;
+  const dir = sshDir();
+  try {
+    node_fs.mkdirSync(dir, { recursive: true, mode: 448 });
+  } catch (err) {
+    return {
+      ok: false,
+      reason: "mkdir_failed",
+      detail: err instanceof Error ? err.message : String(err)
+    };
+  }
+  const stem = safeKeyStem(nameHint);
+  let base = path.join(dir, `drift_${stem}_ed25519`);
+  let n = 0;
+  while (node_fs.existsSync(base) || node_fs.existsSync(`${base}.pub`)) {
+    n += 1;
+    base = path.join(dir, `drift_${stem}_ed25519_${n}`);
+  }
+  const bin = sshKeygenBinary();
+  const result = node_child_process.spawnSync(
+    bin,
+    ["-t", "ed25519", "-N", "", "-f", base, "-C", `drift@${os.hostname()}`],
+    { encoding: "utf8", windowsHide: true }
+  );
+  if (result.status !== 0 || !node_fs.existsSync(base) || !node_fs.existsSync(`${base}.pub`)) {
+    return {
+      ok: false,
+      reason: "keygen_failed",
+      detail: (result.stderr || result.stdout || ((_a = result.error) == null ? void 0 : _a.message) || "").trim()
+    };
+  }
+  return {
+    ok: true,
+    path: toSshDisplayPath(base),
+    publicKeyPath: toSshDisplayPath(`${base}.pub`)
+  };
+}
+async function installSshPublicKey(input) {
+  const pub = await readSshPublicKey(input.identityPath);
+  if (!pub.ok) return { ok: false, reason: pub.reason };
+  const result = await installAuthorizedKey(
+    input.session,
+    pub.content,
+    input.password
+  );
+  if (result.ok) return { ok: true };
+  return { ok: false, reason: "install_failed", detail: result.message };
+}
+function secretsDir() {
+  return path.join(electron.app.getPath("userData"), "drift", "ssh-secrets");
+}
+function passwordPath(sessionId) {
+  const safe = sessionId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  return path.join(secretsDir(), `${safe}.bin`);
+}
+async function hasSshPassword(sessionId) {
+  if (!sessionId.trim()) return false;
+  return node_fs.existsSync(passwordPath(sessionId));
+}
+async function loadSshPassword(sessionId) {
+  if (!sessionId.trim()) return "";
+  try {
+    const buf = await promises.readFile(passwordPath(sessionId));
+    if (electron.safeStorage.isEncryptionAvailable()) {
+      return electron.safeStorage.decryptString(buf);
+    }
+    return buf.toString("utf8");
+  } catch {
+    return "";
+  }
+}
+async function saveSshPassword(sessionId, password) {
+  const id = sessionId.trim();
+  if (!id) throw new Error("Missing session id");
+  const value = password.trim();
+  if (!value) {
+    await clearSshPassword(id);
+    return;
+  }
+  await promises.mkdir(secretsDir(), { recursive: true });
+  const file = passwordPath(id);
+  if (electron.safeStorage.isEncryptionAvailable()) {
+    await promises.writeFile(file, electron.safeStorage.encryptString(value));
+  } else {
+    await promises.writeFile(file, value, { encoding: "utf8", mode: 384 });
+  }
+}
+async function clearSshPassword(sessionId) {
+  if (!sessionId.trim()) return;
+  try {
+    await promises.unlink(passwordPath(sessionId));
+  } catch {
+  }
+}
+function normalizeStep(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const s = raw;
+  const kind = s.kind;
+  if (kind !== "local" && kind !== "ssh" && kind !== "approve" && kind !== "upload") {
+    return null;
+  }
+  const id = typeof s.id === "string" && s.id ? s.id : newId();
+  const label = typeof s.label === "string" && s.label.trim() ? s.label.trim() : kind === "approve" ? "Approve" : kind === "upload" ? "Upload" : "Command";
+  const step = { id, kind, label };
+  if (typeof s.command === "string") step.command = s.command;
+  if (typeof s.cwd === "string" && s.cwd.trim()) step.cwd = s.cwd.trim();
+  if (typeof s.sessionId === "string" && s.sessionId) {
+    step.sessionId = s.sessionId;
+  }
+  if (typeof s.remoteDir === "string" && s.remoteDir.trim()) {
+    step.remoteDir = s.remoteDir.trim();
+  }
+  if (Array.isArray(s.paths)) {
+    step.paths = s.paths.filter((p) => typeof p === "string").map((p) => p.trim()).filter(Boolean);
+  }
+  if (Array.isArray(s.autoInputs)) {
+    step.autoInputs = s.autoInputs.filter((p) => typeof p === "string").map((p) => p.replace(/\r$/, "")).filter((p) => p.length > 0);
+  } else if (typeof s.autoInputs === "string" && s.autoInputs.trim()) {
+    step.autoInputs = s.autoInputs.split("\n").map((p) => p.replace(/\r$/, "")).filter((p) => p.length > 0);
+  }
+  if (typeof s.timeoutMs === "number" && Number.isFinite(s.timeoutMs)) {
+    step.timeoutMs = Math.max(1e3, Math.min(36e5, s.timeoutMs));
+  }
+  return step;
+}
+function normalizeFlow(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const f = raw;
+  const id = typeof f.id === "string" && f.id ? f.id : newId();
+  const name = typeof f.name === "string" && f.name.trim() ? f.name.trim() : "Untitled flow";
+  const stepsIn = Array.isArray(f.steps) ? f.steps : [];
+  const steps = stepsIn.map(normalizeStep).filter((s) => Boolean(s));
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const folder = typeof f.folder === "string" && f.folder.trim() ? f.folder.trim() : void 0;
+  return {
+    id,
+    name,
+    steps,
+    ...folder ? { folder } : {},
+    createdAt: typeof f.createdAt === "string" ? f.createdAt : now,
+    updatedAt: typeof f.updatedAt === "string" ? f.updatedAt : now
+  };
+}
+function createFlowsStore(getDir) {
+  const filePath = () => path.join(getDir(), "flows.json");
+  async function loadAll() {
+    try {
+      const raw = await promises.readFile(filePath(), "utf8");
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed) ? parsed : parsed && typeof parsed === "object" && Array.isArray(parsed.flows) ? parsed.flows : [];
+      return list.map(normalizeFlow).filter((f) => Boolean(f));
+    } catch {
+      return [];
+    }
+  }
+  async function saveAll(flows) {
+    await promises.mkdir(getDir(), { recursive: true });
+    await promises.writeFile(
+      filePath(),
+      JSON.stringify({ flows }, null, 2),
+      "utf8"
+    );
+  }
+  return {
+    list: loadAll,
+    async get(id) {
+      const all = await loadAll();
+      return all.find((f) => f.id === id) ?? null;
+    },
+    async upsert(input) {
+      const all = await loadAll();
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const existing = input.id ? all.find((f) => f.id === input.id) : void 0;
+      let folder = existing == null ? void 0 : existing.folder;
+      if ("folder" in input) {
+        folder = typeof input.folder === "string" && input.folder.trim() ? input.folder.trim() : void 0;
+      }
+      const flow = {
+        id: (existing == null ? void 0 : existing.id) ?? input.id ?? newId(),
+        name: input.name.trim() || "Untitled flow",
+        steps: input.steps.map(normalizeStep).filter((s) => Boolean(s)),
+        ...folder ? { folder } : {},
+        createdAt: (existing == null ? void 0 : existing.createdAt) ?? now,
+        updatedAt: now
+      };
+      const next = existing ? all.map((f) => f.id === flow.id ? flow : f) : [...all, flow];
+      await saveAll(next);
+      return flow;
+    },
+    async remove(id) {
+      const all = await loadAll();
+      const next = all.filter((f) => f.id !== id);
+      if (next.length === all.length) return false;
+      await saveAll(next);
+      return true;
+    }
+  };
+}
+function parseAutoInputs(step) {
+  return (step.autoInputs || []).map((line) => line.replace(/\r$/, "")).filter((line) => line.length > 0);
+}
+function looksLikePrompt(text) {
+  const cleaned = text.replace(/\r/g, "");
+  const lines = cleaned.split("\n");
+  let last = "";
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.trim()) {
+      last = line;
+      break;
+    }
+  }
+  if (!last) return false;
+  if (/password\s*:\s*$/i.test(last)) return true;
+  if (/yes\s*\/\s*no/i.test(last)) return true;
+  if (/계정명/i.test(last)) return true;
+  if (/fingerprint/i.test(last) && /continue connecting/i.test(cleaned.slice(-500))) {
+    return true;
+  }
+  if (/[$#]\s*$/.test(last)) return false;
+  if (/%\s*$/.test(last) || /\bETA\b/i.test(last)) return false;
+  if (last.length > 160) return false;
+  return /[?？]\s*$/.test(last) || /[:：]\s*$/.test(last);
+}
+function wrapWithAutoInputs(run, answers, onChunk) {
+  if (!answers.length) return onChunk;
+  const queue = [...answers];
+  let buf = "";
+  let afterSend = "";
+  let busy = false;
+  let retryTimer = null;
+  let settleTimer = null;
+  const scheduleRetry = (ms) => {
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      trySend();
+    }, ms);
+  };
+  const trySend = () => {
+    if (!queue.length || busy) return;
+    if (!looksLikePrompt(buf)) return;
+    if (!run.stdinWrite) {
+      scheduleRetry(120);
+      return;
+    }
+    busy = true;
+    afterSend = "";
+    const next = queue.shift();
+    const payload = next.endsWith("\n") ? next : `${next}
+`;
+    setTimeout(() => {
+      var _a;
+      try {
+        (_a = run.stdinWrite) == null ? void 0 : _a.call(run, payload);
+      } finally {
+        if (settleTimer) clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => {
+          settleTimer = null;
+          busy = false;
+          buf = afterSend;
+          afterSend = "";
+          trySend();
+          if (queue.length) scheduleRetry(300);
+        }, 300);
+      }
+    }, 60);
+  };
+  return (chunk) => {
+    onChunk == null ? void 0 : onChunk(chunk);
+    if (!queue.length) return;
+    if (busy) {
+      afterSend = (afterSend + chunk).slice(-6e3);
+      return;
+    }
+    buf = (buf + chunk).slice(-6e3);
+    trySend();
+  };
+}
+function createFlowRunner(deps) {
+  const active = /* @__PURE__ */ new Map();
+  function emit(event) {
+    deps.emit(event);
+  }
+  function wrapLocalScript(command) {
+    if (process.platform === "win32") return command;
+    const trimmed = command.trim();
+    if (!trimmed.includes("\n")) return trimmed;
+    return `set -e
+${trimmed}`;
+  }
+  function sanitizeFlowChunk(chunk) {
+    let s = chunk.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/\u001b[()][0-9A-Za-z]/g, "").replace(/\u001b./g, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const noise = /cannot set terminal process group|no job control|Inappropriate ioctl|^\s*\[oh-my-zsh\]|^\s*Using Node|^\s*npm warn Unknown env config|^\$ cd /i;
+    return s.split("\n").filter((line) => {
+      if (noise.test(line)) return false;
+      if (/^\$\s+\S+$/.test(line.trim())) return false;
+      return true;
+    }).join("\n");
+  }
+  function makeChunkEmitter(base) {
+    let pending = "";
+    let timer = null;
+    const flush = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (!pending) return;
+      const chunk = sanitizeFlowChunk(pending);
+      pending = "";
+      if (!chunk) return;
+      emit({ type: "output", ...base, chunk });
+    };
+    const onChunk = (chunk) => {
+      if (!chunk) return;
+      pending += chunk;
+      if (pending.length > 4e3) {
+        flush();
+        return;
+      }
+      if (!timer) {
+        timer = setTimeout(flush, 40);
+      }
+    };
+    return { onChunk, flush };
+  }
+  async function execLocal(run, command, timeoutMs, cwd, onChunk, abortSignal) {
+    const script = wrapLocalScript(command);
+    const execOpts = {
+      timeoutMs,
+      cwd: cwd || void 0,
+      onChunk,
+      abortSignal,
+      onStdin: (write) => {
+        run.stdinWrite = write;
+      }
+    };
+    const existing = deps.findBackend((b) => b.target.kind === "local");
+    try {
+      if (existing) {
+        const result = await existing.exec(script, execOpts);
+        const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
+        return { exitCode: result.exitCode, output };
+      }
+      const backend = createLocalPty(deps.localPtyOpts({ cols: 80, rows: 24 }));
+      try {
+        const result = await backend.exec(script, execOpts);
+        const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
+        return { exitCode: result.exitCode, output };
+      } finally {
+        await backend.dispose();
+      }
+    } finally {
+      run.stdinWrite = null;
+    }
+  }
+  async function execSsh(run, sessionId, command, timeoutMs, cwd, onChunk, abortSignal) {
+    const execOpts = {
+      timeoutMs,
+      cwd: cwd || void 0,
+      onChunk,
+      abortSignal,
+      onStdin: (write) => {
+        run.stdinWrite = write;
+      }
+    };
+    const existing = deps.findBackend(
+      (b) => b.target.kind === "ssh" && b.target.sessionId === sessionId
+    );
+    try {
+      if (existing) {
+        const result = await existing.exec(command, execOpts);
+        const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
+        return { exitCode: result.exitCode, output };
+      }
+      const session = deps.getSession(sessionId);
+      if (!session) {
+        throw new Error(`SSH session not found: ${sessionId}`);
+      }
+      const password = await deps.loadSshPassword(session.id);
+      const backend = createSshPty(session, {
+        cols: 80,
+        rows: 24,
+        password: password || void 0
+      });
+      try {
+        const result = await backend.exec(command, execOpts);
+        const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
+        return { exitCode: result.exitCode, output };
+      } finally {
+        await backend.dispose();
+      }
+    } finally {
+      run.stdinWrite = null;
+    }
+  }
+  async function runStep(run, step) {
+    var _a, _b, _c, _d;
+    if (run.abort.signal.aborted) return "aborted";
+    const base = {
+      runId: run.runId,
+      flowId: run.flowId,
+      cardId: run.cardId,
+      stepId: step.id
+    };
+    if (step.kind === "approve") {
+      emit({
+        type: "step",
+        ...base,
+        status: "waiting"
+      });
+      emit({
+        type: "waiting",
+        ...base,
+        label: step.label
+      });
+      const ok = await new Promise((resolve) => {
+        run.approveWaiters.set(step.id, { resolve });
+        run.abort.signal.addEventListener(
+          "abort",
+          () => {
+            run.approveWaiters.delete(step.id);
+            resolve(false);
+          },
+          { once: true }
+        );
+      });
+      if (!ok || run.abort.signal.aborted) {
+        emit({ type: "step", ...base, status: "fail", error: "Cancelled" });
+        return "aborted";
+      }
+      emit({ type: "step", ...base, status: "ok" });
+      return "ok";
+    }
+    if (step.kind === "upload") {
+      const sessionId = (step.sessionId || "").trim();
+      if (!sessionId) {
+        emit({
+          type: "step",
+          ...base,
+          status: "fail",
+          error: "SSH session not selected"
+        });
+        return "fail";
+      }
+      const session = deps.getSession(sessionId);
+      if (!session) {
+        emit({
+          type: "step",
+          ...base,
+          status: "fail",
+          error: `SSH session not found: ${sessionId}`
+        });
+        return "fail";
+      }
+      const paths = (step.paths || []).map((p) => p.trim()).filter(Boolean);
+      if (!paths.length) {
+        emit({
+          type: "step",
+          ...base,
+          status: "fail",
+          error: "No files to upload"
+        });
+        return "fail";
+      }
+      emit({ type: "step", ...base, status: "running" });
+      const timeoutMs2 = step.timeoutMs ?? 6e5;
+      const baseDir = ((_a = step.cwd) == null ? void 0 : _a.trim()) || os.homedir();
+      const remoteDir = ((_b = step.remoteDir) == null ? void 0 : _b.trim()) || "~";
+      const localPaths = paths.map(
+        (p) => path.isAbsolute(p) ? p : path.resolve(baseDir, p)
+      );
+      const missing = localPaths.filter((p) => !node_fs.existsSync(p));
+      if (missing.length) {
+        const msg = `Local file not found:
+${missing.map((p) => `  ${p}`).join("\n")}`;
+        emit({ type: "output", ...base, chunk: `${msg}
+` });
+        emit({ type: "step", ...base, status: "fail", error: "Local file not found" });
+        return "fail";
+      }
+      try {
+        const password = await deps.loadSshPassword(session.id);
+        if (!(password == null ? void 0 : password.trim()) && !((_c = session.identityFile) == null ? void 0 : _c.trim())) {
+          const msg = "No SSH password or key for this session. Save the password on the SSH host (or set an identity file), then retry.";
+          emit({ type: "step", ...base, status: "fail", error: msg });
+          return "fail";
+        }
+        const result = await uploadFilesViaScp(
+          session,
+          localPaths,
+          remoteDir,
+          {
+            timeoutMs: timeoutMs2,
+            password: password || void 0,
+            abortSignal: run.abort.signal
+          }
+        );
+        if (run.abort.signal.aborted || "error" in result && result.error === "Aborted") {
+          emit({ type: "step", ...base, status: "fail", error: "Stopped" });
+          return "aborted";
+        }
+        if ("error" in result) {
+          emit({
+            type: "output",
+            ...base,
+            chunk: `${sanitizeFlowChunk(result.error)}
+`
+          });
+          emit({
+            type: "step",
+            ...base,
+            status: "fail",
+            error: result.error
+          });
+          return "fail";
+        }
+        emit({
+          type: "step",
+          ...base,
+          status: "ok"
+        });
+        return "ok";
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        emit({ type: "output", ...base, chunk: `${message}
+` });
+        emit({ type: "step", ...base, status: "fail", error: message });
+        return "fail";
+      }
+    }
+    const command = (step.command || "").trim();
+    if (!command) {
+      emit({
+        type: "step",
+        ...base,
+        status: "fail",
+        error: "Empty command"
+      });
+      return "fail";
+    }
+    if (step.kind === "ssh" && !(step.sessionId || "").trim()) {
+      emit({
+        type: "step",
+        ...base,
+        status: "fail",
+        error: "SSH session not selected"
+      });
+      return "fail";
+    }
+    emit({ type: "step", ...base, status: "running" });
+    const cwd = ((_d = step.cwd) == null ? void 0 : _d.trim()) || void 0;
+    const stream = makeChunkEmitter(base);
+    const onChunk = wrapWithAutoInputs(
+      run,
+      parseAutoInputs(step),
+      stream.onChunk
+    );
+    const timeoutMs = step.timeoutMs ?? 6e5;
+    try {
+      const result = step.kind === "local" ? await execLocal(
+        run,
+        command,
+        timeoutMs,
+        cwd,
+        onChunk,
+        run.abort.signal
+      ) : await execSsh(
+        run,
+        step.sessionId,
+        command,
+        timeoutMs,
+        cwd,
+        onChunk,
+        run.abort.signal
+      );
+      stream.flush();
+      if (run.abort.signal.aborted) {
+        emit({ type: "step", ...base, status: "fail", error: "Stopped" });
+        return "aborted";
+      }
+      const code = result.exitCode ?? 1;
+      const ok = code === 0;
+      emit({
+        type: "step",
+        ...base,
+        status: ok ? "ok" : "fail",
+        exitCode: result.exitCode,
+        error: ok ? void 0 : `Exit ${code}`
+      });
+      return ok ? "ok" : "fail";
+    } catch (err) {
+      stream.flush();
+      if (run.abort.signal.aborted) {
+        emit({ type: "step", ...base, status: "fail", error: "Stopped" });
+        return "aborted";
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      emit({
+        type: "output",
+        ...base,
+        chunk: `${message}
+`
+      });
+      emit({
+        type: "step",
+        ...base,
+        status: "fail",
+        error: message
+      });
+      return "fail";
+    }
+  }
+  return {
+    async start(input) {
+      const flow = await deps.getFlow(input.flowId);
+      if (!flow) return { error: "Flow not found" };
+      if (flow.steps.length === 0) return { error: "Flow has no steps" };
+      const runId = newId();
+      const run = {
+        runId,
+        flowId: flow.id,
+        cardId: input.cardId,
+        abort: new AbortController(),
+        approveWaiters: /* @__PURE__ */ new Map(),
+        stdinWrite: null,
+        terminalEmitted: false
+      };
+      active.set(runId, run);
+      emit({
+        type: "started",
+        runId,
+        flowId: flow.id,
+        cardId: input.cardId
+      });
+      void (async () => {
+        let failed = false;
+        let aborted = false;
+        try {
+          for (const step of flow.steps) {
+            if (run.abort.signal.aborted) {
+              aborted = true;
+              break;
+            }
+            if (failed) {
+              emit({
+                type: "step",
+                runId,
+                flowId: flow.id,
+                cardId: input.cardId,
+                stepId: step.id,
+                status: "skipped"
+              });
+              continue;
+            }
+            const result = await runStep(run, step);
+            if (result === "aborted") {
+              aborted = true;
+              break;
+            }
+            if (result === "fail") failed = true;
+          }
+        } finally {
+          active.delete(runId);
+          run.stdinWrite = null;
+          if (run.terminalEmitted) return;
+          run.terminalEmitted = true;
+          if (aborted || run.abort.signal.aborted) {
+            emit({
+              type: "aborted",
+              runId,
+              flowId: flow.id,
+              cardId: input.cardId
+            });
+            return;
+          }
+          emit({
+            type: "finished",
+            runId,
+            flowId: flow.id,
+            cardId: input.cardId,
+            status: failed ? "error" : "done",
+            error: failed ? "A step failed" : void 0
+          });
+        }
+      })();
+      return { runId };
+    },
+    approve(runId, stepId) {
+      const run = active.get(runId);
+      if (!run) return { error: "Run not found" };
+      if (run.terminalEmitted || run.abort.signal.aborted) {
+        return { error: "Run is stopping" };
+      }
+      const waiter = run.approveWaiters.get(stepId);
+      if (!waiter) return { error: "Step is not waiting" };
+      run.approveWaiters.delete(stepId);
+      waiter.resolve(true);
+      return { ok: true };
+    },
+    writeStdin(runId, data) {
+      const run = active.get(runId);
+      if (!run) return { error: "Run not found" };
+      if (run.terminalEmitted || run.abort.signal.aborted) {
+        return { error: "Run is stopping" };
+      }
+      if (!run.stdinWrite) return { error: "Step is not accepting input" };
+      const text = data.endsWith("\n") ? data : `${data}
+`;
+      try {
+        run.stdinWrite(text);
+        return { ok: true };
+      } catch (err) {
+        return {
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    },
+    abort(runId) {
+      const stopped = [];
+      for (const [id, run] of [...active.entries()]) {
+        if (runId && id !== runId) continue;
+        for (const [, w] of run.approveWaiters) w.resolve(false);
+        run.approveWaiters.clear();
+        run.stdinWrite = null;
+        run.abort.abort();
+        if (!run.terminalEmitted) {
+          run.terminalEmitted = true;
+          stopped.push(id);
+          emit({
+            type: "aborted",
+            runId: id,
+            flowId: run.flowId,
+            cardId: run.cardId
+          });
+        }
+      }
+      return { stopped };
+    }
+  };
+}
+const MCP_SESSIONS_SOURCE = `/**
  * Drift MCP (stdio) — list_sessions / send_to_session
  * Env: DRIFT_HOOK_PORT, DRIFT_CARD_ID
  */
@@ -162,7 +4262,18 @@ process.stdin.on("data", (chunk) => {
     try { void handle(JSON.parse(line)); } catch { /* ignore */ }
   }
 });
-`,qs=["CLAUDECODE","CLAUDE_PID","CLAUDE_CODE_CHILD_SESSION","CLAUDE_CODE_SESSION_ID","CLAUDE_CODE_ENTRYPOINT","CLAUDE_CODE_MESSAGING_SOCKET","CLAUDE_CODE_MESSAGING_TOKEN","CLAUDE_CODE_SESSION_ATTENDED"],Vs=`const http = require("node:http");
+`;
+const PARENT_SESSION_VARS = [
+  "CLAUDECODE",
+  "CLAUDE_PID",
+  "CLAUDE_CODE_CHILD_SESSION",
+  "CLAUDE_CODE_SESSION_ID",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_MESSAGING_SOCKET",
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "CLAUDE_CODE_SESSION_ATTENDED"
+];
+const STATUSLINE_RELAY_SOURCE = `const http = require("node:http");
 let buf = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (c) => { buf += c; });
@@ -183,19 +4294,3501 @@ process.stdin.on("end", () => {
   req.on("error", () => process.exit(0));
   req.end(buf || "{}");
 });
-`;function Xt(t){if(!t||typeof t!="object")return;const e=t,r=typeof e.used_percentage=="number"?e.used_percentage:typeof e.usedPercent=="number"?e.usedPercent:null;if(r==null||!Number.isFinite(r))return;const n=typeof e.resets_at=="number"?e.resets_at:typeof e.resetsAt=="number"?e.resetsAt:void 0;return{usedPercent:Math.max(0,Math.min(100,r)),resetsAt:n&&Number.isFinite(n)?n:void 0}}function Ys(t,e){if(!e||typeof e!="object")return null;const r=e,n=r.rate_limits&&typeof r.rate_limits=="object"?r.rate_limits:r.rateLimits&&typeof r.rateLimits=="object"?r.rateLimits:null,s=n?Xt(n.five_hour??n.fiveHour):void 0,o=n?Xt(n.seven_day??n.sevenDay):void 0,i=r.context_window&&typeof r.context_window=="object"?r.context_window:r.contextWindow&&typeof r.contextWindow=="object"?r.contextWindow:null;let a;if(i){const y=i.used_percentage??i.usedPercent;typeof y=="number"&&Number.isFinite(y)?a=Math.max(0,Math.min(100,y)):y===null&&(a=null)}const l=r.model&&typeof r.model=="object"?r.model:null,c=typeof(l==null?void 0:l.id)=="string"&&l.id.trim()?l.id.trim():void 0,d=typeof(l==null?void 0:l.display_name)=="string"&&l.display_name.trim()?l.display_name.trim():typeof(l==null?void 0:l.displayName)=="string"&&l.displayName.trim()?l.displayName.trim():void 0,u=r.effort&&typeof r.effort=="object"?r.effort:null,p=typeof(u==null?void 0:u.level)=="string"&&u.level.trim()?u.level.trim():typeof r.effortLevel=="string"&&r.effortLevel.trim()?r.effortLevel.trim():void 0;return!s&&!o&&a===void 0&&!c&&!d&&!p?null:{cardId:t,fiveHour:s,sevenDay:o,contextPercent:a,modelId:c,modelLabel:d,effortLevel:p,updatedAt:Date.now()}}function ut(t){return new Promise((e,r)=>{const n=[];t.on("data",s=>n.push(Buffer.isBuffer(s)?s:Buffer.from(s))),t.on("end",()=>e(Buffer.concat(n).toString("utf8"))),t.on("error",r)})}function se(t,e,r){const n=JSON.stringify(r);t.writeHead(e,{"Content-Type":"application/json","Content-Length":Buffer.byteLength(n)}),t.end(n)}function Zs(){return f.join($.homedir(),".claude","projects")}function Qt(t){if(!/^[0-9a-f-]{36}$/i.test(t))return!1;try{const e=Zs();return k.existsSync(e)?k.readdirSync(e).some(r=>k.existsSync(f.join(e,r,`${t}.jsonl`))):!1}catch{return!1}}function Ee(t,e){try{return!k.existsSync(t)||process.platform==="darwin"&&t.includes(`${f.sep}claude-code-vm${f.sep}`)?!1:(F.execFileSync(t,["--version"],{encoding:"utf8",timeout:8e3,stdio:["ignore","pipe","ignore"],env:e??yr()}),!0)}catch{return!1}}function er(){const t=$.homedir(),e=[];if(process.platform==="win32"){const r=process.env.LOCALAPPDATA||f.join(t,"AppData","Local");e.push(f.join(r,"claude","claude.exe"),f.join(t,".local","bin","claude.exe"))}else{e.push(f.join(t,".local","bin","claude"));const r=process.env.NVM_DIR||f.join(t,".nvm"),n=f.join(r,"current","bin","claude");e.push(n);try{const s=f.join(r,"versions","node");if(k.existsSync(s)){const o=k.readdirSync(s).sort((i,a)=>a.localeCompare(i,void 0,{numeric:!0}));for(const i of o.slice(0,3))e.push(f.join(s,i,"bin","claude"))}}catch{}}return e}function Xs(){if(process.platform==="darwin"){const t=f.join($.homedir(),"Library","Application Support","Claude","claude-code");if(!k.existsSync(t))return null;try{const e=k.readdirSync(t).filter(r=>/^\d/.test(r)).sort((r,n)=>n.localeCompare(r,void 0,{numeric:!0}));for(const r of e){const n=f.join(t,r);let s=[];try{s=k.readdirSync(n)}catch{continue}for(const o of s){const i=f.join(n,o,"claude.app","Contents","MacOS","claude");if(Ee(i,process.env))return i}}}catch{return null}}if(process.platform==="win32"){const t=f.join(process.env.LOCALAPPDATA||f.join($.homedir(),"AppData","Local"),"AnthropicClaude"),e=[f.join(t,"claude.exe"),f.join(t,"claude-code","claude.exe")];for(const r of e)if(Ee(r,process.env))return r}return null}let Q;function tr(){if(Q)return Q;for(const r of er())if(Ee(r,process.env))return Q={ok:!0,path:r,source:"path"},Q;const t=yr();try{const r=process.platform==="win32"?"where":"which",n=F.execFileSync(r,["claude"],{encoding:"utf8",timeout:5e3,env:t}).split(/\r?\n/).map(s=>s.trim()).find(Boolean);if(n&&Ee(n,t))return Q={ok:!0,path:n,source:"path"},Q}catch{}for(const r of er())if(Ee(r,t))return Q={ok:!0,path:r,source:"path"},Q;const e=Xs();return e?(Q={ok:!0,path:e,source:"bundled"},Q):(Q={ok:!1,error:"not_found"},Q)}function Qs(t){const e=t.toLowerCase();return e.includes("notification")||e.includes("permission")||e.includes("elicitation")||e.includes("needs_input")?"waiting":e==="stop"||e==="sessionend"?"done":"running"}function eo(t){if(!t||typeof t!="object")return"unknown";const e=t;return typeof e.hook_event_name=="string"?e.hook_event_name:typeof e.event=="string"?e.event:typeof e.type=="string"?e.type:"unknown"}function to(t){let e=null,r=0;function n(){const h=t.hooksDir();return k.mkdirSync(h,{recursive:!0}),h}function s(){const h=f.join(t.userDataDir(),"claude-mcp-sessions.cjs");return k.mkdirSync(f.dirname(h),{recursive:!0}),k.writeFileSync(h,Gs,"utf8"),h}function o(){const h=f.join(t.userDataDir(),"claude-statusline-relay.cjs");return k.mkdirSync(f.dirname(h),{recursive:!0}),k.writeFileSync(h,Vs,"utf8"),h}function i(h){const g=n(),w=s(),S=f.join(g,`${h}.mcp.json`);return k.writeFileSync(S,JSON.stringify({mcpServers:{drift:{type:"stdio",command:process.execPath,args:[w],env:{ELECTRON_RUN_AS_NODE:"1",DRIFT_HOOK_PORT:String(r),DRIFT_CARD_ID:h}}}}),"utf8"),S}function a(h){return process.platform==="win32"?`'${h.replace(/'/g,"''")}'`:`'${h.replace(/'/g,"'\\''")}'`}function l(h){const g=n(),w=[{type:"http",url:`http://127.0.0.1:${r}/hook/${encodeURIComponent(h)}`,timeout:3}],S=o(),T=process.platform==="win32"?`set ELECTRON_RUN_AS_NODE=1&& set DRIFT_HOOK_PORT=${r}&& set DRIFT_CARD_ID=${h}&& "${process.execPath}" "${S}"`:`ELECTRON_RUN_AS_NODE=1 DRIFT_HOOK_PORT=${r} DRIFT_CARD_ID=${a(h)} ${a(process.execPath)} ${a(S)}`,M=f.join(g,`${h}.json`);return k.writeFileSync(M,JSON.stringify({permissions:{allow:["mcp__drift","mcp__drift__*","mcp__drift__list_sessions","mcp__drift__send_to_session"]},statusLine:{type:"command",command:T},hooks:{PreToolUse:[{matcher:"*",hooks:w}],PostToolUse:[{matcher:"Agent",hooks:w}],PostToolUseFailure:[{matcher:"Agent",hooks:w}],SubagentStart:[{hooks:w}],SubagentStop:[{hooks:w}],SessionStart:[{hooks:w}],UserPromptSubmit:[{hooks:w}],Stop:[{hooks:w}],Notification:[{matcher:"permission_prompt|elicitation_dialog|agent_needs_input",hooks:w}]}}),"utf8"),M}function c(h,g,w){const S=l(h),T=i(h),M=/^[0-9a-f-]{36}$/i.test(g)?g:ie.randomUUID(),x=Qt(M)?`--resume ${M}`:`--session-id ${M}`;return`${a(w)} ${x} --settings ${a(S)} --mcp-config ${a(T)}`}async function d(h,g,w){try{const S=await ut(g);let T=S;try{T=JSON.parse(S)}catch{}const M=eo(T),x=Qs(M);t.onHook({cardId:h,event:M,status:x,raw:T}),se(w,200,{ok:!0})}catch(S){se(w,500,{error:S instanceof Error?S.message:String(S)})}}async function u(h,g,w){try{const S=await ut(g);let T={};try{T=JSON.parse(S||"{}")}catch{T={}}const M=Ys(h,T);M&&t.onUsage(M),w.writeHead(200,{"Content-Type":"text/plain"}),w.end("")}catch{w.writeHead(200,{"Content-Type":"text/plain"}),w.end("")}}async function p(h,g,w,S){try{if(g==="sessions"&&w.method==="GET"){const T=t.listOtherSessions(h).map(M=>({name:M.title,folder:M.cwd,state:M.status,cardId:M.cardId}));se(S,200,{sessions:T});return}if(g==="send"&&w.method==="POST"){const T=await ut(w),M=JSON.parse(T||"{}"),x=(M.session||"").trim(),E=M.message??"";if(!x||!E){se(S,400,{error:"session and message are required"});return}const B=t.listOtherSessions(h),N=B.find(j=>j.title===x)||B.find(j=>j.cardId===x);if(!N){se(S,404,{error:`Session not found: ${x}`});return}const H=`\x1B[200~${E}\x1B[201~\r`;if(!t.writeToTab(N.tabId,H)){se(S,500,{error:"Target session PTY is not available"});return}se(S,200,{result:"sent"});return}se(S,404,{error:"unknown route"})}catch(T){se(S,500,{error:T instanceof Error?T.message:String(T)})}}function y(){return e&&r?Promise.resolve(r):new Promise((h,g)=>{e=mn.createServer((w,S)=>{const T=new URL(w.url||"/","http://127.0.0.1"),M=T.pathname.match(/^\/hook\/([^/]+)\/statusline$/);if(M&&w.method==="POST"){u(decodeURIComponent(M[1]),w,S);return}const x=T.pathname.match(/^\/hook\/([^/]+)$/);if(x&&w.method==="POST"){d(decodeURIComponent(x[1]),w,S);return}const E=T.pathname.match(/^\/mcp\/([^/]+)\/([^/]+)$/);if(E){p(decodeURIComponent(E[1]),E[2],w,S);return}se(S,404,{error:"not found"})}),e.listen(0,"127.0.0.1",()=>{const w=e.address();if(!w||typeof w=="string"){g(new Error("hook server failed to bind"));return}r=w.port,h(r)}),e.on("error",g)})}async function C(h){var M;const g=tr();if(!g.ok)return{ok:!1,error:"Claude Code CLI (`claude`) was not found. Install with: npm install -g @anthropic-ai/claude-code"};const w=f.resolve(h.cwd);if(!k.existsSync(w))return{ok:!1,error:`Working folder not found: ${h.cwd}`};await y();const S=h.sessionId&&/^[0-9a-f-]{36}$/i.test(h.sessionId)?h.sessionId:ie.randomUUID(),T=c(h.cardId,S,g.path);try{const x=Ge({cwd:w,cols:h.cols,rows:h.rows,shellKind:process.platform==="win32"?((M=t.localShellKind)==null?void 0:M.call(t))??"powershell":void 0,command:T,stripEnvKeys:qs,env:{DRIFT_HOOK_PORT:String(r),DRIFT_CARD_ID:h.cardId}});return{ok:!0,tabId:x.id,sessionId:S,backend:x}}catch(x){return{ok:!1,error:x instanceof Error?x.message:String(x)}}}function b(){try{e==null||e.close()}catch{}e=null,r=0}return{startServer:y,openSession:C,detectClaudeCli:tr,hasClaudeTranscript:Qt,getHookPort:()=>r,stop:b}}const ro=150,no=256*1024;function so(){return f.join($.homedir(),".claude.json")}function Hr(){return f.join($.homedir(),".claude","projects")}function te(t){return f.resolve(t).toLowerCase()}function le(t,e){return new Promise(r=>{F.execFile("git",["-C",t,...e],{windowsHide:!0,maxBuffer:4*1024*1024},(n,s)=>{r(n?null:String(s??""))})})}function oo(t,e){var n,s;const r=[];for(const o of t.split(/\r?\n\r?\n/)){const i=(n=o.match(/^worktree (.+)$/m))==null?void 0:n[1];if(!i)continue;const a=((s=o.match(/^branch refs\/heads\/(.+)$/m))==null?void 0:s[1])??"(detached)",l=f.resolve(i),c=te(l)===te(e);r.push({path:l,branch:a,worktreeOf:c?void 0:e})}return r}async function io(t){var s;const e=await le(t.path,["status","--porcelain=v2","--branch"]);if(e==null)return;const r=e.match(/^# branch\.ab \+(\d+) -(\d+)$/m);t.changes=e.split(`
-`).filter(o=>o&&!o.startsWith("#")).length,r&&(t.ahead=Number(r[1]),t.behind=Number(r[2]));const n=(s=e.match(/^# branch\.head (.+)$/m))==null?void 0:s[1];n&&n!=="(detached)"&&!t.branch?t.branch=n:n==="(detached)"&&(t.branch=t.branch??"(detached)")}function ao(){try{const e=JSON.parse(k.readFileSync(so(),"utf8")).projects||{};return Object.entries(e).filter(([r])=>k.existsSync(r)).map(([r,n])=>({path:f.resolve(r),trusted:!!n.hasTrustDialogAccepted,lastStartTime:n.lastStartTime||0})).sort((r,n)=>n.lastStartTime-r.lastStartTime)}catch{return[]}}async function be(t){const e=await le(t,["rev-parse","--show-toplevel"]);if(!e)return null;const r=e.trim();return r&&k.existsSync(r)?f.resolve(r):null}function Ur(t,e){const r=e.replace(/[\\/]/g,"-");return f.join(f.dirname(t),`${f.basename(t)}.worktrees`,r)}async function co(t=[]){const e=ao(),r=new Map;for(const i of e)r.set(te(i.path),{path:i.path,trusted:i.trusted});for(const i of t){if(!i||typeof i!="string")continue;const a=f.resolve(i);if(!k.existsSync(a))continue;const l=te(a);r.has(l)||r.set(l,{path:a})}const n=new Set;for(const i of[...r.values()]){const a=await be(i.path);a&&n.add(te(a))}const s=[];for(const i of[...r.values()]){const a=await be(i.path);a&&!s.some(l=>te(l)===te(a))&&s.push(a)}for(const i of s){const a=await le(i,["worktree","list","--porcelain"]);if(!a){const c=te(i);r.has(c)||r.set(c,{path:i});continue}for(const c of oo(a,i)){const d=te(c.path),u=r.get(d);u?(u.branch=c.branch,c.worktreeOf&&(u.worktreeOf=c.worktreeOf)):r.set(d,{path:c.path,branch:c.branch,worktreeOf:c.worktreeOf})}const l=r.get(te(i));if(l&&!l.branch){const c=await le(i,["branch","--show-current"]);c!=null&&c.trim()&&(l.branch=c.trim())}}const o=[...r.values()];return await Promise.all(o.map(i=>io(i))),o}async function lo(t){const e=await be(t)||t,r=await le(e,["for-each-ref","--sort=-committerdate","--format=%(refname:short)%09%(HEAD)","refs/heads"]);if(r==null)return{branches:[],current:null};const n=[];let s=null;for(const o of r.split(`
-`)){const[i,a]=o.split("	");i!=null&&i.trim()&&(n.push(i.trim()),(a==null?void 0:a.trim())==="*"&&(s=i.trim()))}if(!s){const o=await le(e,["branch","--show-current"]);s=(o==null?void 0:o.trim())||null}return{branches:n,current:s}}function uo(t,e){const r=String(e||"").trim();return r?r.startsWith("-")?{error:`Invalid branch name: ${r}`}:{path:Ur(t,r)}:{error:"Branch name is required"}}async function fo(t,e,r){const n=String(e||"").trim();if(!n)return{error:"Branch name is required"};if(n.startsWith("-"))return{error:`Invalid branch name: ${n}`};const s=await be(t)||f.resolve(t);if(await le(s,["check-ref-format","--branch",n])==null)return{error:`Invalid branch name: ${n}`};const i=Ur(s,n);if(k.existsSync(i))return{error:`Folder already exists: ${i}`};const a=await le(s,["rev-parse","--verify","--quiet",`refs/heads/${n}`])!=null,l=(r||"HEAD").trim()||"HEAD";return new Promise(c=>{const d=a?["worktree","add",i,n]:["worktree","add","-b",n,i,l];F.execFile("git",["-C",s,...d],{windowsHide:!0},(u,p,y)=>{if(u){c({error:String(y||u.message||"worktree add failed").trim()});return}c({path:i})})})}async function mo(t){const e=f.resolve(t);if(!k.existsSync(e))return{error:`Path not found: ${e}`};const r=await be(e);if(!r)return{error:"Not a git worktree"};if(te(r)===te(e))return{error:"Cannot remove the main worktree"};const n=await le(e,["status","--porcelain"]);return n==null?{error:"Could not read worktree status"}:n.trim()?{error:"Worktree has uncommitted changes. Commit or stash them first, then remove."}:new Promise(s=>{F.execFile("git",["-C",r,"worktree","remove",e],{windowsHide:!0},(o,i,a)=>{if(o){s({error:String(a||o.message||"worktree remove failed").trim()});return}s({ok:!0})})})}function po(t,e=no){const r=k.openSync(t,"r");try{const n=k.statSync(t).size,s=Buffer.alloc(Math.min(e,n));return k.readSync(r,s,0,s.length,0),s.toString("utf8").split(`
-`).slice(0,-1)}finally{k.closeSync(r)}}function ho(t){try{return JSON.parse(t)}catch{return null}}function rr(t){if(typeof t!="string")return null;const e=t.trim();return!e||e.startsWith("<")?null:e.replace(/\s+/g," ").slice(0,120)}function yo(t,e,r){const n=[],s=(o,i)=>{let a=[];try{a=k.readdirSync(o,{withFileTypes:!0})}catch{return}for(const l of a){const c=String(l.name),d=f.join(o,c);if(l.isDirectory()&&i>0)s(d,i-1);else if(l.isFile()&&e(c))try{n.push({p:d,at:k.statSync(d).mtimeMs})}catch{}}};return s(t,r),n.sort((o,i)=>i.at-o.at).slice(0,ro)}function go(){const t=Hr();return k.existsSync(t)?yo(t,e=>/^[0-9a-f-]{36}\.jsonl$/i.test(e),1).map(({p:e,at:r})=>{let n="",s=null;for(const o of po(e).map(ho))if(o){if(!n&&typeof o.cwd=="string"&&(n=o.cwd),!s&&o.type==="user"&&!o.isMeta){const i=o.message,a=i==null?void 0:i.content;if(typeof a=="string")s=rr(a);else if(Array.isArray(a)){const l=a.find(c=>!!c&&typeof c=="object"&&c.type==="text");s=rr(l==null?void 0:l.text)}}if(n&&s)break}return s?{id:f.basename(e,".jsonl"),cwd:n,title:s,at:r}:null}).filter(e=>!!e):[]}function wo(t){if(!/^[0-9a-f-]{36}$/i.test(t))return null;const e=Hr();if(!k.existsSync(e))return null;try{for(const r of k.readdirSync(e,{withFileTypes:!0})){if(!r.isDirectory())continue;const n=f.join(e,String(r.name),`${t}.jsonl`);if(k.existsSync(n))return n}}catch{return null}return null}function bo(t){const e=String(t||"").trim();if(!/^[0-9a-f-]{36}$/i.test(e))return{error:"Invalid session id"};const r=wo(e);if(!r)return{error:"Transcript not found"};try{return k.unlinkSync(r),{ok:!0,path:r}}catch(n){return{error:n instanceof Error?n.message:String(n)}}}const nr=48e3,sr=8e3;function So(t){return t.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g,"").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g,"").replace(/\x1b[PX^_][\s\S]*?\x1b\\/g,"").replace(/\x1b./g,"")}function or(t,e){t.scrollback+=e,t.scrollback.length>nr&&(t.scrollback=t.scrollback.slice(-nr))}function ko(t){const e=So(t.scrollback).replace(/\r/g,"");return e.length<=sr?e.trimEnd():e.slice(-sr).replace(/^[^\n]*\n/,"").trimEnd()}let Ae=null,P=null,ee,ve,Ie;const L=new Map,ne=new Map,Ze=new Map;let me=null;const Ne=new wn("ask");function _t(){return me||(me=to({hooksDir:()=>f.join(ae(),"claude-hooks"),userDataDir:ae,localShellKind:()=>process.platform==="win32"?_.localShell:void 0,onHook:t=>{const e=ne.get(t.cardId);e&&(e.status=t.status),P==null||P.webContents.send("claude:hook",t)},onUsage:t=>{P==null||P.webContents.send("claude:usage",t)},writeToTab:(t,e)=>{const r=L.get(t);return r!=null&&r.backend?(r.backend.write(e),!0):!1},listOtherSessions:t=>[...ne.values()].filter(e=>e.cardId!==t)}),me)}function vo(t){const e=Ze.get(t);e&&(Ze.delete(t),ne.delete(e))}const De=new Map,ke=new Map;function J(t,e){const r=typeof t=="number"?t:Number(t);return Number.isFinite(r)?Math.min(1,Math.max(0,r)):e}let _={modelId:"composer-2.5",chatMode:"agent",locale:"ko",localShell:"powershell",christmasTheme:!1,christmasSnowAmount:.55,christmasSnowSpeed:.5,christmasSnowSmooth:!1,autumnTheme:!1,autumnLeafAmount:.55,autumnLeafSpeed:.5,sakuraTheme:!1,sakuraPetalAmount:.55,sakuraPetalSpeed:.5,rainTheme:!1,rainAmount:.55,rainSpeed:.5,firefliesTheme:!1,firefliesAmount:.55,firefliesSpeed:.5};function Wr(t){return t==="cmd"||t==="gitbash"||t==="powershell"?t:"powershell"}function Ct(t){return{cols:t==null?void 0:t.cols,rows:t==null?void 0:t.rows,shellKind:process.platform==="win32"?_.localShell:void 0}}function _o(t){const e=[];for(const[r,n]of[...De.entries()])t&&r!==t||(De.delete(r),n.resolve({type:"deny",feedback:"Stopped by user"}),e.includes(r)||e.push(r));for(const[r,n]of[...ke.entries()])t&&r!==t||(n.signal.aborted||n.abort(),e.includes(r)||e.push(r));return{stopped:e}}function Co(t){const e=typeof t=="string"?t.trim():"";if(!e)return Promise.resolve({ok:!1,error:"empty"});const r=f.resolve(e);if(!k.existsSync(r))return Promise.resolve({ok:!1,error:"not_found"});const n=[];if(process.platform==="darwin"){const o="/Applications/Cursor.app/Contents/Resources/app/bin/cursor";k.existsSync(o)&&n.push({cmd:o,args:["-n",r]}),n.push({cmd:"cursor",args:["-n",r]}),n.push({cmd:"open",args:["-na","Cursor","--args",r]})}else if(process.platform==="win32")n.push({cmd:"cursor.cmd",args:["-n",r],shell:!0}),n.push({cmd:"cursor",args:["-n",r],shell:!0});else{const o="/usr/share/cursor/bin/cursor";k.existsSync(o)&&n.push({cmd:o,args:["-n",r]}),n.push({cmd:"cursor",args:["-n",r]})}const s=o=>new Promise((i,a)=>{const l=F.spawn(o.cmd,o.args,{stdio:"ignore",windowsHide:!0,shell:o.shell??!1,env:process.env});let c=!1;const d=u=>{c||(c=!0,u?a(u):i())};l.once("error",u=>d(u)),l.once("exit",u=>{u===0||u===null?d():d(new Error(`exit ${u}`))})});return(async()=>{let o="cursor_not_found";for(const i of n)try{return await s(i),{ok:!0}}catch(a){o=a instanceof Error?a.message:String(a)}return{ok:!1,error:o}})()}function Kr(t){Ne.mode=t==="ask"?"read-only":"ask",t!=="agent"&&(Ne.sessionRules=[])}let X=zr();function zr(){return{turns:0,usage:{inputTokens:0,outputTokens:0,cacheReadTokens:0,cacheWriteTokens:0,totalTokens:0},cost:{rawCostCents:0,chargedCents:0}}}function ae(){return f.join(m.app.getPath("userData"),"drift")}function ye(...t){return f.join(__dirname,"../resources/brand",...t)}function Jr(){const t=process.platform==="win32"?[ye("icon.ico"),ye("icon.png")]:[ye("icon.icns"),ye("icon.png"),ye("icon.ico")];for(const e of t){if(!k.existsSync(e))continue;const r=m.nativeImage.createFromPath(e);if(!r.isEmpty())return r}}function Xe(){return f.join(ae(),"api-key.bin")}function Gr(){return f.join(ae(),"settings.json")}function ir(){return f.join(ae(),"board.json")}async function xe(){try{const{readFile:t}=await import("node:fs/promises"),e=await t(Xe());return m.safeStorage.isEncryptionAvailable()?m.safeStorage.decryptString(e):e.toString("utf8")}catch{return""}}async function Po(t){const{mkdir:e,writeFile:r}=await import("node:fs/promises");await e(ae(),{recursive:!0}),m.safeStorage.isEncryptionAvailable()?await r(Xe(),m.safeStorage.encryptString(t)):await r(Xe(),t,"utf8")}async function To(){const{unlink:t}=await import("node:fs/promises");try{await t(Xe())}catch{}}function qr(t){return t==="ask"||t==="plan"||t==="agent"?t:"agent"}function Vr(t){return t==="en"?"en":"ko"}async function Mo(){var t;try{const e=await A.readFile(Gr(),"utf8"),r=JSON.parse(e);return{modelId:((t=r.modelId)==null?void 0:t.trim())||"composer-2.5",chatMode:qr(r.chatMode),locale:Vr(r.locale),localShell:Wr(r.localShell),christmasTheme:r.christmasTheme===!0,christmasSnowAmount:J(r.christmasSnowAmount,.55),christmasSnowSpeed:J(r.christmasSnowSpeed,.5),christmasSnowSmooth:r.christmasSnowSmooth===!0,autumnTheme:r.autumnTheme===!0,autumnLeafAmount:J(r.autumnLeafAmount,.55),autumnLeafSpeed:J(r.autumnLeafSpeed,.5),sakuraTheme:r.sakuraTheme===!0,sakuraPetalAmount:J(r.sakuraPetalAmount,.55),sakuraPetalSpeed:J(r.sakuraPetalSpeed,.5),rainTheme:r.rainTheme===!0,rainAmount:J(r.rainAmount,.55),rainSpeed:J(r.rainSpeed,.5),firefliesTheme:r.firefliesTheme===!0,firefliesAmount:J(r.firefliesAmount,.55),firefliesSpeed:J(r.firefliesSpeed,.5)}}catch{return{modelId:"composer-2.5",chatMode:"agent",locale:"ko",localShell:"powershell",christmasTheme:!1,christmasSnowAmount:.55,christmasSnowSpeed:.5,christmasSnowSmooth:!1,autumnTheme:!1,autumnLeafAmount:.55,autumnLeafSpeed:.5,sakuraTheme:!1,sakuraPetalAmount:.55,sakuraPetalSpeed:.5,rainTheme:!1,rainAmount:.55,rainSpeed:.5,firefliesTheme:!1,firefliesAmount:.55,firefliesSpeed:.5}}}async function Z(t){const{mkdir:e,writeFile:r}=await import("node:fs/promises");await e(ae(),{recursive:!0}),_=t,await r(Gr(),JSON.stringify(t,null,2),"utf8")}function ar(t,e){return X={turns:X.turns+1,usage:{inputTokens:X.usage.inputTokens+t.inputTokens,outputTokens:X.usage.outputTokens+t.outputTokens,cacheReadTokens:X.usage.cacheReadTokens+t.cacheReadTokens,cacheWriteTokens:X.usage.cacheWriteTokens+t.cacheWriteTokens,totalTokens:X.usage.totalTokens+t.totalTokens,reasoningTokens:(X.usage.reasoningTokens??0)+(t.reasoningTokens??0)},cost:{rawCostCents:X.cost.rawCostCents+((e==null?void 0:e.rawCostCents)??0),chargedCents:X.cost.chargedCents+((e==null?void 0:e.chargedCents)??0)}},X}function q(t,e){P==null||P.webContents.send("app:shortcut",{action:t,...e})}function Yr(t){const e=P==null?void 0:P.webContents;if(!e)return;const r=Math.min(2,Math.max(.5,t));e.setZoomFactor(r),q("refit-terminals")}function cr(t){const e=P==null?void 0:P.webContents;e&&Yr(e.getZoomFactor()+t)}function Ao(){const t=process.platform==="darwin",e=[];for(let a=1;a<=9;a++)e.push({label:`Tab ${a}`,accelerator:`CmdOrCtrl+${a}`,click:()=>q("focus-tab",{index:a-1})});const r={label:"File",submenu:[{label:"Save",accelerator:"CmdOrCtrl+S",click:()=>q("save")},{label:"Find",accelerator:"CmdOrCtrl+F",click:()=>q("find")},{type:"separator"},{label:"Close Tab",accelerator:"CmdOrCtrl+W",click:()=>q("close-tab")}]},n={label:"Edit",submenu:[{role:"undo"},{role:"redo"},{type:"separator"},{role:"cut"},{role:"copy"},{role:"paste"},...t?[{role:"pasteAndMatchStyle"}]:[],{role:"delete"},{role:"selectAll"},{type:"separator"},{label:"Toggle Line Comment",accelerator:"CmdOrCtrl+/",click:()=>q("toggle-comment")}]},s={label:"Shell",submenu:[{label:"New Local Terminal",accelerator:"CmdOrCtrl+T",click:()=>q("new-local")},{type:"separator"},{label:"Clear Scrollback",accelerator:"CmdOrCtrl+K",click:()=>q("clear")},{type:"separator"},{label:"Previous Tab",accelerator:"CmdOrCtrl+Shift+[",click:()=>q("prev-tab")},{label:"Next Tab",accelerator:"CmdOrCtrl+Shift+]",click:()=>q("next-tab")},{type:"separator"},...e]},o={label:"View",submenu:[{label:"Actual Size",accelerator:"CmdOrCtrl+0",click:()=>Yr(1)},{label:"Zoom In",accelerator:"CmdOrCtrl+=",click:()=>cr(.1)},{label:"Zoom Out",accelerator:"CmdOrCtrl+-",click:()=>cr(-.1)},{type:"separator"},{label:"Arrange Cards by Session",accelerator:t?"Alt+CmdOrCtrl+A":"Ctrl+Shift+A",click:()=>q("arrange-cards")},{label:"Fill Terminals Edge to Edge",accelerator:t?"Alt+CmdOrCtrl+S":"Ctrl+Shift+E",click:()=>q("tile-terminals")},{label:"Fit Terminals with Gaps",accelerator:t?"Alt+CmdOrCtrl+F":"Ctrl+Shift+G",click:()=>q("fit-terminals")},{label:"Broadcast Input",accelerator:t?"Alt+CmdOrCtrl+B":"Ctrl+Shift+B",click:()=>q("broadcast-input")},{type:"separator"},{role:"reload"},{role:"toggleDevTools"},{type:"separator"},{role:"togglefullscreen"}]},i=[...t?[{label:"Drift",submenu:[{role:"about"},{type:"separator"},{label:"Settings…",accelerator:"CmdOrCtrl+,",click:()=>q("settings")},{type:"separator"},{role:"services"},{type:"separator"},{role:"hide"},{role:"hideOthers"},{role:"unhide"},{type:"separator"},{role:"quit"}]}]:[{label:"Drift",submenu:[{label:"Settings…",accelerator:"CmdOrCtrl+,",click:()=>q("settings")},{type:"separator"},{role:"quit"}]}],r,n,s,o,{label:"Window",submenu:[{role:"minimize"},{role:"zoom"},...t?[{type:"separator"},{role:"front"}]:[{role:"close"}]]},{label:"Help",submenu:[{label:"Keyboard Shortcuts",accelerator:"CmdOrCtrl+Shift+/",click:()=>q("keyboard-shortcuts")}]}];m.Menu.setApplicationMenu(m.Menu.buildFromTemplate(i))}function lr(){const t=Jr(),e="#0b0d11",r="#8b95a1";P=new m.BrowserWindow({width:1280,height:800,minWidth:960,minHeight:600,title:"Drift",backgroundColor:e,show:!1,...t?{icon:t}:{},...process.platform==="darwin"?{titleBarStyle:"hiddenInset",trafficLightPosition:{x:16,y:14}}:process.platform==="win32"?{titleBarStyle:"hidden",titleBarOverlay:{color:e,symbolColor:r,height:40},autoHideMenuBar:!0}:{autoHideMenuBar:!0},webPreferences:{preload:f.join(__dirname,"preload.js"),contextIsolation:!0,nodeIntegration:!1,sandbox:!1}}),P.once("ready-to-show",()=>{P==null||P.show()}),m.session.defaultSession.setPermissionRequestHandler((n,s,o)=>{o(s==="media")}),m.session.defaultSession.setPermissionCheckHandler((n,s)=>s==="media"),process.env.VITE_DEV_SERVER_URL?(P.loadURL(process.env.VITE_DEV_SERVER_URL),P.webContents.openDevTools({mode:"detach"})):P.loadFile(f.join(__dirname,"../dist/index.html"))}function Qe(t,e){const r=L.get(t);!r||!e||r.lastCwd!==e&&(r.lastCwd=e,r.backend&&r.backend.target.kind==="ssh"&&"setCwd"in r.backend&&r.backend.setCwd(e),P==null||P.webContents.send("term:cwd",{tabId:t,cwd:e}))}function xo(t){if(!Number.isFinite(t)||t<=0)return!1;try{if(process.platform==="win32")return(F.spawnSync("powershell.exe",["-NoProfile","-Command",`(Get-CimInstance Win32_Process -Filter "ParentProcessId=${t}").Count -gt 0`],{encoding:"utf8",windowsHide:!0,timeout:1500}).stdout||"").trim().toLowerCase()==="true";const e=F.spawnSync("pgrep",["-P",String(t)],{encoding:"utf8",timeout:800});return e.status===0&&(e.stdout||"").trim().length>0}catch{return!1}}function Zr(t,e){const r=(t.oscBuf??"")+e;t.oscBuf=r.length>4e3?r.slice(-2e3):r;const n=/\x1b\]7;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;let s,o=null;for(;s=n.exec(t.oscBuf);){const a=Io(s[1]??"");a&&(o=a)}const i=Math.max(t.oscBuf.lastIndexOf("\x07"),t.oscBuf.lastIndexOf("\x1B\\"));i>=0&&(t.oscBuf=t.oscBuf.slice(i+1)),o&&Qe(t.id,o)}function dt(t){try{return t.normalize("NFC")}catch{return t}}function Io(t){const e=t.trim();if(!e)return null;try{if(e.startsWith("file://")){const s=new URL(e),o=decodeURIComponent(s.pathname||"");return o?dt(o):null}}catch{}const r=e.replace(/^file:\/\//,""),n=r.indexOf("/");return n>=0?dt(r.slice(n)):r.startsWith("/")?dt(r):null}function Ue(t,e){const r=L.get(t);if(!r)return;const n=e.onData(o=>{if(Zr(r,o),or(r,o),!r.ready){r.buffer.push(o),r.buffer.length>200&&(r.buffer=r.buffer.slice(-100));return}P==null||P.webContents.send("term:data",{tabId:t,data:o})}),s=e.onExit(({exitCode:o,signal:i})=>{const a=`\r
-\x1B[90m[session ended: exit ${o}`+(i!=null?`, signal ${i}`:"")+`]\x1B[0m\r
-`;if(or(r,a),!r.ready){r.buffer.push(a);return}P==null||P.webContents.send("term:data",{tabId:t,data:a})});r.unsub=n,r.unsubExit=s,_e(t),Eo()}async function _e(t){const e=L.get(t);if(!(!(e!=null&&e.backend)||e.backend.target.kind!=="local"))try{const r=await e.backend.getCwd();r&&Qe(t,r)}catch{}}function Eo(){Ae||(Ae=setInterval(()=>{if(L.size===0){Ae&&clearInterval(Ae),Ae=null;return}for(const t of L.keys())_e(t)},600))}function $e(t){P==null||P.webContents.send("fs:transfer-progress",t)}async function $o(t,e){const r=[];let n=0;async function s(i,a,l){const c=await A.stat(i);if(c.isFile()){r.push({src:i,dest:a,size:c.size,name:l}),n+=c.size;return}if(!c.isDirectory())return;await A.mkdir(a,{recursive:!0});const d=await A.readdir(i);for(const u of d)u==="."||u===".."||await s(f.join(i,u),f.join(a,u),u)}const o=f.resolve(e);for(const i of t){const a=f.basename(i);if(!a||a==="."||a==="..")continue;const l=f.join(o,a),c=f.resolve(i),d=f.resolve(l);c===o||d===c||d.startsWith(c+f.sep)||await s(i,l,a)}return{items:r,total:n}}async function Ro(t,e,r){var n;try{if(await A.mkdir(e,{recursive:!0}),!(await A.stat(e)).isDirectory())return{error:"Not a directory"};const o=f.resolve(e),{items:i,total:a}=await $o(t,e);if(!i.length)return{error:"No files"};$e({transferId:r,percent:0,transferred:0,total:a||1,currentName:(n=i[0])==null?void 0:n.name});let l=0,c=0;const d=(p=!1,y)=>{const C=Date.now();!p&&C-c<80||(c=C,$e({transferId:r,percent:a>0?Math.min(99,Math.round(l/a*100)):0,transferred:Math.min(l,a),total:a||1,currentName:y}))};for(const p of i)await A.mkdir(f.dirname(p.dest),{recursive:!0}),p.size===0?(await Pt.pipeline(k.createReadStream(p.src),k.createWriteStream(p.dest)),d(!0,p.name)):await new Promise((y,C)=>{const b=k.createReadStream(p.src),h=k.createWriteStream(p.dest);b.on("data",g=>{const w=typeof g=="string"?Buffer.byteLength(g):g.length;l+=w,d(!1,p.name)}),b.on("error",C),h.on("error",C),h.on("finish",()=>{d(!0,p.name),y()}),b.pipe(h)});return $e({transferId:r,percent:100,transferred:a||l,total:a||Math.max(l,1)}),{ok:!0,copied:t.map(p=>f.join(o,f.basename(p))).filter(p=>i.some(y=>y.dest===p||y.dest.startsWith(p+f.sep)))}}catch(s){return{error:s instanceof Error?s.message:String(s)}}}async function No(t="/"){try{const e=await A.statfs(t),r=Number(e.bsize)||0,n=Number(e.blocks)*r,s=Number(e.bavail)*r,o=Math.max(0,n-s);return{diskUsedPct:n>0?Math.min(100,Math.round(o/n*100)):0,diskUsedBytes:o,diskTotalBytes:n,diskMount:t}}catch{return{diskUsedPct:0,diskUsedBytes:0,diskTotalBytes:0,diskMount:t}}}async function We(){const t=$.cpus(),e=$.loadavg()[0]??0,r=t.length||1,n=Math.min(100,Math.round(e/r*100)),s=$.totalmem(),o=$.freemem(),i=Math.max(0,s-o),a=await No("/");return{source:"local",cpuPct:n,load1:e,memUsedBytes:i,memFreeBytes:o,memTotalBytes:s,cores:r,...a,gpuPct:null,gpuMemPct:null,gpuName:null}}const Do=["set +e","LOAD=$(awk '{print $1}' /proc/loadavg 2>/dev/null)","CORES=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)","MEM_TOTAL=$(awk '/^MemTotal:/ {print $2*1024}' /proc/meminfo 2>/dev/null)","MEM_AVAIL=$(awk '/^MemAvailable:/ {print $2*1024}' /proc/meminfo 2>/dev/null)",`if [ -z "$MEM_AVAIL" ]; then MEM_AVAIL=$(awk '/^MemFree:/ {print $2*1024}' /proc/meminfo 2>/dev/null); fi`,`DISK=$(df -PB1 / 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5); print $2" "$3" "$5}')`,"GPU=$(nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,name --format=csv,noheader,nounits 2>/dev/null | head -n 1)",'printf "load=%s\\n" "${LOAD:-0}"','printf "cores=%s\\n" "${CORES:-1}"','printf "mem_total=%s\\n" "${MEM_TOTAL:-0}"','printf "mem_avail=%s\\n" "${MEM_AVAIL:-0}"','printf "disk=%s\\n" "${DISK:-}"','printf "gpu=%s\\n" "${GPU:-}"'].join("; ");function Oo(t,e){const r=new Map;for(const g of t.split(/\r?\n/)){const w=g.indexOf("=");w<=0||r.set(g.slice(0,w).trim(),g.slice(w+1).trim())}const n=Number(r.get("load")||0)||0,s=Math.max(1,Number(r.get("cores")||1)||1),o=Math.max(0,Number(r.get("mem_total")||0)||0),i=Math.max(0,Number(r.get("mem_avail")||0)||0),a=Math.max(0,o-i),l=Math.min(100,Math.round(n/s*100));let c=0,d=0,u=0;const p=r.get("disk")||"";if(p){const[g,w,S]=p.split(/\s+/);c=Math.max(0,Number(g)||0),d=Math.max(0,Number(w)||0),u=Math.min(100,Math.max(0,Number(S)||0)),!u&&c>0&&(u=Math.min(100,Math.round(d/c*100)))}let y=null,C=null,b=null;const h=r.get("gpu")||"";if(h&&!/error|not found|failed/i.test(h)){const g=h.split(",").map(w=>w.trim());if(g.length>=3){const w=Number(g[0]),S=Number(g[1]),T=Number(g[2]);Number.isFinite(w)&&(y=Math.min(100,Math.max(0,Math.round(w)))),Number.isFinite(S)&&Number.isFinite(T)&&T>0&&(C=Math.min(100,Math.round(S/T*100))),g[3]&&(b=g.slice(3).join(", ").trim()||null)}}return{source:"ssh",cpuPct:l,load1:n,memUsedBytes:a,memFreeBytes:i,memTotalBytes:o,cores:s,diskUsedPct:u,diskUsedBytes:d,diskTotalBytes:c,diskMount:"/",gpuPct:y,gpuMemPct:C,gpuName:b,hostLabel:e}}async function Lo(t){const e=t.session.name||`${t.session.user}@${t.session.host}`;try{const r=await t.exec(Do,{cwd:"~",timeoutMs:8e3});return(r.timedOut||r.exitCode!==0)&&!r.stdout.trim()?{source:"ssh",cpuPct:0,load1:0,memUsedBytes:0,memFreeBytes:0,memTotalBytes:0,cores:1,diskUsedPct:0,diskUsedBytes:0,diskTotalBytes:0,diskMount:"/",gpuPct:null,gpuMemPct:null,gpuName:null,hostLabel:e,error:(r.timedOut?"Metrics timed out":r.stderr||`exit ${r.exitCode}`).trim().slice(0,200)}:Oo(r.stdout||"",e)}catch(r){return{source:"ssh",cpuPct:0,load1:0,memUsedBytes:0,memFreeBytes:0,memTotalBytes:0,cores:1,diskUsedPct:0,diskUsedBytes:0,diskTotalBytes:0,diskMount:"/",gpuPct:null,gpuMemPct:null,gpuName:null,hostLabel:e,error:r instanceof Error?r.message:String(r)}}}const st=16e6,Xr=12e6,Fo={".png":"image/png",".jpg":"image/jpeg",".jpeg":"image/jpeg",".gif":"image/gif",".webp":"image/webp",".bmp":"image/bmp",".ico":"image/x-icon",".avif":"image/avif",".svg":"image/svg+xml"};function Qr(t){return`'${t.replace(/'/g,`'"'"'`)}'`}function en(t){const e=f.extname(t).toLowerCase();return Fo[e]??null}function tn(t){const e=t.subarray(0,Math.min(t.length,8e3));if(e.includes(0))return!0;let r=0;for(const n of e)n===9||n===10||n===13||n<32&&(r+=1);return r>e.length*.05}function rn(t,e,r){return{path:t,kind:"image",mime:e,dataUrl:`data:${e};base64,${r.toString("base64")}`}}async function ur(t){const e=f.resolve((t||"").trim());if(!e)return{error:"No path"};try{const r=await A.stat(e);if(!r.isFile())return{error:"Not a file"};const n=en(e),s=n?Xr:st;if(r.size>s)return{error:"too_large"};const o=await A.readFile(e);return n?rn(e,n,o):tn(o)?{error:"binary"}:{path:e,kind:"text",content:o.toString("utf8")}}catch(r){return{error:r instanceof Error?r.message:String(r)}}}async function dr(t,e){const r=f.resolve((t||"").trim());if(!r)return{error:"No path"};try{return Buffer.byteLength(e,"utf8")>st?{error:"too_large"}:(await A.writeFile(r,e,"utf8"),{ok:!0,path:r})}catch(n){return{error:n instanceof Error?n.message:String(n)}}}async function jo(t,e){const r=(e||"").trim();if(!r)return{error:"No path"};const n=Qr(r),s=en(r),o=s?Xr:st;try{const i=await t.exec(`if [ -f ${n} ]; then wc -c < ${n}; else exit 41; fi`,{timeoutMs:12e3});if(i.exitCode===41)return{error:"Not a file"};const a=Number((i.stdout||"").trim());if(Number.isFinite(a)&&a>o)return{error:"too_large"};const l=await t.exec(`base64 < ${n}`,{timeoutMs:3e4});if(l.timedOut)return{error:"Read timed out"};if(l.exitCode!=null&&l.exitCode!==0)return{error:(l.stderr||"").trim()||"Read failed"};const c=Buffer.from((l.stdout||"").replace(/\s+/g,""),"base64");return s?rn(r,s,c):tn(c)?{error:"binary"}:{path:r,kind:"text",content:c.toString("utf8")}}catch(i){return{error:i instanceof Error?i.message:String(i)}}}async function Bo(t,e,r){const n=(e||"").trim();if(!n)return{error:"No path"};if(Buffer.byteLength(r,"utf8")>st)return{error:"too_large"};const o=Qr(n),i=Buffer.from(r,"utf8").toString("base64");try{const a=await t.exec(`(base64 -d 2>/dev/null || base64 -D) > ${o}`,{timeoutMs:3e4,stdin:i});return a.timedOut?{error:"Write timed out"}:a.exitCode!=null&&a.exitCode!==0?{error:(a.stderr||"").trim()||"Write failed"}:{ok:!0,path:n}}catch(a){return{error:a instanceof Error?a.message:String(a)}}}async function fr(t){const e=$.homedir(),r=f.resolve((t==null?void 0:t.trim())||e);try{if(!(await A.stat(r)).isDirectory())return{error:"Not a directory",path:r,entries:[]};const s=await A.readdir(r),o=[];for(const i of s){if(i==="."||i==="..")continue;const a=f.join(r,i);try{const l=await A.stat(a);o.push({name:i,path:a,kind:l.isDirectory()?"dir":"file",size:l.isDirectory()?void 0:l.size})}catch{}}return o.sort((i,a)=>i.kind!==a.kind?i.kind==="dir"?-1:1:i.name.localeCompare(a.name,void 0,{sensitivity:"base"})),{path:r,home:e,entries:o}}catch(n){return{error:n instanceof Error?n.message:String(n),path:r,home:e,entries:[]}}}async function Ho(t,e){var o;const r=((e==null?void 0:e.trim())||"~").replace(/\n/g,"")||"~",s=`cd -- ${`'${r.replace(/'/g,`'"'"'`)}'`} 2>/dev/null || exit 41; printf 'CTPWD:%s\\n' "$(pwd -P 2>/dev/null || pwd)"; printf 'CTHOME:%s\\n' "$HOME"; ls -1AF 2>/dev/null || ls -1Ap 2>/dev/null || ls -1A`;try{const i=await t.exec(s,{cwd:"~",timeoutMs:12e3}),a=i.stdout||"",l=(i.stderr||"").trim();if(i.timedOut)return{error:"Listing timed out",path:r,entries:[]};if(i.exitCode===41||/exit 41/.test(l))return{error:`Cannot open ${r}`,path:r,entries:[]};if(!a.split(/\r?\n/).filter(d=>d&&!d.startsWith("CTPWD:")&&!d.startsWith("CTHOME:")).join(`
-`).trim()&&(i.exitCode==null||i.exitCode!==0||/Permission denied|Connection refused|Connection reset|Broken pipe|No such file/i.test(l))){let d=l||(process.platform==="win32"?"SSH listing failed — save the host password in Drift (Windows cannot reuse the terminal login)":"SSH listing failed — keep the session connected (password sessions need the live tab)");return process.platform==="win32"&&/Permission denied/i.test(d)&&t.target.kind==="ssh"&&!("authPassword"in t&&t.authPassword)&&!((o=t.session.identityFile)!=null&&o.trim())&&(d+=" — save the SSH password for this host in Drift (Edit → Password)"),{error:d,path:r,entries:[]}}return Uo(a,r)}catch(i){return{error:i instanceof Error?i.message:String(i),path:r,entries:[]}}}function Uo(t,e){const r=t.split(/\r?\n/);let n=e,s;const o=[];for(const a of r){if(a.startsWith("CTPWD:")){n=a.slice(6).trim()||n;continue}if(a.startsWith("CTHOME:")){s=a.slice(7).trim()||void 0;continue}!a||a==="."||a===".."||a.startsWith("CTPWD:")||a.startsWith("CTHOME:")||/^\S+@\S+[:#]/.test(a)||o.push(a)}const i=[];for(const a of o){const l=a.endsWith("/"),c=(l?a.slice(0,-1):a).replace(/[*@=|]$/,"");if(!c||c==="."||c==="..")continue;const d=n.endsWith("/")?`${n}${c}`:`${n}/${c}`;i.push({name:c,path:d,kind:l?"dir":"file"})}return i.sort((a,l)=>a.kind!==l.kind?a.kind==="dir"?-1:1:a.name.localeCompare(l.name,void 0,{sensitivity:"base"})),{path:n,home:s,entries:i}}function Wo(){m.ipcMain.handle("sessions:list",async()=>ee.list()),m.ipcMain.handle("sessions:save",async(t,e)=>ee.upsert(e)),m.ipcMain.handle("sessions:delete",async(t,e)=>{const r=await ee.remove(e);return r&&typeof e=="string"&&await vt(e),r}),m.ipcMain.handle("sessions:import-ssh-config",async()=>{const t=f.join($.homedir(),".ssh","config");let e="";try{e=await A.readFile(t,"utf8")}catch{return{sessions:ee.list(),created:0,updated:0,found:0,missingConfig:!0}}const r=Sn(e);let n=0,s=0;for(const o of r){const i=o.sshConfigHost,a=ee.list().find(l=>l.sshConfigHost===i);await ee.upsert({id:a==null?void 0:a.id,name:i,host:o.host,user:o.user||$.userInfo().username,port:o.port,identityFile:o.identityFile,proxyJump:o.proxyJump,sshConfigHost:o.sshConfigHost,folder:a==null?void 0:a.folder,startDir:a==null?void 0:a.startDir,authorizedKeyIdentity:a==null?void 0:a.authorizedKeyIdentity}),a?s+=1:n+=1}return{sessions:ee.list(),created:n,updated:s,found:r.length,missingConfig:!1}}),m.ipcMain.handle("term:create-local-tab",async()=>{const t=G(),e="Local";return L.set(t,{id:t,title:e,backend:null,ready:!1,buffer:[],scrollback:""}),{tabId:t,title:e}}),m.ipcMain.handle("term:start-local",async(t,e)=>{const r=L.get(e.tabId);if(!r)return{error:"Tab not found"};if(r.backend)return{ok:!0};try{const n=Math.max(2,Math.floor(e.cols)),s=Math.max(1,Math.floor(e.rows)),o=Ge(Ct({cols:n,rows:s}));return r.backend=o,r.lastCols=n,r.lastRows=s,Ue(r.id,o),{ok:!0}}catch(n){return{error:n instanceof Error?n.message:String(n)}}}),m.ipcMain.handle("term:open-local",async(t,e)=>{try{const r=Math.max(2,Math.floor((e==null?void 0:e.cols)??120)),n=Math.max(1,Math.floor((e==null?void 0:e.rows)??30)),s=Ge(Ct({cols:r,rows:n})),o=G(),i="Local";return L.set(o,{id:o,title:i,backend:s,ready:!1,buffer:[],scrollback:"",lastCols:r,lastRows:n}),Ue(o,s),{tabId:o,title:i}}catch(r){return{error:r instanceof Error?r.message:String(r)}}}),m.ipcMain.handle("term:open-ssh",async(t,e,r)=>{const n=ee.get(e);if(!n)return{error:"Session not found"};try{const s=Math.max(2,Math.floor((r==null?void 0:r.cols)??120)),o=Math.max(1,Math.floor((r==null?void 0:r.rows)??30)),i=await kt(n.id),a=Cr(n,{cols:s,rows:o,password:i||void 0}),l=G(),c=n.name;return L.set(l,{id:l,title:c,backend:a,ready:!1,buffer:[],scrollback:"",lastCols:s,lastRows:o}),Ue(l,a),{tabId:l,title:c,kind:"ssh",label:`${n.user}@${n.host}`}}catch(s){return{error:s instanceof Error?s.message:String(s)}}}),m.ipcMain.handle("term:close",async(t,e)=>{var n,s,o;const r=L.get(e);r&&((n=r.unsub)==null||n.call(r),(s=r.unsubExit)==null||s.call(r),await((o=r.backend)==null?void 0:o.dispose()),L.delete(e),vo(e))}),m.ipcMain.handle("claude:detect",async()=>_t().detectClaudeCli()),m.ipcMain.handle("claude:open",async(t,e)=>{const r=_t();await r.startServer();const n=typeof e.cardId=="string"&&e.cardId.trim()?e.cardId.trim():G(),s=Math.max(2,Math.floor(e.cols??120)),o=Math.max(1,Math.floor(e.rows??30)),i=await r.openSession({cardId:n,cwd:e.cwd,sessionId:e.sessionId,cols:s,rows:o});if(!i.ok)return{error:i.error};const a=typeof e.title=="string"&&e.title.trim()||f.basename(e.cwd)||"Claude";L.set(i.tabId,{id:i.tabId,title:a,backend:i.backend,ready:!1,buffer:[],scrollback:"",lastCols:s,lastRows:o,lastCwd:f.resolve(e.cwd)}),Ue(i.tabId,i.backend);const l={cardId:n,tabId:i.tabId,title:a,cwd:f.resolve(e.cwd),sessionId:i.sessionId,status:"idle"};return ne.set(n,l),Ze.set(i.tabId,n),{tabId:i.tabId,cardId:n,sessionId:i.sessionId,title:a,cwd:l.cwd}}),m.ipcMain.handle("claude:update-session",async(t,e)=>{const r=ne.get(e.cardId);return r?(typeof e.title=="string"&&e.title.trim()&&(r.title=e.title.trim()),e.status&&(r.status=e.status),{ok:!0}):{ok:!1}}),m.ipcMain.handle("claude:list-sessions",async()=>({sessions:[...ne.values()].map(t=>({cardId:t.cardId,tabId:t.tabId,title:t.title,cwd:t.cwd,sessionId:t.sessionId,status:t.status}))})),m.ipcMain.handle("claude:list-projects",async(t,e)=>{const r=Array.isArray(e==null?void 0:e.extraCwds)?e.extraCwds.filter(s=>typeof s=="string"):[...ne.values()].map(s=>s.cwd);return{folders:await co(r)}}),m.ipcMain.handle("claude:list-transcripts",async()=>{const t=new Set([...ne.values()].map(r=>r.sessionId.toLowerCase()));return{sessions:go().map(r=>({...r,onBoard:t.has(r.id.toLowerCase())}))}}),m.ipcMain.handle("claude:delete-transcript",async(t,e)=>{if(typeof e!="string"||!e.trim())return{error:"Session id is required"};const r=e.trim();return[...ne.values()].some(s=>s.sessionId.toLowerCase()===r.toLowerCase())?{error:"This session is open on the board. Close the Claude card first."}:bo(r)}),m.ipcMain.handle("git:resolve-root",async(t,e)=>typeof e!="string"||!e.trim()?{root:null}:{root:await be(e.trim())}),m.ipcMain.handle("git:branches",async(t,e)=>typeof e!="string"||!e.trim()?{branches:[],current:null}:lo(e.trim())),m.ipcMain.handle("git:worktree-preview",async(t,e)=>{const r=typeof(e==null?void 0:e.repo)=="string"?e.repo.trim():"",n=typeof(e==null?void 0:e.branch)=="string"?e.branch:"";if(!r)return{error:"Repository path is required"};const s=await be(r)||r;return uo(s,n)}),m.ipcMain.handle("git:worktree-add",async(t,e)=>{const r=typeof(e==null?void 0:e.repo)=="string"?e.repo.trim():"",n=typeof(e==null?void 0:e.branch)=="string"?e.branch:"",s=typeof(e==null?void 0:e.baseRef)=="string"?e.baseRef:void 0;return r?fo(r,n,s):{error:"Repository path is required"}}),m.ipcMain.handle("git:worktree-remove",async(t,e)=>typeof e!="string"||!e.trim()?{error:"Path is required"}:mo(e.trim())),m.ipcMain.handle("claude:send-to-session",async(t,e)=>{const r=typeof e.message=="string"?e.message:"";if(!r.trim())return{error:"empty message"};const n=ne.get(e.toCardId);if(!n)return{error:"Session not found"};if(e.fromCardId&&e.fromCardId===n.cardId)return{error:"Cannot send to the same session"};const s=`\x1B[200~${r}\x1B[201~\r`,o=L.get(n.tabId);return o!=null&&o.backend?(o.backend.write(s),{ok:!0}):{error:"Target session PTY is not available"}}),m.ipcMain.handle("term:is-busy",async(t,e)=>{const r=L.get(e);if(!(r!=null&&r.backend))return!1;const n=r.backend;return!("pid"in n)||typeof n.pid!="number"?!1:xo(n.pid)}),m.ipcMain.handle("term:ready",async(t,e)=>{const r=L.get(e);if(!r)return;r.ready=!0;const n=r.buffer.splice(0);for(const s of n)Zr(r,s),P==null||P.webContents.send("term:data",{tabId:e,data:s});_e(e)}),m.ipcMain.handle("term:write",async(t,e)=>{const r=L.get(e.tabId);r!=null&&r.backend&&(r.backend.write(e.data),(e.data.includes(`
-`)||e.data.includes("\r"))&&(setTimeout(()=>void _e(e.tabId),120),setTimeout(()=>void _e(e.tabId),400)))}),m.ipcMain.handle("term:get-cwd",async(t,e)=>{const r=L.get(e);if(!r)return{cwd:null};if(!r.backend)return{cwd:r.lastCwd??null};if(r.backend.target.kind==="local")try{const n=await r.backend.getCwd();if(n)return Qe(e,n),{cwd:n}}catch{}if(r.lastCwd)return{cwd:r.lastCwd};try{const n=await r.backend.getCwd();return n&&Qe(e,n),{cwd:n}}catch{return{cwd:null}}}),m.ipcMain.handle("term:resize",async(t,e)=>{const r=L.get(e.tabId);if(!(r!=null&&r.backend))return;const n=Math.max(2,Math.floor(e.cols)),s=Math.max(1,Math.floor(e.rows));r.lastCols===n&&r.lastRows===s||(r.lastCols=n,r.lastRows=s,r.backend.resize(n,s))}),m.ipcMain.handle("settings:api-key-status",async()=>({hasKey:!!(await xe()).trim()})),m.ipcMain.handle("settings:set-api-key",async(t,e)=>(await Po(e.trim()),{ok:!0})),m.ipcMain.handle("settings:clear-api-key",async()=>(await To(),{ok:!0})),m.ipcMain.handle("settings:get",async()=>_),m.ipcMain.handle("board:get",async()=>{try{const t=await A.readFile(ir(),"utf8");return JSON.parse(t)}catch{return{cards:[],camera:{x:0,y:0,zoom:1}}}}),m.ipcMain.handle("board:save",async(t,e)=>(await A.mkdir(ae(),{recursive:!0}),await A.writeFile(ir(),JSON.stringify(e,null,2),"utf8"),{ok:!0})),m.ipcMain.handle("flows:list",async()=>ve.list()),m.ipcMain.handle("flows:get",async(t,e)=>ve.get(e)),m.ipcMain.handle("flows:upsert",async(t,e)=>ve.upsert(e)),m.ipcMain.handle("flows:delete",async(t,e)=>({ok:await ve.remove(e)})),m.ipcMain.handle("flows:run",async(t,e)=>Ie.start(e)),m.ipcMain.handle("flows:approve",async(t,e)=>Ie.approve(e.runId,e.stepId)),m.ipcMain.handle("flows:abort",async(t,e)=>Ie.abort(e)),m.ipcMain.handle("flows:stdin",async(t,e)=>Ie.writeStdin(e.runId,e.data??"")),m.ipcMain.handle("settings:set-model",async(t,e)=>(await Z({..._,modelId:e.trim()||"composer-2.5"}),_)),m.ipcMain.handle("settings:set-chat-mode",async(t,e)=>{const r=qr(e);return await Z({..._,chatMode:r}),Kr(r),_}),m.ipcMain.handle("settings:set-locale",async(t,e)=>(await Z({..._,locale:Vr(e)}),_)),m.ipcMain.handle("settings:set-local-shell",async(t,e)=>(await Z({..._,localShell:Wr(e)}),_)),m.ipcMain.handle("settings:set-christmas-theme",async(t,e)=>{const r=e===!0;return await Z({..._,christmasTheme:r,autumnTheme:r?!1:_.autumnTheme,sakuraTheme:r?!1:_.sakuraTheme,rainTheme:r?!1:_.rainTheme,firefliesTheme:r?!1:_.firefliesTheme}),_}),m.ipcMain.handle("settings:set-christmas-snow",async(t,e)=>(await Z({..._,christmasSnowAmount:(e==null?void 0:e.amount)===void 0?_.christmasSnowAmount:J(e.amount,_.christmasSnowAmount),christmasSnowSpeed:(e==null?void 0:e.speed)===void 0?_.christmasSnowSpeed:J(e.speed,_.christmasSnowSpeed),christmasSnowSmooth:(e==null?void 0:e.smooth)===void 0?_.christmasSnowSmooth:e.smooth===!0}),_)),m.ipcMain.handle("settings:set-autumn-theme",async(t,e)=>{const r=e===!0;return await Z({..._,autumnTheme:r,christmasTheme:r?!1:_.christmasTheme,sakuraTheme:r?!1:_.sakuraTheme,rainTheme:r?!1:_.rainTheme,firefliesTheme:r?!1:_.firefliesTheme}),_}),m.ipcMain.handle("settings:set-autumn-leaves",async(t,e)=>(await Z({..._,autumnLeafAmount:(e==null?void 0:e.amount)===void 0?_.autumnLeafAmount:J(e.amount,_.autumnLeafAmount),autumnLeafSpeed:(e==null?void 0:e.speed)===void 0?_.autumnLeafSpeed:J(e.speed,_.autumnLeafSpeed)}),_)),m.ipcMain.handle("settings:set-sakura-theme",async(t,e)=>{const r=e===!0;return await Z({..._,sakuraTheme:r,christmasTheme:r?!1:_.christmasTheme,autumnTheme:r?!1:_.autumnTheme,rainTheme:r?!1:_.rainTheme,firefliesTheme:r?!1:_.firefliesTheme}),_}),m.ipcMain.handle("settings:set-sakura-petals",async(t,e)=>(await Z({..._,sakuraPetalAmount:(e==null?void 0:e.amount)===void 0?_.sakuraPetalAmount:J(e.amount,_.sakuraPetalAmount),sakuraPetalSpeed:(e==null?void 0:e.speed)===void 0?_.sakuraPetalSpeed:J(e.speed,_.sakuraPetalSpeed)}),_)),m.ipcMain.handle("settings:set-rain-theme",async(t,e)=>{const r=e===!0;return await Z({..._,rainTheme:r,christmasTheme:r?!1:_.christmasTheme,autumnTheme:r?!1:_.autumnTheme,sakuraTheme:r?!1:_.sakuraTheme,firefliesTheme:r?!1:_.firefliesTheme}),_}),m.ipcMain.handle("settings:set-rain",async(t,e)=>(await Z({..._,rainAmount:(e==null?void 0:e.amount)===void 0?_.rainAmount:J(e.amount,_.rainAmount),rainSpeed:(e==null?void 0:e.speed)===void 0?_.rainSpeed:J(e.speed,_.rainSpeed)}),_)),m.ipcMain.handle("settings:set-fireflies-theme",async(t,e)=>{const r=e===!0;return await Z({..._,firefliesTheme:r,christmasTheme:r?!1:_.christmasTheme,autumnTheme:r?!1:_.autumnTheme,sakuraTheme:r?!1:_.sakuraTheme,rainTheme:r?!1:_.rainTheme}),_}),m.ipcMain.handle("settings:set-fireflies",async(t,e)=>(await Z({..._,firefliesAmount:(e==null?void 0:e.amount)===void 0?_.firefliesAmount:J(e.amount,_.firefliesAmount),firefliesSpeed:(e==null?void 0:e.speed)===void 0?_.firefliesSpeed:J(e.speed,_.firefliesSpeed)}),_)),m.ipcMain.handle("settings:list-local-shells",async()=>process.platform==="win32"?{platform:"win32",current:_.localShell,shells:Mn()}:{platform:process.platform,current:_.localShell,shells:[]}),m.ipcMain.handle("settings:list-models",async()=>{const t=await xe();return Kn(t)}),m.ipcMain.handle("usage:get-session",async()=>X),m.ipcMain.handle("usage:reset-session",async()=>(X=zr(),X)),m.ipcMain.handle("usage:get-account",async()=>{const t=await xe(),e=await fs(t);return e?{ok:!0,usage:e}:{ok:!1}}),m.ipcMain.handle("shell:open-external",async(t,e)=>/^https?:\/\//i.test(e)?(await m.shell.openExternal(e),{ok:!0}):{ok:!1}),m.ipcMain.handle("shell:open-path",async(t,e)=>{if(typeof e!="string"||!e.trim())return{ok:!1,error:"empty"};const r=await m.shell.openPath(e.trim());return r?{ok:!1,error:r}:{ok:!0}}),m.ipcMain.handle("shell:open-in-cursor",async(t,e)=>Co(e)),m.ipcMain.handle("fs:home",async()=>$.homedir()),m.ipcMain.handle("fs:pick-directory",async(t,e)=>{const r={title:typeof(e==null?void 0:e.title)=="string"&&e.title.trim()?e.title.trim():"Choose folder",defaultPath:typeof(e==null?void 0:e.defaultPath)=="string"&&e.defaultPath.trim()?e.defaultPath.trim():$.homedir(),properties:["openDirectory","createDirectory"]},n=P?await m.dialog.showOpenDialog(P,r):await m.dialog.showOpenDialog(r);return n.canceled||!n.filePaths[0]?null:n.filePaths[0]}),m.ipcMain.handle("ssh:list-identities",async()=>Fr()),m.ipcMain.handle("ssh:default-identity",async()=>Rs()),m.ipcMain.handle("ssh:pick-identity",async()=>Ns(P)),m.ipcMain.handle("ssh:read-public-key",async(t,e)=>typeof e!="string"?{ok:!1,reason:"empty"}:St(e)),m.ipcMain.handle("ssh:copy-public-key",async(t,e)=>{if(typeof e!="string")return{ok:!1,reason:"empty"};const r=await St(e);if(!r.ok)return r;try{return m.clipboard.writeText(r.content),{ok:!0,path:r.path}}catch{return{ok:!1,reason:"clipboard_failed"}}}),m.ipcMain.handle("clipboard:write-text",async(t,e)=>{if(typeof e!="string"||!e)return{ok:!1};try{return m.clipboard.writeText(e),{ok:!0}}catch{return{ok:!1}}}),m.ipcMain.handle("ssh:generate-identity",async(t,e)=>Ls(typeof e=="string"?e:void 0)),m.ipcMain.handle("ssh:password-status",async(t,e)=>typeof e!="string"||!e.trim()?{hasPassword:!1}:{hasPassword:await js(e)}),m.ipcMain.handle("ssh:set-password",async(t,e)=>{const r=typeof(e==null?void 0:e.sessionId)=="string"?e.sessionId.trim():"";if(!r)return{ok:!1,reason:"missing_session"};const n=typeof(e==null?void 0:e.password)=="string"?e.password:"";return await Bs(r,n),{ok:!0}}),m.ipcMain.handle("ssh:clear-password",async(t,e)=>(typeof e=="string"&&await vt(e),{ok:!0})),m.ipcMain.handle("ssh:install-public-key",async(t,e)=>{var i;const r=typeof(e==null?void 0:e.identityPath)=="string"?e.identityPath.trim():"";if(!r)return{ok:!1,reason:"empty"};let n=typeof(e==null?void 0:e.password)=="string"?e.password.trim():"";const s=typeof(e==null?void 0:e.sessionId)=="string"?e.sessionId.trim():"";let o=s?ee.get(s):void 0;return!o&&((i=e==null?void 0:e.session)!=null&&i.host)&&e.session.user&&(o={id:s||"draft",name:e.session.name||e.session.host,host:e.session.host,user:e.session.user,port:e.session.port,proxyJump:e.session.proxyJump,identityFile:void 0,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}),o?(!n&&s&&(n=await kt(s)),n?Fs({session:o,identityPath:r,password:n}):{ok:!1,reason:"empty_password"}):{ok:!1,reason:"missing_session"}}),m.ipcMain.handle("metrics:local",async()=>We()),m.ipcMain.handle("metrics:tab",async(t,e)=>{const r=typeof e=="string"?e.trim():"";if(!r)return We();const n=L.get(r);return n!=null&&n.backend&&n.backend.target.kind==="ssh"&&"session"in n.backend?Lo(n.backend):We()}),m.ipcMain.handle("fs:list",async(t,e)=>fr(e)),m.ipcMain.handle("fs:list-tab",async(t,e)=>{const r=L.get(e.tabId);return r!=null&&r.backend?r.backend.target.kind==="local"?fr(e.dirPath):Ho(r.backend,e.dirPath):{error:"No tab",path:"",entries:[]}}),m.ipcMain.handle("fs:read-file",async(t,e)=>ur(e)),m.ipcMain.handle("fs:write-file",async(t,e)=>dr(e==null?void 0:e.path,(e==null?void 0:e.content)??"")),m.ipcMain.handle("fs:read-tab-file",async(t,e)=>{const r=L.get(e.tabId);return r!=null&&r.backend?r.backend.target.kind==="local"?ur(e.path):jo(r.backend,e.path):{error:"No tab"}}),m.ipcMain.handle("fs:write-tab-file",async(t,e)=>{const r=L.get(e.tabId);return r!=null&&r.backend?r.backend.target.kind==="local"?dr(e.path,e.content??""):Bo(r.backend,e.path,e.content??""):{error:"No tab"}}),m.ipcMain.handle("fs:copy-into",async(t,e)=>{const r=(e.destDir||"").trim(),n=(e.sources||[]).map(o=>o.trim()).filter(Boolean),s=(e.transferId||"").trim()||G();return r?n.length?Ro(n,r,s):{error:"No files"}:{error:"No destination"}}),m.ipcMain.handle("fs:upload-tab",async(t,e)=>{const r=L.get(e.tabId),n=r==null?void 0:r.backend;if(!n||n.target.kind!=="ssh"||!("session"in n))return{error:"No SSH tab"};const s=(e.destDir||"").trim()||"~",o=(e.sources||[]).map(a=>a.trim()).filter(Boolean),i=(e.transferId||"").trim()||G();if(!o.length)return{error:"No files"};{const a=n;return Rr(a.session,o,s,{password:a.authPassword,onProgress:l=>$e({transferId:i,percent:l.percent,transferred:l.transferred,total:l.total,currentName:l.currentName})})}}),m.ipcMain.handle("fs:download-tab",async(t,e)=>{const r=L.get(e.tabId),n=r==null?void 0:r.backend;if(!n||n.target.kind!=="ssh"||!("session"in n))return{error:"No SSH tab"};const s=(e.destDir||"").trim(),o=(e.sources||[]).map(a=>a.trim()).filter(Boolean),i=(e.transferId||"").trim()||G();if(!s)return{error:"No destination"};if(!o.length)return{error:"No files"};try{await A.mkdir(s,{recursive:!0})}catch(a){return{error:a instanceof Error?a.message:String(a)}}{const a=n;return Hn(a.session,o,s,{password:a.authPassword,onProgress:l=>$e({transferId:i,percent:l.percent,transferred:l.transferred,total:l.total,currentName:l.currentName})})}}),m.ipcMain.handle("fs:rename",async(t,e)=>{const r=(e.fromPath||"").trim(),n=(e.toPath||"").trim();if(!r||!n)return{error:"Missing path"};if(r.includes("\0")||n.includes("\0"))return{error:"Invalid path"};try{return await A.rename(r,n),{ok:!0}}catch(s){return{error:s instanceof Error?s.message:String(s)}}}),m.ipcMain.handle("fs:delete",async(t,e)=>{const r=(e.targetPath||"").trim();if(!r)return{error:"Missing path"};if(r.includes("\0"))return{error:"Invalid path"};try{return await A.rm(r,{recursive:!0,force:!1}),{ok:!0}}catch(n){return{error:n instanceof Error?n.message:String(n)}}}),m.ipcMain.handle("fs:rename-tab",async(t,e)=>{const r=L.get(e.tabId);if(!(r!=null&&r.backend))return{error:"No tab"};const n=(e.fromPath||"").trim(),s=(e.toPath||"").trim();if(!n||!s)return{error:"Missing path"};if(n.includes("\0")||s.includes("\0"))return{error:"Invalid path"};if(r.backend.target.kind==="local")try{return await A.rename(n,s),{ok:!0}}catch(a){return{error:a instanceof Error?a.message:String(a)}}const o=a=>`'${a.replace(/'/g,`'"'"'`)}'`,i=await r.backend.exec(`mv -- ${o(n)} ${o(s)}`,{cwd:"~",timeoutMs:3e4});return i.timedOut?{error:"Rename timed out"}:i.exitCode!==0?{error:(i.stderr||i.stdout||"Rename failed").trim().slice(0,400)}:{ok:!0}}),m.ipcMain.handle("fs:delete-tab",async(t,e)=>{const r=L.get(e.tabId);if(!(r!=null&&r.backend))return{error:"No tab"};const n=(e.targetPath||"").trim();if(!n)return{error:"Missing path"};if(n.includes("\0"))return{error:"Invalid path"};if(n==="/"||n==="~"||n===".")return{error:"Refusing to delete that path"};if(r.backend.target.kind==="local")try{return await A.rm(n,{recursive:!0,force:!1}),{ok:!0}}catch(i){return{error:i instanceof Error?i.message:String(i)}}const s=i=>`'${i.replace(/'/g,`'"'"'`)}'`,o=await r.backend.exec(`rm -rf -- ${s(n)}`,{cwd:"~",timeoutMs:6e4});return o.timedOut?{error:"Delete timed out"}:o.exitCode!==0?{error:(o.stderr||o.stdout||"Delete failed").trim().slice(0,400)}:{ok:!0}}),m.ipcMain.handle("agent:send",async(t,e)=>{const r=L.get(e.tabId);if(!(r!=null&&r.backend))return{error:"No active terminal tab"};const n=r.backend,s=await xe(),o=G(),i=new AbortController;ke.set(o,i);let a=!1,l=!1;const c=Array.isArray(e.images)?e.images.filter(d=>d&&typeof d.data=="string"&&d.data.trim()&&typeof d.mimeType=="string"&&d.mimeType.trim()).slice(0,5).map(d=>({data:d.data.trim(),mimeType:d.mimeType.trim()})):[];return(async()=>{var d,u;try{n.target.kind==="local"?await _e(e.tabId):r.lastCwd&&n.target.kind==="ssh"&&"setCwd"in n&&n.setCwd(r.lastCwd);const p=n.target,y=ko(r),C=p.kind==="ssh"?`Active session is SSH (${p.hostLabel}). Remote working directory: ${p.cwd}. Shell proposes run on that remote host.`:`Active session is local. Working directory: ${p.cwd}.`;for await(const b of Wt({message:e.message,target:p,apiKey:s,modelId:_.modelId,chatMode:_.chatMode,locale:_.locale,signal:i.signal,images:c.length?c:void 0,agentId:((d=e.agentId)==null?void 0:d.trim())||void 0,agentStoreCwd:((u=e.agentStoreCwd)==null?void 0:u.trim())||void 0,context:{notes:C,...y?{terminalTail:y}:{}}})){if(i.signal.aborted)break;if(b.type==="status"&&(b.status==="done"||b.status==="error"||b.status==="cancelled")&&(l=!0),b.type==="usage"&&!a){a=!0;const h=ar(b.usage,b.cost);P==null||P.webContents.send("usage:updated",{last:b,session:h})}if(P==null||P.webContents.send("agent:event",{runId:o,tabId:e.tabId,event:b}),b.type==="propose"){if(_.chatMode!=="agent")continue;if(i.signal.aborted)break;const h=await Ko(o,e.tabId,b.action);if(i.signal.aborted)break;if(Ne.remember(b.action,h),h.type==="deny"){P==null||P.webContents.send("agent:event",{runId:o,tabId:e.tabId,event:{type:"text",text:`
-Denied.${h.feedback?` Feedback: ${h.feedback}`:""}
-`}});continue}if(!b.action.command||Ne.mode==="read-only"&&b.action.effect!=="read")continue;if(i.signal.aborted)break;n.write(`
-# agent: ${b.action.command}
-`);const g=await n.exec(b.action.command);if(i.signal.aborted)break;const w=[g.stdout,g.stderr,g.timedOut?"[timed out]":`[exit ${g.exitCode}]`].filter(Boolean).join("");P==null||P.webContents.send("agent:event",{runId:o,tabId:e.tabId,event:{type:"text",text:`
-${w}
-`}})}}i.signal.aborted&&!l&&(P==null||P.webContents.send("agent:event",{runId:o,tabId:e.tabId,event:{type:"status",status:"cancelled",detail:"Stopped"}}))}catch(p){const y=i.signal.aborted||p instanceof Error&&p.name==="AbortError";P==null||P.webContents.send("agent:event",{runId:o,tabId:e.tabId,event:y?{type:"status",status:"cancelled",detail:"Stopped"}:{type:"status",status:"error",detail:p instanceof Error?p.message:String(p)}})}finally{ke.delete(o)}})(),{runId:o}}),m.ipcMain.handle("agent:stop",async(t,e)=>({ok:!0,..._o(e==null?void 0:e.runId)})),m.ipcMain.handle("agent:resolve-approval",async(t,e)=>{const r=De.get(e.runId);r&&(De.delete(e.runId),r.resolve(e.decision))}),m.ipcMain.handle("meeting:list",async()=>ps()),m.ipcMain.handle("meeting:create",async(t,e)=>hs(e)),m.ipcMain.handle("meeting:get",async(t,e)=>Pe(e)),m.ipcMain.handle("meeting:save",async(t,e)=>{const{id:r,...n}=e;return gt(r,n)}),m.ipcMain.handle("meeting:save-audio",async(t,e)=>{const r=e.data instanceof Uint8Array?e.data:new Uint8Array(e.data);return ys(e.id,r)}),m.ipcMain.handle("meeting:delete",async(t,e)=>gs(e)),m.ipcMain.handle("meeting:export",async(t,e)=>ws(e,P)),m.ipcMain.handle("meeting:summarize",async(t,e)=>{const r=await Pe(e);if(!r)return{error:"not_found"};const n=await xe();if(!n.trim())return{error:"no_api_key"};const s=r.transcript.trim(),o=r.notes.trim();if(!s&&!o)return{error:"no_content"};const a=_.locale==="ko"?["아래 회의 받아쓰기와 메모를 한국어로 요약하세요.","마크다운만 출력하세요. 셸 명령은 실행하지 마세요.","","## 받아쓰기",s||"(없음)","","## 메모",o||"(없음)","","포함할 내용:","- 한 줄 개요","- 핵심 결정","- 액션 아이템 (담당/기한 있으면 포함)","- 미결 질문"].join(`
-`):["Summarize the meeting transcript and notes below.","Reply with markdown only. Do not run shell commands.","","## Transcript",s||"(none)","","## Notes",o||"(none)","","Include:","- One-line overview","- Key decisions","- Action items (owner/due if present)","- Open questions"].join(`
-`),l=G(),c=new AbortController;ke.set(l,c);const d=[];let u=!1,p=null;try{for await(const b of Wt({message:a,target:{kind:"local",cwd:$.homedir()},apiKey:n,modelId:_.modelId,chatMode:"ask",locale:_.locale,signal:c.signal,context:{notes:"Meeting summarization only. Do not propose or run shell commands."}})){if(c.signal.aborted)break;if(b.type==="text"&&d.push(b.text),b.type==="usage"&&!u){u=!0;const h=ar(b.usage,b.cost);P==null||P.webContents.send("usage:updated",{last:b,session:h})}if(b.type==="status"&&b.status==="error"&&(p=b.detail||"failed"),b.type==="status"&&b.status==="cancelled")return{error:"cancelled",runId:l}}}catch(b){return ke.delete(l),{error:b instanceof Error?b.message:String(b),runId:l}}finally{ke.delete(l)}if(p)return{error:/api key is not set|api key/i.test(p)&&/not set|settings/i.test(p)?"no_api_key":p,runId:l};const y=d.join("").trim();if(!y)return{error:"empty",runId:l};const C=await gt(e,{summary:y,status:"done"});return{ok:!0,summary:y,meeting:C,runId:l}})}function Ko(t,e,r){return Ne.needsApproval(r)?new Promise(n=>{De.set(t,{resolve:n,action:r,tabId:e}),P==null||P.webContents.send("agent:approval",{runId:t,tabId:e,action:r})}):Promise.resolve({type:"allow-once"})}m.app.setName("Drift");process.platform==="win32"&&m.app.setAppUserModelId("app.drift.desktop");function zo(){if(process.platform!=="win32")return;const t=m.app.isPackaged?f.join(process.resourcesPath,"win-openssh"):f.join(__dirname,"../resources/win-openssh");$n(t)}m.app.whenReady().then(async()=>{var r;const t=Jr(),e=k.existsSync(ye("icon.png"))?ye("icon.png"):void 0;m.app.setAboutPanelOptions({applicationName:"Drift",applicationVersion:m.app.getVersion(),copyright:"Drift",...e?{iconPath:e}:{}}),process.platform==="darwin"&&t&&((r=m.app.dock)==null||r.setIcon(t)),zo(),ee=new bn(ae()),await ee.load(),_=await Mo(),Kr(_.chatMode),ve=Us(ae),Ie=Js({getFlow:n=>ve.get(n),findBackend:n=>{for(const s of L.values())if(s.backend&&n(s.backend))return s.backend;return null},getSession:n=>ee.get(n),loadSshPassword:kt,localPtyOpts:Ct,emit:n=>{P==null||P.webContents.send("flows:event",n)}}),Wo();try{await _t().startServer()}catch(n){console.warn("[claude-host] hook server failed to start",n)}Ao(),lr(),Is(()=>P),m.app.on("activate",()=>{m.BrowserWindow.getAllWindows().length===0&&lr()})});m.app.on("window-all-closed",()=>{var t,e;for(const r of L.values())(t=r.unsub)==null||t.call(r),(e=r.backend)==null||e.dispose();L.clear(),ne.clear(),Ze.clear(),me==null||me.stop(),me=null,process.platform!=="darwin"&&m.app.quit()});process.on("uncaughtException",t=>{m.dialog.showErrorBox("Drift error",t.message)});
+`;
+function parseRateWindow(raw) {
+  if (!raw || typeof raw !== "object") return void 0;
+  const o = raw;
+  const used = typeof o.used_percentage === "number" ? o.used_percentage : typeof o.usedPercent === "number" ? o.usedPercent : null;
+  if (used == null || !Number.isFinite(used)) return void 0;
+  const resets = typeof o.resets_at === "number" ? o.resets_at : typeof o.resetsAt === "number" ? o.resetsAt : void 0;
+  return {
+    usedPercent: Math.max(0, Math.min(100, used)),
+    resetsAt: resets && Number.isFinite(resets) ? resets : void 0
+  };
+}
+function parseStatuslineUsage(cardId, raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const root = raw;
+  const limits = root.rate_limits && typeof root.rate_limits === "object" ? root.rate_limits : root.rateLimits && typeof root.rateLimits === "object" ? root.rateLimits : null;
+  const fiveHour = limits ? parseRateWindow(limits.five_hour ?? limits.fiveHour) : void 0;
+  const sevenDay = limits ? parseRateWindow(limits.seven_day ?? limits.sevenDay) : void 0;
+  const ctx = root.context_window && typeof root.context_window === "object" ? root.context_window : root.contextWindow && typeof root.contextWindow === "object" ? root.contextWindow : null;
+  let contextPercent;
+  if (ctx) {
+    const v = ctx.used_percentage ?? ctx.usedPercent;
+    if (typeof v === "number" && Number.isFinite(v)) {
+      contextPercent = Math.max(0, Math.min(100, v));
+    } else if (v === null) {
+      contextPercent = null;
+    }
+  }
+  const model = root.model && typeof root.model === "object" ? root.model : null;
+  const modelId = typeof (model == null ? void 0 : model.id) === "string" && model.id.trim() ? model.id.trim() : void 0;
+  const modelLabel = typeof (model == null ? void 0 : model.display_name) === "string" && model.display_name.trim() ? model.display_name.trim() : typeof (model == null ? void 0 : model.displayName) === "string" && model.displayName.trim() ? model.displayName.trim() : void 0;
+  const effortObj = root.effort && typeof root.effort === "object" ? root.effort : null;
+  const effortLevel = typeof (effortObj == null ? void 0 : effortObj.level) === "string" && effortObj.level.trim() ? effortObj.level.trim() : typeof root.effortLevel === "string" && root.effortLevel.trim() ? root.effortLevel.trim() : void 0;
+  if (!fiveHour && !sevenDay && contextPercent === void 0 && !modelId && !modelLabel && !effortLevel) {
+    return null;
+  }
+  return {
+    cardId,
+    fiveHour,
+    sevenDay,
+    contextPercent,
+    modelId,
+    modelLabel,
+    effortLevel,
+    updatedAt: Date.now()
+  };
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+function sendJson(res, status, body) {
+  const data = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json",
+    "Content-Length": Buffer.byteLength(data)
+  });
+  res.end(data);
+}
+function claudeProjectsDir$1() {
+  return path.join(os.homedir(), ".claude", "projects");
+}
+function hasClaudeTranscript(sessionId) {
+  if (!/^[0-9a-f-]{36}$/i.test(sessionId)) return false;
+  try {
+    const root = claudeProjectsDir$1();
+    if (!node_fs.existsSync(root)) return false;
+    return node_fs.readdirSync(root).some(
+      (dir) => node_fs.existsSync(path.join(root, dir, `${sessionId}.jsonl`))
+    );
+  } catch {
+    return false;
+  }
+}
+function isExecutableFile(p, env) {
+  try {
+    if (!node_fs.existsSync(p)) return false;
+    if (process.platform === "darwin" && p.includes(`${path.sep}claude-code-vm${path.sep}`)) {
+      return false;
+    }
+    node_child_process.execFileSync(p, ["--version"], {
+      encoding: "utf8",
+      timeout: 8e3,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: env ?? localShellEnv()
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function knownClaudeCliPaths() {
+  const home = os.homedir();
+  const out = [];
+  if (process.platform === "win32") {
+    const local = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    out.push(
+      path.join(local, "claude", "claude.exe"),
+      path.join(home, ".local", "bin", "claude.exe")
+    );
+  } else {
+    out.push(path.join(home, ".local", "bin", "claude"));
+    const nvmDir = process.env.NVM_DIR || path.join(home, ".nvm");
+    const nvmCurrent = path.join(nvmDir, "current", "bin", "claude");
+    out.push(nvmCurrent);
+    try {
+      const versionsRoot = path.join(nvmDir, "versions", "node");
+      if (node_fs.existsSync(versionsRoot)) {
+        const versions = node_fs.readdirSync(versionsRoot).sort(
+          (a, b) => b.localeCompare(a, void 0, { numeric: true })
+        );
+        for (const ver of versions.slice(0, 3)) {
+          out.push(path.join(versionsRoot, ver, "bin", "claude"));
+        }
+      }
+    } catch {
+    }
+  }
+  return out;
+}
+function findBundledClaudeCli() {
+  if (process.platform === "darwin") {
+    const root = path.join(
+      os.homedir(),
+      "Library",
+      "Application Support",
+      "Claude",
+      "claude-code"
+    );
+    if (!node_fs.existsSync(root)) return null;
+    try {
+      const versions = node_fs.readdirSync(root).filter((name) => /^\d/.test(name)).sort((a, b) => b.localeCompare(a, void 0, { numeric: true }));
+      for (const ver of versions) {
+        const verDir = path.join(root, ver);
+        let hashes = [];
+        try {
+          hashes = node_fs.readdirSync(verDir);
+        } catch {
+          continue;
+        }
+        for (const hash of hashes) {
+          const candidate = path.join(
+            verDir,
+            hash,
+            "claude.app",
+            "Contents",
+            "MacOS",
+            "claude"
+          );
+          if (isExecutableFile(candidate, process.env)) return candidate;
+        }
+      }
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform === "win32") {
+    const root = path.join(
+      process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
+      "AnthropicClaude"
+    );
+    const candidates = [
+      path.join(root, "claude.exe"),
+      path.join(root, "claude-code", "claude.exe")
+    ];
+    for (const c of candidates) {
+      if (isExecutableFile(c, process.env)) return c;
+    }
+  }
+  return null;
+}
+let cachedClaudeCli;
+function detectClaudeCli() {
+  if (cachedClaudeCli) return cachedClaudeCli;
+  for (const candidate of knownClaudeCliPaths()) {
+    if (isExecutableFile(candidate, process.env)) {
+      cachedClaudeCli = { ok: true, path: candidate, source: "path" };
+      return cachedClaudeCli;
+    }
+  }
+  const env = localShellEnv();
+  try {
+    const which = process.platform === "win32" ? "where" : "which";
+    const out = node_child_process.execFileSync(which, ["claude"], {
+      encoding: "utf8",
+      timeout: 5e3,
+      env
+    }).split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+    if (out && isExecutableFile(out, env)) {
+      cachedClaudeCli = { ok: true, path: out, source: "path" };
+      return cachedClaudeCli;
+    }
+  } catch {
+  }
+  for (const candidate of knownClaudeCliPaths()) {
+    if (isExecutableFile(candidate, env)) {
+      cachedClaudeCli = { ok: true, path: candidate, source: "path" };
+      return cachedClaudeCli;
+    }
+  }
+  const bundled = findBundledClaudeCli();
+  if (bundled) {
+    cachedClaudeCli = { ok: true, path: bundled, source: "bundled" };
+    return cachedClaudeCli;
+  }
+  cachedClaudeCli = { ok: false, error: "not_found" };
+  return cachedClaudeCli;
+}
+function mapHookToStatus(eventName) {
+  const e = eventName.toLowerCase();
+  if (e.includes("notification") || e.includes("permission") || e.includes("elicitation") || e.includes("needs_input")) {
+    return "waiting";
+  }
+  if (e === "stop" || e === "sessionend") return "done";
+  if (e === "subagentstart" || e === "userpromptsubmit" || e === "sessionstart" || e === "pretooluse") {
+    return "running";
+  }
+  if (e === "subagentstop" || e === "posttooluse") return "running";
+  return "running";
+}
+function extractHookEvent(raw) {
+  if (!raw || typeof raw !== "object") return "unknown";
+  const o = raw;
+  if (typeof o.hook_event_name === "string") return o.hook_event_name;
+  if (typeof o.event === "string") return o.event;
+  if (typeof o.type === "string") return o.type;
+  return "unknown";
+}
+function createClaudeHost(deps) {
+  let server = null;
+  let hookPort = 0;
+  function ensureHooksDir() {
+    const dir = deps.hooksDir();
+    node_fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  function mcpScriptPath() {
+    const dest = path.join(deps.userDataDir(), "claude-mcp-sessions.cjs");
+    node_fs.mkdirSync(path.dirname(dest), { recursive: true });
+    node_fs.writeFileSync(dest, MCP_SESSIONS_SOURCE, "utf8");
+    return dest;
+  }
+  function statuslineScriptPath() {
+    const dest = path.join(deps.userDataDir(), "claude-statusline-relay.cjs");
+    node_fs.mkdirSync(path.dirname(dest), { recursive: true });
+    node_fs.writeFileSync(dest, STATUSLINE_RELAY_SOURCE, "utf8");
+    return dest;
+  }
+  function writeMcpConfig(cardId) {
+    const dir = ensureHooksDir();
+    const script = mcpScriptPath();
+    const file = path.join(dir, `${cardId}.mcp.json`);
+    node_fs.writeFileSync(
+      file,
+      JSON.stringify({
+        mcpServers: {
+          drift: {
+            type: "stdio",
+            command: process.execPath,
+            args: [script],
+            env: {
+              ELECTRON_RUN_AS_NODE: "1",
+              DRIFT_HOOK_PORT: String(hookPort),
+              DRIFT_CARD_ID: cardId
+            }
+          }
+        }
+      }),
+      "utf8"
+    );
+    return file;
+  }
+  function quoteForShell(p) {
+    if (process.platform === "win32") {
+      return `'${p.replace(/'/g, "''")}'`;
+    }
+    return `'${p.replace(/'/g, `'\\''`)}'`;
+  }
+  function writeHookSettings(cardId) {
+    const dir = ensureHooksDir();
+    const hook = [
+      {
+        type: "http",
+        url: `http://127.0.0.1:${hookPort}/hook/${encodeURIComponent(cardId)}`,
+        timeout: 3
+      }
+    ];
+    const statusline = statuslineScriptPath();
+    const statusCmd = process.platform === "win32" ? `set ELECTRON_RUN_AS_NODE=1&& set DRIFT_HOOK_PORT=${hookPort}&& set DRIFT_CARD_ID=${cardId}&& "${process.execPath}" "${statusline}"` : `ELECTRON_RUN_AS_NODE=1 DRIFT_HOOK_PORT=${hookPort} DRIFT_CARD_ID=${quoteForShell(cardId)} ${quoteForShell(process.execPath)} ${quoteForShell(statusline)}`;
+    const file = path.join(dir, `${cardId}.json`);
+    node_fs.writeFileSync(
+      file,
+      JSON.stringify({
+        permissions: {
+          allow: [
+            "mcp__drift",
+            "mcp__drift__*",
+            "mcp__drift__list_sessions",
+            "mcp__drift__send_to_session"
+          ]
+        },
+        statusLine: {
+          type: "command",
+          command: statusCmd
+        },
+        hooks: {
+          PreToolUse: [{ matcher: "*", hooks: hook }],
+          PostToolUse: [{ matcher: "Agent", hooks: hook }],
+          PostToolUseFailure: [{ matcher: "Agent", hooks: hook }],
+          SubagentStart: [{ hooks: hook }],
+          SubagentStop: [{ hooks: hook }],
+          SessionStart: [{ hooks: hook }],
+          UserPromptSubmit: [{ hooks: hook }],
+          Stop: [{ hooks: hook }],
+          Notification: [
+            {
+              matcher: "permission_prompt|elicitation_dialog|agent_needs_input",
+              hooks: hook
+            }
+          ]
+        }
+      }),
+      "utf8"
+    );
+    return file;
+  }
+  function buildClaudeCommand(cardId, sessionId, claudePath) {
+    const settings = writeHookSettings(cardId);
+    const mcp = writeMcpConfig(cardId);
+    const sid = /^[0-9a-f-]{36}$/i.test(sessionId) ? sessionId : node_crypto.randomUUID();
+    const sessionFlag = hasClaudeTranscript(sid) ? `--resume ${sid}` : `--session-id ${sid}`;
+    return `${quoteForShell(claudePath)} ${sessionFlag} --settings ${quoteForShell(settings)} --mcp-config ${quoteForShell(mcp)}`;
+  }
+  async function handleHookPost(cardId, req, res) {
+    try {
+      const rawText = await readBody(req);
+      let raw = rawText;
+      try {
+        raw = JSON.parse(rawText);
+      } catch {
+      }
+      const event = extractHookEvent(raw);
+      const status = mapHookToStatus(event);
+      deps.onHook({ cardId, event, status, raw });
+      sendJson(res, 200, { ok: true });
+    } catch (err) {
+      sendJson(res, 500, {
+        error: err instanceof Error ? err.message : String(err)
+      });
+    }
+  }
+  async function handleStatuslinePost(cardId, req, res) {
+    try {
+      const rawText = await readBody(req);
+      let raw = {};
+      try {
+        raw = JSON.parse(rawText || "{}");
+      } catch {
+        raw = {};
+      }
+      const usage = parseStatuslineUsage(cardId, raw);
+      if (usage) deps.onUsage(usage);
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("");
+    } catch {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("");
+    }
+  }
+  async function handleMcp(cardId, route, req, res) {
+    try {
+      if (route === "sessions" && req.method === "GET") {
+        const sessions = deps.listOtherSessions(cardId).map((s) => ({
+          name: s.title,
+          folder: s.cwd,
+          state: s.status,
+          cardId: s.cardId
+        }));
+        sendJson(res, 200, { sessions });
+        return;
+      }
+      if (route === "send" && req.method === "POST") {
+        const rawText = await readBody(req);
+        const body = JSON.parse(rawText || "{}");
+        const targetName = (body.session || "").trim();
+        const message = body.message ?? "";
+        if (!targetName || !message) {
+          sendJson(res, 400, { error: "session and message are required" });
+          return;
+        }
+        const peers = deps.listOtherSessions(cardId);
+        const hit = peers.find((p) => p.title === targetName) || peers.find((p) => p.cardId === targetName);
+        if (!hit) {
+          sendJson(res, 404, { error: `Session not found: ${targetName}` });
+          return;
+        }
+        const paste = `\x1B[200~${message}\x1B[201~\r`;
+        const ok = deps.writeToTab(hit.tabId, paste);
+        if (!ok) {
+          sendJson(res, 500, { error: "Target session PTY is not available" });
+          return;
+        }
+        sendJson(res, 200, { result: "sent" });
+        return;
+      }
+      sendJson(res, 404, { error: "unknown route" });
+    } catch (err) {
+      sendJson(res, 500, {
+        error: err instanceof Error ? err.message : String(err)
+      });
+    }
+  }
+  function startServer() {
+    if (server && hookPort) return Promise.resolve(hookPort);
+    return new Promise((resolve, reject) => {
+      server = node_http.createServer((req, res) => {
+        const url = new URL(req.url || "/", "http://127.0.0.1");
+        const statusMatch = url.pathname.match(
+          /^\/hook\/([^/]+)\/statusline$/
+        );
+        if (statusMatch && req.method === "POST") {
+          void handleStatuslinePost(
+            decodeURIComponent(statusMatch[1]),
+            req,
+            res
+          );
+          return;
+        }
+        const hookMatch = url.pathname.match(/^\/hook\/([^/]+)$/);
+        if (hookMatch && req.method === "POST") {
+          void handleHookPost(decodeURIComponent(hookMatch[1]), req, res);
+          return;
+        }
+        const mcpMatch = url.pathname.match(/^\/mcp\/([^/]+)\/([^/]+)$/);
+        if (mcpMatch) {
+          void handleMcp(
+            decodeURIComponent(mcpMatch[1]),
+            mcpMatch[2],
+            req,
+            res
+          );
+          return;
+        }
+        sendJson(res, 404, { error: "not found" });
+      });
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        if (!addr || typeof addr === "string") {
+          reject(new Error("hook server failed to bind"));
+          return;
+        }
+        hookPort = addr.port;
+        resolve(hookPort);
+      });
+      server.on("error", reject);
+    });
+  }
+  async function openSession(input) {
+    var _a;
+    const cli = detectClaudeCli();
+    if (!cli.ok) {
+      return {
+        ok: false,
+        error: "Claude Code CLI (`claude`) was not found. Install with: npm install -g @anthropic-ai/claude-code"
+      };
+    }
+    const cwd = path.resolve(input.cwd);
+    if (!node_fs.existsSync(cwd)) {
+      return { ok: false, error: `Working folder not found: ${input.cwd}` };
+    }
+    await startServer();
+    const sessionId = input.sessionId && /^[0-9a-f-]{36}$/i.test(input.sessionId) ? input.sessionId : node_crypto.randomUUID();
+    const command = buildClaudeCommand(input.cardId, sessionId, cli.path);
+    try {
+      const backend = createLocalPty({
+        cwd,
+        cols: input.cols,
+        rows: input.rows,
+        shellKind: process.platform === "win32" ? ((_a = deps.localShellKind) == null ? void 0 : _a.call(deps)) ?? "powershell" : void 0,
+        command,
+        stripEnvKeys: PARENT_SESSION_VARS,
+        env: {
+          DRIFT_HOOK_PORT: String(hookPort),
+          DRIFT_CARD_ID: input.cardId
+        }
+      });
+      return {
+        ok: true,
+        tabId: backend.id,
+        sessionId,
+        backend
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+  function stop() {
+    try {
+      server == null ? void 0 : server.close();
+    } catch {
+    }
+    server = null;
+    hookPort = 0;
+  }
+  return {
+    startServer,
+    openSession,
+    detectClaudeCli,
+    hasClaudeTranscript,
+    getHookPort: () => hookPort,
+    stop
+  };
+}
+const SESSION_LIMIT = 150;
+const HEAD_BYTES = 256 * 1024;
+function claudeJsonPath() {
+  return path.join(os.homedir(), ".claude.json");
+}
+function claudeProjectsDir() {
+  return path.join(os.homedir(), ".claude", "projects");
+}
+function normPath(p) {
+  return path.resolve(p).toLowerCase();
+}
+function git(cwd, args) {
+  return new Promise((resolve) => {
+    node_child_process.execFile(
+      "git",
+      ["-C", cwd, ...args],
+      { windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+      (err, out) => {
+        resolve(err ? null : String(out ?? ""));
+      }
+    );
+  });
+}
+function parsePorcelainWorktrees(out, rootPath) {
+  var _a, _b;
+  const results = [];
+  for (const block of out.split(/\r?\n\r?\n/)) {
+    const wt = (_a = block.match(/^worktree (.+)$/m)) == null ? void 0 : _a[1];
+    if (!wt) continue;
+    const branch = ((_b = block.match(/^branch refs\/heads\/(.+)$/m)) == null ? void 0 : _b[1]) ?? "(detached)";
+    const resolved = path.resolve(wt);
+    const isRoot = normPath(resolved) === normPath(rootPath);
+    results.push({
+      path: resolved,
+      branch,
+      worktreeOf: isRoot ? void 0 : rootPath
+    });
+  }
+  return results;
+}
+async function attachGitMeta(folder) {
+  var _a;
+  const out = await git(folder.path, [
+    "status",
+    "--porcelain=v2",
+    "--branch"
+  ]);
+  if (out == null) return;
+  const ab = out.match(/^# branch\.ab \+(\d+) -(\d+)$/m);
+  folder.changes = out.split("\n").filter((l) => l && !l.startsWith("#")).length;
+  if (ab) {
+    folder.ahead = Number(ab[1]);
+    folder.behind = Number(ab[2]);
+  }
+  const head = (_a = out.match(/^# branch\.head (.+)$/m)) == null ? void 0 : _a[1];
+  if (head && head !== "(detached)" && !folder.branch) {
+    folder.branch = head;
+  } else if (head === "(detached)") {
+    folder.branch = folder.branch ?? "(detached)";
+  }
+}
+function readClaudeJsonProjects() {
+  try {
+    const raw = JSON.parse(node_fs.readFileSync(claudeJsonPath(), "utf8"));
+    const projects = raw.projects || {};
+    return Object.entries(projects).filter(([p]) => node_fs.existsSync(p)).map(([p, v]) => ({
+      path: path.resolve(p),
+      trusted: !!v.hasTrustDialogAccepted,
+      lastStartTime: v.lastStartTime || 0
+    })).sort((a, b) => b.lastStartTime - a.lastStartTime);
+  } catch {
+    return [];
+  }
+}
+async function resolveGitRoot(cwd) {
+  const out = await git(cwd, ["rev-parse", "--show-toplevel"]);
+  if (!out) return null;
+  const root = out.trim();
+  return root && node_fs.existsSync(root) ? path.resolve(root) : null;
+}
+function worktreeTargetDir(repo, branch) {
+  const safe = branch.replace(/[\\/]/g, "-");
+  return path.join(
+    path.dirname(repo),
+    `${path.basename(repo)}.worktrees`,
+    safe
+  );
+}
+async function listClaudeProjectFolders(extraCwds = []) {
+  const fromJson = readClaudeJsonProjects();
+  const seen = /* @__PURE__ */ new Map();
+  for (const e of fromJson) {
+    seen.set(normPath(e.path), {
+      path: e.path,
+      trusted: e.trusted
+    });
+  }
+  for (const raw of extraCwds) {
+    if (!raw || typeof raw !== "string") continue;
+    const p = path.resolve(raw);
+    if (!node_fs.existsSync(p)) continue;
+    const key = normPath(p);
+    if (!seen.has(key)) {
+      seen.set(key, { path: p });
+    }
+  }
+  const roots = /* @__PURE__ */ new Set();
+  for (const folder of [...seen.values()]) {
+    const root = await resolveGitRoot(folder.path);
+    if (root) roots.add(normPath(root));
+  }
+  const rootPaths = [];
+  for (const folder of [...seen.values()]) {
+    const root = await resolveGitRoot(folder.path);
+    if (root && !rootPaths.some((r) => normPath(r) === normPath(root))) {
+      rootPaths.push(root);
+    }
+  }
+  for (const root of rootPaths) {
+    const out = await git(root, ["worktree", "list", "--porcelain"]);
+    if (!out) {
+      const key = normPath(root);
+      if (!seen.has(key)) seen.set(key, { path: root });
+      continue;
+    }
+    for (const wt of parsePorcelainWorktrees(out, root)) {
+      const key = normPath(wt.path);
+      const existing = seen.get(key);
+      if (existing) {
+        existing.branch = wt.branch;
+        if (wt.worktreeOf) existing.worktreeOf = wt.worktreeOf;
+      } else {
+        seen.set(key, {
+          path: wt.path,
+          branch: wt.branch,
+          worktreeOf: wt.worktreeOf
+        });
+      }
+    }
+    const rootEntry = seen.get(normPath(root));
+    if (rootEntry && !rootEntry.branch) {
+      const head = await git(root, ["branch", "--show-current"]);
+      if (head == null ? void 0 : head.trim()) rootEntry.branch = head.trim();
+    }
+  }
+  const all = [...seen.values()];
+  await Promise.all(all.map((f) => attachGitMeta(f)));
+  return all;
+}
+async function listLocalBranches(repo) {
+  const root = await resolveGitRoot(repo) || repo;
+  const out = await git(root, [
+    "for-each-ref",
+    "--sort=-committerdate",
+    "--format=%(refname:short)%09%(HEAD)",
+    "refs/heads"
+  ]);
+  if (out == null) return { branches: [], current: null };
+  const branches = [];
+  let current = null;
+  for (const line of out.split("\n")) {
+    const [name, head] = line.split("	");
+    if (!(name == null ? void 0 : name.trim())) continue;
+    branches.push(name.trim());
+    if ((head == null ? void 0 : head.trim()) === "*") current = name.trim();
+  }
+  if (!current) {
+    const show = await git(root, ["branch", "--show-current"]);
+    current = (show == null ? void 0 : show.trim()) || null;
+  }
+  return { branches, current };
+}
+function previewWorktreePath(repo, branch) {
+  const b = String(branch || "").trim();
+  if (!b) return { error: "Branch name is required" };
+  if (b.startsWith("-")) {
+    return { error: `Invalid branch name: ${b}` };
+  }
+  const dir = worktreeTargetDir(repo, b);
+  return { path: dir };
+}
+async function addWorktree(repo, branch, baseRef) {
+  const b = String(branch || "").trim();
+  if (!b) return { error: "Branch name is required" };
+  if (b.startsWith("-")) {
+    return { error: `Invalid branch name: ${b}` };
+  }
+  const root = await resolveGitRoot(repo) || path.resolve(repo);
+  const check = await git(root, ["check-ref-format", "--branch", b]);
+  if (check == null) {
+    return { error: `Invalid branch name: ${b}` };
+  }
+  const dir = worktreeTargetDir(root, b);
+  if (node_fs.existsSync(dir)) {
+    return { error: `Folder already exists: ${dir}` };
+  }
+  const exists = await git(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${b}`]) != null;
+  const base = (baseRef || "HEAD").trim() || "HEAD";
+  return new Promise((resolve) => {
+    const args = exists ? ["worktree", "add", dir, b] : ["worktree", "add", "-b", b, dir, base];
+    node_child_process.execFile(
+      "git",
+      ["-C", root, ...args],
+      { windowsHide: true },
+      (err, _out, stderr) => {
+        if (err) {
+          resolve({
+            error: String(stderr || err.message || "worktree add failed").trim()
+          });
+          return;
+        }
+        resolve({ path: dir });
+      }
+    );
+  });
+}
+async function removeWorktree(worktreePath) {
+  const wt = path.resolve(worktreePath);
+  if (!node_fs.existsSync(wt)) {
+    return { error: `Path not found: ${wt}` };
+  }
+  const root = await resolveGitRoot(wt);
+  if (!root) return { error: "Not a git worktree" };
+  if (normPath(root) === normPath(wt)) {
+    return { error: "Cannot remove the main worktree" };
+  }
+  const dirty = await git(wt, ["status", "--porcelain"]);
+  if (dirty == null) {
+    return { error: "Could not read worktree status" };
+  }
+  if (dirty.trim()) {
+    return {
+      error: "Worktree has uncommitted changes. Commit or stash them first, then remove."
+    };
+  }
+  return new Promise((resolve) => {
+    node_child_process.execFile(
+      "git",
+      ["-C", root, "worktree", "remove", wt],
+      { windowsHide: true },
+      (err, _out, stderr) => {
+        if (err) {
+          resolve({
+            error: String(
+              stderr || err.message || "worktree remove failed"
+            ).trim()
+          });
+          return;
+        }
+        resolve({ ok: true });
+      }
+    );
+  });
+}
+function headLines(file, bytes = HEAD_BYTES) {
+  const fd = node_fs.openSync(file, "r");
+  try {
+    const size = node_fs.statSync(file).size;
+    const buf = Buffer.alloc(Math.min(bytes, size));
+    node_fs.readSync(fd, buf, 0, buf.length, 0);
+    return buf.toString("utf8").split("\n").slice(0, -1);
+  } finally {
+    node_fs.closeSync(fd);
+  }
+}
+function parseJsonLine(line) {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
+function realPrompt(t) {
+  if (typeof t !== "string") return null;
+  const s = t.trim();
+  if (!s || s.startsWith("<")) return null;
+  return s.replace(/\s+/g, " ").slice(0, 120);
+}
+function newestTranscriptFiles(root, match, depth) {
+  const out = [];
+  const walk = (dir, d) => {
+    let ents = [];
+    try {
+      ents = node_fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of ents) {
+      const name = String(ent.name);
+      const p = path.join(dir, name);
+      if (ent.isDirectory() && d > 0) walk(p, d - 1);
+      else if (ent.isFile() && match(name)) {
+        try {
+          out.push({ p, at: node_fs.statSync(p).mtimeMs });
+        } catch {
+        }
+      }
+    }
+  };
+  walk(root, depth);
+  return out.sort((a, b) => b.at - a.at).slice(0, SESSION_LIMIT);
+}
+function listClaudeTranscripts() {
+  const root = claudeProjectsDir();
+  if (!node_fs.existsSync(root)) return [];
+  return newestTranscriptFiles(
+    root,
+    (n) => /^[0-9a-f-]{36}\.jsonl$/i.test(n),
+    1
+  ).map(({ p, at }) => {
+    let cwd = "";
+    let title = null;
+    for (const j of headLines(p).map(parseJsonLine)) {
+      if (!j) continue;
+      if (!cwd && typeof j.cwd === "string") cwd = j.cwd;
+      if (!title && j.type === "user" && !j.isMeta) {
+        const message = j.message;
+        const c = message == null ? void 0 : message.content;
+        if (typeof c === "string") title = realPrompt(c);
+        else if (Array.isArray(c)) {
+          const textPart = c.find(
+            (x) => !!x && typeof x === "object" && x.type === "text"
+          );
+          title = realPrompt(textPart == null ? void 0 : textPart.text);
+        }
+      }
+      if (cwd && title) break;
+    }
+    if (!title) return null;
+    return {
+      id: path.basename(p, ".jsonl"),
+      cwd,
+      title,
+      at
+    };
+  }).filter((s) => !!s);
+}
+function findClaudeTranscriptPath(sessionId) {
+  if (!/^[0-9a-f-]{36}$/i.test(sessionId)) return null;
+  const root = claudeProjectsDir();
+  if (!node_fs.existsSync(root)) return null;
+  try {
+    for (const dir of node_fs.readdirSync(root, { withFileTypes: true })) {
+      if (!dir.isDirectory()) continue;
+      const p = path.join(root, String(dir.name), `${sessionId}.jsonl`);
+      if (node_fs.existsSync(p)) return p;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+function deleteClaudeTranscript(sessionId) {
+  const id = String(sessionId || "").trim();
+  if (!/^[0-9a-f-]{36}$/i.test(id)) {
+    return { error: "Invalid session id" };
+  }
+  const file = findClaudeTranscriptPath(id);
+  if (!file) return { error: "Transcript not found" };
+  try {
+    node_fs.unlinkSync(file);
+    return { ok: true, path: file };
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+const SCROLLBACK_MAX_CHARS = 48e3;
+const AGENT_TAIL_MAX_CHARS = 8e3;
+function stripAnsi(s) {
+  return s.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\x1b[PX^_][\s\S]*?\x1b\\/g, "").replace(/\x1b./g, "");
+}
+function appendScrollback(tab, data) {
+  tab.scrollback += data;
+  if (tab.scrollback.length > SCROLLBACK_MAX_CHARS) {
+    tab.scrollback = tab.scrollback.slice(-SCROLLBACK_MAX_CHARS);
+  }
+}
+function terminalTailForAgent(tab) {
+  const plain = stripAnsi(tab.scrollback).replace(/\r/g, "");
+  if (plain.length <= AGENT_TAIL_MAX_CHARS) return plain.trimEnd();
+  return plain.slice(-AGENT_TAIL_MAX_CHARS).replace(/^[^\n]*\n/, "").trimEnd();
+}
+let cwdPollTimer = null;
+let mainWindow = null;
+let sessionStore;
+let flowsStore;
+let flowRunner;
+const tabs = /* @__PURE__ */ new Map();
+const claudeSessions = /* @__PURE__ */ new Map();
+const claudeTabToCard = /* @__PURE__ */ new Map();
+let claudeHost = null;
+const policy = new ApprovalPolicy("ask");
+function ensureClaudeHost() {
+  if (claudeHost) return claudeHost;
+  claudeHost = createClaudeHost({
+    hooksDir: () => path.join(dataDir(), "claude-hooks"),
+    userDataDir: dataDir,
+    localShellKind: () => process.platform === "win32" ? appSettings.localShell : void 0,
+    onHook: (payload) => {
+      const rec = claudeSessions.get(payload.cardId);
+      if (rec) rec.status = payload.status;
+      mainWindow == null ? void 0 : mainWindow.webContents.send("claude:hook", payload);
+    },
+    onUsage: (payload) => {
+      mainWindow == null ? void 0 : mainWindow.webContents.send("claude:usage", payload);
+    },
+    writeToTab: (tabId, data) => {
+      const tab = tabs.get(tabId);
+      if (!(tab == null ? void 0 : tab.backend)) return false;
+      tab.backend.write(data);
+      return true;
+    },
+    listOtherSessions: (fromCardId) => [...claudeSessions.values()].filter((s) => s.cardId !== fromCardId)
+  });
+  return claudeHost;
+}
+function unregisterClaudeByTab(tabId) {
+  const cardId = claudeTabToCard.get(tabId);
+  if (!cardId) return;
+  claudeTabToCard.delete(tabId);
+  claudeSessions.delete(cardId);
+}
+const pendingApprovals = /* @__PURE__ */ new Map();
+const activeAgentRuns = /* @__PURE__ */ new Map();
+function clampUnit(value, fallback) {
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(1, Math.max(0, n));
+}
+let appSettings = {
+  modelId: "composer-2.5",
+  chatMode: "agent",
+  locale: "ko",
+  localShell: "powershell",
+  christmasTheme: false,
+  christmasSnowAmount: 0.55,
+  christmasSnowSpeed: 0.5,
+  christmasSnowSmooth: false,
+  autumnTheme: false,
+  autumnLeafAmount: 0.55,
+  autumnLeafSpeed: 0.5,
+  sakuraTheme: false,
+  sakuraPetalAmount: 0.55,
+  sakuraPetalSpeed: 0.5,
+  rainTheme: false,
+  rainAmount: 0.55,
+  rainSpeed: 0.5,
+  firefliesTheme: false,
+  firefliesAmount: 0.55,
+  firefliesSpeed: 0.5
+};
+function normalizeLocalShell(value) {
+  if (value === "cmd" || value === "gitbash" || value === "powershell") {
+    return value;
+  }
+  return "powershell";
+}
+function localPtyOpts(size) {
+  return {
+    cols: size == null ? void 0 : size.cols,
+    rows: size == null ? void 0 : size.rows,
+    shellKind: process.platform === "win32" ? appSettings.localShell : void 0
+  };
+}
+function stopAgentRuns(runId) {
+  const stopped = [];
+  for (const [id, pending] of [...pendingApprovals.entries()]) {
+    if (runId && id !== runId) continue;
+    pendingApprovals.delete(id);
+    pending.resolve({ type: "deny", feedback: "Stopped by user" });
+    if (!stopped.includes(id)) stopped.push(id);
+  }
+  for (const [id, controller] of [...activeAgentRuns.entries()]) {
+    if (runId && id !== runId) continue;
+    if (!controller.signal.aborted) controller.abort();
+    if (!stopped.includes(id)) stopped.push(id);
+  }
+  return { stopped };
+}
+function openPathInCursorApp(targetPath) {
+  const raw = typeof targetPath === "string" ? targetPath.trim() : "";
+  if (!raw) return Promise.resolve({ ok: false, error: "empty" });
+  const dir = path.resolve(raw);
+  if (!node_fs.existsSync(dir)) return Promise.resolve({ ok: false, error: "not_found" });
+  const candidates = [];
+  if (process.platform === "darwin") {
+    const appBin = "/Applications/Cursor.app/Contents/Resources/app/bin/cursor";
+    if (node_fs.existsSync(appBin)) candidates.push({ cmd: appBin, args: ["-n", dir] });
+    candidates.push({ cmd: "cursor", args: ["-n", dir] });
+    candidates.push({
+      cmd: "open",
+      args: ["-na", "Cursor", "--args", dir]
+    });
+  } else if (process.platform === "win32") {
+    candidates.push({ cmd: "cursor.cmd", args: ["-n", dir], shell: true });
+    candidates.push({ cmd: "cursor", args: ["-n", dir], shell: true });
+  } else {
+    const appBin = "/usr/share/cursor/bin/cursor";
+    if (node_fs.existsSync(appBin)) candidates.push({ cmd: appBin, args: ["-n", dir] });
+    candidates.push({ cmd: "cursor", args: ["-n", dir] });
+  }
+  const tryOne = (c) => new Promise((resolve, reject) => {
+    const child = node_child_process.spawn(c.cmd, c.args, {
+      stdio: "ignore",
+      windowsHide: true,
+      shell: c.shell ?? false,
+      env: process.env
+    });
+    let settled = false;
+    const done = (err) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve();
+    };
+    child.once("error", (err) => done(err));
+    child.once("exit", (code) => {
+      if (code === 0 || code === null) done();
+      else done(new Error(`exit ${code}`));
+    });
+  });
+  return (async () => {
+    let last = "cursor_not_found";
+    for (const c of candidates) {
+      try {
+        await tryOne(c);
+        return { ok: true };
+      } catch (err) {
+        last = err instanceof Error ? err.message : String(err);
+      }
+    }
+    return { ok: false, error: last };
+  })();
+}
+function applyChatModeToPolicy(mode) {
+  policy.mode = mode === "ask" ? "read-only" : "ask";
+  if (mode !== "agent") {
+    policy.sessionRules = [];
+  }
+}
+let sessionUsage = emptySessionUsage();
+function emptySessionUsage() {
+  return {
+    turns: 0,
+    usage: {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      totalTokens: 0
+    },
+    cost: { rawCostCents: 0, chargedCents: 0 }
+  };
+}
+function dataDir() {
+  return path.join(electron.app.getPath("userData"), "drift");
+}
+function brandAsset(...parts) {
+  return path.join(__dirname, "../resources/brand", ...parts);
+}
+function loadAppIcon() {
+  const candidates = process.platform === "win32" ? [brandAsset("icon.ico"), brandAsset("icon.png")] : [brandAsset("icon.icns"), brandAsset("icon.png"), brandAsset("icon.ico")];
+  for (const file of candidates) {
+    if (!node_fs.existsSync(file)) continue;
+    const image = electron.nativeImage.createFromPath(file);
+    if (!image.isEmpty()) return image;
+  }
+  return void 0;
+}
+function apiKeyPath() {
+  return path.join(dataDir(), "api-key.bin");
+}
+function settingsPath() {
+  return path.join(dataDir(), "settings.json");
+}
+function boardPath() {
+  return path.join(dataDir(), "board.json");
+}
+async function loadApiKey() {
+  try {
+    const { readFile: rf } = await import("node:fs/promises");
+    const buf = await rf(apiKeyPath());
+    if (electron.safeStorage.isEncryptionAvailable()) {
+      return electron.safeStorage.decryptString(buf);
+    }
+    return buf.toString("utf8");
+  } catch {
+    return "";
+  }
+}
+async function saveApiKey(key) {
+  const { mkdir: mkdir2, writeFile: writeFile2 } = await import("node:fs/promises");
+  await mkdir2(dataDir(), { recursive: true });
+  if (electron.safeStorage.isEncryptionAvailable()) {
+    await writeFile2(apiKeyPath(), electron.safeStorage.encryptString(key));
+  } else {
+    await writeFile2(apiKeyPath(), key, "utf8");
+  }
+}
+async function clearApiKey() {
+  const { unlink } = await import("node:fs/promises");
+  try {
+    await unlink(apiKeyPath());
+  } catch {
+  }
+}
+function normalizeChatMode(value) {
+  return value === "ask" || value === "plan" || value === "agent" ? value : "agent";
+}
+function normalizeLocale(value) {
+  return value === "en" ? "en" : "ko";
+}
+async function loadSettings() {
+  var _a;
+  try {
+    const raw = await promises.readFile(settingsPath(), "utf8");
+    const parsed = JSON.parse(raw);
+    return {
+      modelId: ((_a = parsed.modelId) == null ? void 0 : _a.trim()) || "composer-2.5",
+      chatMode: normalizeChatMode(parsed.chatMode),
+      locale: normalizeLocale(parsed.locale),
+      localShell: normalizeLocalShell(parsed.localShell),
+      christmasTheme: parsed.christmasTheme === true,
+      christmasSnowAmount: clampUnit(parsed.christmasSnowAmount, 0.55),
+      christmasSnowSpeed: clampUnit(parsed.christmasSnowSpeed, 0.5),
+      christmasSnowSmooth: parsed.christmasSnowSmooth === true,
+      autumnTheme: parsed.autumnTheme === true,
+      autumnLeafAmount: clampUnit(parsed.autumnLeafAmount, 0.55),
+      autumnLeafSpeed: clampUnit(parsed.autumnLeafSpeed, 0.5),
+      sakuraTheme: parsed.sakuraTheme === true,
+      sakuraPetalAmount: clampUnit(parsed.sakuraPetalAmount, 0.55),
+      sakuraPetalSpeed: clampUnit(parsed.sakuraPetalSpeed, 0.5),
+      rainTheme: parsed.rainTheme === true,
+      rainAmount: clampUnit(parsed.rainAmount, 0.55),
+      rainSpeed: clampUnit(parsed.rainSpeed, 0.5),
+      firefliesTheme: parsed.firefliesTheme === true,
+      firefliesAmount: clampUnit(parsed.firefliesAmount, 0.55),
+      firefliesSpeed: clampUnit(parsed.firefliesSpeed, 0.5)
+    };
+  } catch {
+    return {
+      modelId: "composer-2.5",
+      chatMode: "agent",
+      locale: "ko",
+      localShell: "powershell",
+      christmasTheme: false,
+      christmasSnowAmount: 0.55,
+      christmasSnowSpeed: 0.5,
+      christmasSnowSmooth: false,
+      autumnTheme: false,
+      autumnLeafAmount: 0.55,
+      autumnLeafSpeed: 0.5,
+      sakuraTheme: false,
+      sakuraPetalAmount: 0.55,
+      sakuraPetalSpeed: 0.5,
+      rainTheme: false,
+      rainAmount: 0.55,
+      rainSpeed: 0.5,
+      firefliesTheme: false,
+      firefliesAmount: 0.55,
+      firefliesSpeed: 0.5
+    };
+  }
+}
+async function saveSettings(next) {
+  const { mkdir: mkdir2, writeFile: writeFile2 } = await import("node:fs/promises");
+  await mkdir2(dataDir(), { recursive: true });
+  appSettings = next;
+  await writeFile2(settingsPath(), JSON.stringify(next, null, 2), "utf8");
+}
+function addUsage(usage, cost) {
+  sessionUsage = {
+    turns: sessionUsage.turns + 1,
+    usage: {
+      inputTokens: sessionUsage.usage.inputTokens + usage.inputTokens,
+      outputTokens: sessionUsage.usage.outputTokens + usage.outputTokens,
+      cacheReadTokens: sessionUsage.usage.cacheReadTokens + usage.cacheReadTokens,
+      cacheWriteTokens: sessionUsage.usage.cacheWriteTokens + usage.cacheWriteTokens,
+      totalTokens: sessionUsage.usage.totalTokens + usage.totalTokens,
+      reasoningTokens: (sessionUsage.usage.reasoningTokens ?? 0) + (usage.reasoningTokens ?? 0)
+    },
+    cost: {
+      rawCostCents: sessionUsage.cost.rawCostCents + ((cost == null ? void 0 : cost.rawCostCents) ?? 0),
+      chargedCents: sessionUsage.cost.chargedCents + ((cost == null ? void 0 : cost.chargedCents) ?? 0)
+    }
+  };
+  return sessionUsage;
+}
+function sendShortcut(action, payload) {
+  mainWindow == null ? void 0 : mainWindow.webContents.send("app:shortcut", { action, ...payload });
+}
+function setWindowZoom(factor) {
+  const wc = mainWindow == null ? void 0 : mainWindow.webContents;
+  if (!wc) return;
+  const next = Math.min(2, Math.max(0.5, factor));
+  wc.setZoomFactor(next);
+  sendShortcut("refit-terminals");
+}
+function nudgeWindowZoom(delta) {
+  const wc = mainWindow == null ? void 0 : mainWindow.webContents;
+  if (!wc) return;
+  setWindowZoom(wc.getZoomFactor() + delta);
+}
+function buildApplicationMenu() {
+  const isMac = process.platform === "darwin";
+  const tabItems = [];
+  for (let i = 1; i <= 9; i++) {
+    tabItems.push({
+      label: `Tab ${i}`,
+      accelerator: `CmdOrCtrl+${i}`,
+      click: () => sendShortcut("focus-tab", { index: i - 1 })
+    });
+  }
+  const fileMenu = {
+    label: "File",
+    submenu: [
+      {
+        label: "Save",
+        accelerator: "CmdOrCtrl+S",
+        click: () => sendShortcut("save")
+      },
+      {
+        label: "Find",
+        accelerator: "CmdOrCtrl+F",
+        click: () => sendShortcut("find")
+      },
+      { type: "separator" },
+      {
+        label: "Close Tab",
+        accelerator: "CmdOrCtrl+W",
+        click: () => sendShortcut("close-tab")
+      }
+    ]
+  };
+  const editMenu = {
+    label: "Edit",
+    submenu: [
+      { role: "undo" },
+      { role: "redo" },
+      { type: "separator" },
+      { role: "cut" },
+      { role: "copy" },
+      { role: "paste" },
+      ...isMac ? [{ role: "pasteAndMatchStyle" }] : [],
+      { role: "delete" },
+      { role: "selectAll" },
+      { type: "separator" },
+      {
+        label: "Toggle Line Comment",
+        accelerator: "CmdOrCtrl+/",
+        click: () => sendShortcut("toggle-comment")
+      }
+    ]
+  };
+  const shellMenu = {
+    label: "Shell",
+    submenu: [
+      {
+        label: "New Local Terminal",
+        accelerator: "CmdOrCtrl+T",
+        click: () => sendShortcut("new-local")
+      },
+      { type: "separator" },
+      {
+        label: "Clear Scrollback",
+        accelerator: "CmdOrCtrl+K",
+        click: () => sendShortcut("clear")
+      },
+      { type: "separator" },
+      {
+        label: "Previous Tab",
+        accelerator: "CmdOrCtrl+Shift+[",
+        click: () => sendShortcut("prev-tab")
+      },
+      {
+        label: "Next Tab",
+        accelerator: "CmdOrCtrl+Shift+]",
+        click: () => sendShortcut("next-tab")
+      },
+      { type: "separator" },
+      ...tabItems
+    ]
+  };
+  const viewMenu = {
+    label: "View",
+    submenu: [
+      {
+        label: "Actual Size",
+        accelerator: "CmdOrCtrl+0",
+        click: () => setWindowZoom(1)
+      },
+      {
+        label: "Zoom In",
+        accelerator: "CmdOrCtrl+=",
+        click: () => nudgeWindowZoom(0.1)
+      },
+      {
+        label: "Zoom Out",
+        accelerator: "CmdOrCtrl+-",
+        click: () => nudgeWindowZoom(-0.1)
+      },
+      { type: "separator" },
+      {
+        label: "Arrange Cards by Session",
+        // mac ⌥⌘A; Windows avoids Ctrl+Alt (AltGr) → Ctrl+Shift+A
+        accelerator: isMac ? "Alt+CmdOrCtrl+A" : "Ctrl+Shift+A",
+        click: () => sendShortcut("arrange-cards")
+      },
+      {
+        label: "Fill Terminals Edge to Edge",
+        // mac ⌥⌘S; Win Ctrl+Shift+E (avoid Save As on Ctrl+Shift+S)
+        accelerator: isMac ? "Alt+CmdOrCtrl+S" : "Ctrl+Shift+E",
+        click: () => sendShortcut("tile-terminals")
+      },
+      {
+        label: "Fit Terminals with Gaps",
+        // mac ⌥⌘F; Win Ctrl+Shift+G (avoid Find-in-files on Ctrl+Shift+F)
+        accelerator: isMac ? "Alt+CmdOrCtrl+F" : "Ctrl+Shift+G",
+        click: () => sendShortcut("fit-terminals")
+      },
+      {
+        label: "Broadcast Input",
+        accelerator: isMac ? "Alt+CmdOrCtrl+B" : "Ctrl+Shift+B",
+        click: () => sendShortcut("broadcast-input")
+      },
+      { type: "separator" },
+      { role: "reload" },
+      { role: "toggleDevTools" },
+      { type: "separator" },
+      { role: "togglefullscreen" }
+    ]
+  };
+  const template = [
+    ...isMac ? [
+      {
+        label: "Drift",
+        submenu: [
+          { role: "about" },
+          { type: "separator" },
+          {
+            label: "Settings…",
+            accelerator: "CmdOrCtrl+,",
+            click: () => sendShortcut("settings")
+          },
+          { type: "separator" },
+          { role: "services" },
+          { type: "separator" },
+          { role: "hide" },
+          { role: "hideOthers" },
+          { role: "unhide" },
+          { type: "separator" },
+          { role: "quit" }
+        ]
+      }
+    ] : [
+      {
+        label: "Drift",
+        submenu: [
+          {
+            label: "Settings…",
+            accelerator: "CmdOrCtrl+,",
+            click: () => sendShortcut("settings")
+          },
+          { type: "separator" },
+          { role: "quit" }
+        ]
+      }
+    ],
+    fileMenu,
+    editMenu,
+    shellMenu,
+    viewMenu,
+    {
+      label: "Window",
+      submenu: [
+        { role: "minimize" },
+        { role: "zoom" },
+        ...isMac ? [{ type: "separator" }, { role: "front" }] : [{ role: "close" }]
+      ]
+    },
+    {
+      label: "Help",
+      submenu: [
+        {
+          label: "Keyboard Shortcuts",
+          accelerator: "CmdOrCtrl+Shift+/",
+          click: () => sendShortcut("keyboard-shortcuts")
+        }
+      ]
+    }
+  ];
+  electron.Menu.setApplicationMenu(electron.Menu.buildFromTemplate(template));
+}
+function createWindow() {
+  const icon = loadAppIcon();
+  const chromeBg = "#0b0d11";
+  const chromeFg = "#8b95a1";
+  mainWindow = new electron.BrowserWindow({
+    width: 1280,
+    height: 800,
+    minWidth: 960,
+    minHeight: 600,
+    title: "Drift",
+    backgroundColor: chromeBg,
+    show: false,
+    ...icon ? { icon } : {},
+    ...process.platform === "darwin" ? {
+      titleBarStyle: "hiddenInset",
+      trafficLightPosition: { x: 16, y: 14 }
+    } : process.platform === "win32" ? {
+      // Frameless chrome like Cursor/VS Code: content paints into the
+      // titlebar; Windows still draws min/max/close via the overlay.
+      titleBarStyle: "hidden",
+      titleBarOverlay: {
+        color: chromeBg,
+        symbolColor: chromeFg,
+        height: 40
+      },
+      autoHideMenuBar: true
+    } : {
+      autoHideMenuBar: true
+    },
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  });
+  mainWindow.once("ready-to-show", () => {
+    mainWindow == null ? void 0 : mainWindow.show();
+  });
+  electron.session.defaultSession.setPermissionRequestHandler(
+    (_wc, permission, callback) => {
+      callback(permission === "media");
+    }
+  );
+  electron.session.defaultSession.setPermissionCheckHandler(
+    (_wc, permission) => permission === "media"
+  );
+  if (process.env.VITE_DEV_SERVER_URL) {
+    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
+    mainWindow.webContents.openDevTools({ mode: "detach" });
+  } else {
+    mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
+  }
+}
+function emitTabCwd(tabId, cwd) {
+  const tab = tabs.get(tabId);
+  if (!tab || !cwd) return;
+  if (tab.lastCwd === cwd) return;
+  tab.lastCwd = cwd;
+  if (tab.backend && tab.backend.target.kind === "ssh" && "setCwd" in tab.backend) {
+    tab.backend.setCwd(cwd);
+  }
+  mainWindow == null ? void 0 : mainWindow.webContents.send("term:cwd", { tabId, cwd });
+}
+function localShellHasChildren(pid) {
+  if (!Number.isFinite(pid) || pid <= 0) return false;
+  try {
+    if (process.platform === "win32") {
+      const ps = node_child_process.spawnSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          `(Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}").Count -gt 0`
+        ],
+        { encoding: "utf8", windowsHide: true, timeout: 1500 }
+      );
+      return (ps.stdout || "").trim().toLowerCase() === "true";
+    }
+    const out = node_child_process.spawnSync("pgrep", ["-P", String(pid)], {
+      encoding: "utf8",
+      timeout: 800
+    });
+    return out.status === 0 && (out.stdout || "").trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+function consumeOsc7(tab, chunk) {
+  const merged = (tab.oscBuf ?? "") + chunk;
+  tab.oscBuf = merged.length > 4e3 ? merged.slice(-2e3) : merged;
+  const re = /\x1b\]7;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+  let match;
+  let lastPath = null;
+  while (match = re.exec(tab.oscBuf)) {
+    const path2 = osc7ToPath(match[1] ?? "");
+    if (path2) lastPath = path2;
+  }
+  const lastBell = Math.max(
+    tab.oscBuf.lastIndexOf("\x07"),
+    tab.oscBuf.lastIndexOf("\x1B\\")
+  );
+  if (lastBell >= 0) {
+    tab.oscBuf = tab.oscBuf.slice(lastBell + 1);
+  }
+  if (lastPath) emitTabCwd(tab.id, lastPath);
+}
+function normalizeFsPath(p) {
+  try {
+    return p.normalize("NFC");
+  } catch {
+    return p;
+  }
+}
+function osc7ToPath(uri) {
+  const raw = uri.trim();
+  if (!raw) return null;
+  try {
+    if (raw.startsWith("file://")) {
+      const u = new URL(raw);
+      const decoded = decodeURIComponent(u.pathname || "");
+      return decoded ? normalizeFsPath(decoded) : null;
+    }
+  } catch {
+  }
+  const withoutScheme = raw.replace(/^file:\/\//, "");
+  const idx = withoutScheme.indexOf("/");
+  if (idx >= 0) return normalizeFsPath(withoutScheme.slice(idx));
+  return withoutScheme.startsWith("/") ? normalizeFsPath(withoutScheme) : null;
+}
+function attachBackend(tabId, backend) {
+  const tab = tabs.get(tabId);
+  if (!tab) return;
+  const unsub = backend.onData((data) => {
+    consumeOsc7(tab, data);
+    appendScrollback(tab, data);
+    if (!tab.ready) {
+      tab.buffer.push(data);
+      if (tab.buffer.length > 200) {
+        tab.buffer = tab.buffer.slice(-100);
+      }
+      return;
+    }
+    mainWindow == null ? void 0 : mainWindow.webContents.send("term:data", { tabId, data });
+  });
+  const unsubExit = backend.onExit(({ exitCode, signal }) => {
+    const msg = `\r
+\x1B[90m[session ended: exit ${exitCode}` + (signal != null ? `, signal ${signal}` : "") + `]\x1B[0m\r
+`;
+    appendScrollback(tab, msg);
+    if (!tab.ready) {
+      tab.buffer.push(msg);
+      return;
+    }
+    mainWindow == null ? void 0 : mainWindow.webContents.send("term:data", { tabId, data: msg });
+  });
+  tab.unsub = unsub;
+  tab.unsubExit = unsubExit;
+  void pollTabCwd(tabId);
+  ensureCwdPolling();
+}
+async function pollTabCwd(tabId) {
+  const tab = tabs.get(tabId);
+  if (!(tab == null ? void 0 : tab.backend) || tab.backend.target.kind !== "local") return;
+  try {
+    const cwd = await tab.backend.getCwd();
+    if (cwd) emitTabCwd(tabId, cwd);
+  } catch {
+  }
+}
+function ensureCwdPolling() {
+  if (cwdPollTimer) return;
+  cwdPollTimer = setInterval(() => {
+    if (tabs.size === 0) {
+      if (cwdPollTimer) clearInterval(cwdPollTimer);
+      cwdPollTimer = null;
+      return;
+    }
+    for (const id of tabs.keys()) {
+      void pollTabCwd(id);
+    }
+  }, 600);
+}
+function emitTransferProgress(payload) {
+  mainWindow == null ? void 0 : mainWindow.webContents.send("fs:transfer-progress", payload);
+}
+async function collectLocalCopyItems(sources, destDir) {
+  const items = [];
+  let total = 0;
+  async function walkFile(src, dest, name) {
+    const st = await promises.stat(src);
+    if (st.isFile()) {
+      items.push({ src, dest, size: st.size, name });
+      total += st.size;
+      return;
+    }
+    if (!st.isDirectory()) return;
+    await promises.mkdir(dest, { recursive: true });
+    const names = await promises.readdir(src);
+    for (const child of names) {
+      if (child === "." || child === "..") continue;
+      await walkFile(path.join(src, child), path.join(dest, child), child);
+    }
+  }
+  const destReal = path.resolve(destDir);
+  for (const src of sources) {
+    const base = path.basename(src);
+    if (!base || base === "." || base === "..") continue;
+    const dest = path.join(destReal, base);
+    const srcResolved = path.resolve(src);
+    const destResolved = path.resolve(dest);
+    if (srcResolved === destReal || destResolved === srcResolved || destResolved.startsWith(srcResolved + path.sep)) {
+      continue;
+    }
+    await walkFile(src, dest, base);
+  }
+  return { items, total };
+}
+async function copyLocalWithProgress(sources, destDir, transferId) {
+  var _a;
+  try {
+    await promises.mkdir(destDir, { recursive: true });
+    const destStat = await promises.stat(destDir);
+    if (!destStat.isDirectory()) return { error: "Not a directory" };
+    const destReal = path.resolve(destDir);
+    const { items, total } = await collectLocalCopyItems(sources, destDir);
+    if (!items.length) return { error: "No files" };
+    emitTransferProgress({
+      transferId,
+      percent: 0,
+      transferred: 0,
+      total: total || 1,
+      currentName: (_a = items[0]) == null ? void 0 : _a.name
+    });
+    let transferred = 0;
+    let lastEmitAt = 0;
+    const emit = (force = false, currentName) => {
+      const now = Date.now();
+      if (!force && now - lastEmitAt < 80) return;
+      lastEmitAt = now;
+      emitTransferProgress({
+        transferId,
+        percent: total > 0 ? Math.min(99, Math.round(transferred / total * 100)) : 0,
+        transferred: Math.min(transferred, total),
+        total: total || 1,
+        currentName
+      });
+    };
+    for (const item of items) {
+      await promises.mkdir(path.dirname(item.dest), { recursive: true });
+      if (item.size === 0) {
+        await promises$1.pipeline(node_fs.createReadStream(item.src), node_fs.createWriteStream(item.dest));
+        emit(true, item.name);
+      } else {
+        await new Promise((resolve, reject) => {
+          const read = node_fs.createReadStream(item.src);
+          const write = node_fs.createWriteStream(item.dest);
+          read.on("data", (chunk) => {
+            const n = typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.length;
+            transferred += n;
+            emit(false, item.name);
+          });
+          read.on("error", reject);
+          write.on("error", reject);
+          write.on("finish", () => {
+            emit(true, item.name);
+            resolve();
+          });
+          read.pipe(write);
+        });
+      }
+    }
+    emitTransferProgress({
+      transferId,
+      percent: 100,
+      transferred: total || transferred,
+      total: total || Math.max(transferred, 1)
+    });
+    const copied = sources.map((s) => path.join(destReal, path.basename(s))).filter(
+      (dest) => items.some((i) => i.dest === dest || i.dest.startsWith(dest + path.sep))
+    );
+    return { ok: true, copied };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+async function readLocalDisk(mount = "/") {
+  try {
+    const s = await promises.statfs(mount);
+    const bsize = Number(s.bsize) || 0;
+    const total = Number(s.blocks) * bsize;
+    const free = Number(s.bavail) * bsize;
+    const used = Math.max(0, total - free);
+    const diskUsedPct = total > 0 ? Math.min(100, Math.round(used / total * 100)) : 0;
+    return {
+      diskUsedPct,
+      diskUsedBytes: used,
+      diskTotalBytes: total,
+      diskMount: mount
+    };
+  } catch {
+    return {
+      diskUsedPct: 0,
+      diskUsedBytes: 0,
+      diskTotalBytes: 0,
+      diskMount: mount
+    };
+  }
+}
+async function collectLocalMetrics() {
+  const cpus = os.cpus();
+  const load1 = os.loadavg()[0] ?? 0;
+  const cores = cpus.length || 1;
+  const cpuPct = Math.min(100, Math.round(load1 / cores * 100));
+  const memTotalBytes = os.totalmem();
+  const memFreeBytes = os.freemem();
+  const memUsedBytes = Math.max(0, memTotalBytes - memFreeBytes);
+  const disk = await readLocalDisk("/");
+  return {
+    source: "local",
+    cpuPct,
+    load1,
+    memUsedBytes,
+    memFreeBytes,
+    memTotalBytes,
+    cores,
+    ...disk,
+    gpuPct: null,
+    gpuMemPct: null,
+    gpuName: null
+  };
+}
+const REMOTE_METRICS_SCRIPT = [
+  "set +e",
+  "LOAD=$(awk '{print $1}' /proc/loadavg 2>/dev/null)",
+  "CORES=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)",
+  "MEM_TOTAL=$(awk '/^MemTotal:/ {print $2*1024}' /proc/meminfo 2>/dev/null)",
+  "MEM_AVAIL=$(awk '/^MemAvailable:/ {print $2*1024}' /proc/meminfo 2>/dev/null)",
+  `if [ -z "$MEM_AVAIL" ]; then MEM_AVAIL=$(awk '/^MemFree:/ {print $2*1024}' /proc/meminfo 2>/dev/null); fi`,
+  `DISK=$(df -PB1 / 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5); print $2" "$3" "$5}')`,
+  "GPU=$(nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,name --format=csv,noheader,nounits 2>/dev/null | head -n 1)",
+  'printf "load=%s\\n" "${LOAD:-0}"',
+  'printf "cores=%s\\n" "${CORES:-1}"',
+  'printf "mem_total=%s\\n" "${MEM_TOTAL:-0}"',
+  'printf "mem_avail=%s\\n" "${MEM_AVAIL:-0}"',
+  'printf "disk=%s\\n" "${DISK:-}"',
+  'printf "gpu=%s\\n" "${GPU:-}"'
+].join("; ");
+function parseRemoteMetrics(stdout, hostLabel) {
+  const map = /* @__PURE__ */ new Map();
+  for (const line of stdout.split(/\r?\n/)) {
+    const i = line.indexOf("=");
+    if (i <= 0) continue;
+    map.set(line.slice(0, i).trim(), line.slice(i + 1).trim());
+  }
+  const load1 = Number(map.get("load") || 0) || 0;
+  const cores = Math.max(1, Number(map.get("cores") || 1) || 1);
+  const memTotalBytes = Math.max(0, Number(map.get("mem_total") || 0) || 0);
+  const memFreeBytes = Math.max(0, Number(map.get("mem_avail") || 0) || 0);
+  const memUsedBytes = Math.max(0, memTotalBytes - memFreeBytes);
+  const cpuPct = Math.min(100, Math.round(load1 / cores * 100));
+  let diskTotalBytes = 0;
+  let diskUsedBytes = 0;
+  let diskUsedPct = 0;
+  const diskRaw = map.get("disk") || "";
+  if (diskRaw) {
+    const [t, u, p] = diskRaw.split(/\s+/);
+    diskTotalBytes = Math.max(0, Number(t) || 0);
+    diskUsedBytes = Math.max(0, Number(u) || 0);
+    diskUsedPct = Math.min(100, Math.max(0, Number(p) || 0));
+    if (!diskUsedPct && diskTotalBytes > 0) {
+      diskUsedPct = Math.min(
+        100,
+        Math.round(diskUsedBytes / diskTotalBytes * 100)
+      );
+    }
+  }
+  let gpuPct = null;
+  let gpuMemPct = null;
+  let gpuName = null;
+  const gpuRaw = map.get("gpu") || "";
+  if (gpuRaw && !/error|not found|failed/i.test(gpuRaw)) {
+    const parts = gpuRaw.split(",").map((s) => s.trim());
+    if (parts.length >= 3) {
+      const util = Number(parts[0]);
+      const memUsed = Number(parts[1]);
+      const memTotal = Number(parts[2]);
+      if (Number.isFinite(util)) gpuPct = Math.min(100, Math.max(0, Math.round(util)));
+      if (Number.isFinite(memUsed) && Number.isFinite(memTotal) && memTotal > 0) {
+        gpuMemPct = Math.min(100, Math.round(memUsed / memTotal * 100));
+      }
+      if (parts[3]) gpuName = parts.slice(3).join(", ").trim() || null;
+    }
+  }
+  return {
+    source: "ssh",
+    cpuPct,
+    load1,
+    memUsedBytes,
+    memFreeBytes,
+    memTotalBytes,
+    cores,
+    diskUsedPct,
+    diskUsedBytes,
+    diskTotalBytes,
+    diskMount: "/",
+    gpuPct,
+    gpuMemPct,
+    gpuName,
+    hostLabel
+  };
+}
+async function collectRemoteMetrics(backend) {
+  const hostLabel = backend.session.name || `${backend.session.user}@${backend.session.host}`;
+  try {
+    const res = await backend.exec(REMOTE_METRICS_SCRIPT, {
+      cwd: "~",
+      timeoutMs: 8e3
+    });
+    if ((res.timedOut || res.exitCode !== 0) && !res.stdout.trim()) {
+      return {
+        source: "ssh",
+        cpuPct: 0,
+        load1: 0,
+        memUsedBytes: 0,
+        memFreeBytes: 0,
+        memTotalBytes: 0,
+        cores: 1,
+        diskUsedPct: 0,
+        diskUsedBytes: 0,
+        diskTotalBytes: 0,
+        diskMount: "/",
+        gpuPct: null,
+        gpuMemPct: null,
+        gpuName: null,
+        hostLabel,
+        error: (res.timedOut ? "Metrics timed out" : res.stderr || `exit ${res.exitCode}`).trim().slice(0, 200)
+      };
+    }
+    return parseRemoteMetrics(res.stdout || "", hostLabel);
+  } catch (err) {
+    return {
+      source: "ssh",
+      cpuPct: 0,
+      load1: 0,
+      memUsedBytes: 0,
+      memFreeBytes: 0,
+      memTotalBytes: 0,
+      cores: 1,
+      diskUsedPct: 0,
+      diskUsedBytes: 0,
+      diskTotalBytes: 0,
+      diskMount: "/",
+      gpuPct: null,
+      gpuMemPct: null,
+      gpuName: null,
+      hostLabel,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+const EDITOR_MAX_BYTES = 16e6;
+const IMAGE_MAX_BYTES = 12e6;
+const IMAGE_MIME_BY_EXT = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+  ".avif": "image/avif",
+  ".svg": "image/svg+xml"
+};
+function shellSingleQuote(value) {
+  return `'${value.replace(/'/g, `'"'"'`)}'`;
+}
+function imageMimeFromPath(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  return IMAGE_MIME_BY_EXT[ext] ?? null;
+}
+function looksBinary(buf) {
+  const sample = buf.subarray(0, Math.min(buf.length, 8e3));
+  if (sample.includes(0)) return true;
+  let weird = 0;
+  for (const b of sample) {
+    if (b === 9 || b === 10 || b === 13) continue;
+    if (b < 32) weird += 1;
+  }
+  return weird > sample.length * 0.05;
+}
+function toImageResult(target, mime, buf) {
+  return {
+    path: target,
+    kind: "image",
+    mime,
+    dataUrl: `data:${mime};base64,${buf.toString("base64")}`
+  };
+}
+async function readLocalTextFile(filePath) {
+  const target = path.resolve((filePath || "").trim());
+  if (!target) return { error: "No path" };
+  try {
+    const st = await promises.stat(target);
+    if (!st.isFile()) return { error: "Not a file" };
+    const mime = imageMimeFromPath(target);
+    const maxBytes = mime ? IMAGE_MAX_BYTES : EDITOR_MAX_BYTES;
+    if (st.size > maxBytes) return { error: "too_large" };
+    const buf = await promises.readFile(target);
+    if (mime) return toImageResult(target, mime, buf);
+    if (looksBinary(buf)) return { error: "binary" };
+    return { path: target, kind: "text", content: buf.toString("utf8") };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+async function writeLocalTextFile(filePath, content) {
+  const target = path.resolve((filePath || "").trim());
+  if (!target) return { error: "No path" };
+  try {
+    const bytes = Buffer.byteLength(content, "utf8");
+    if (bytes > EDITOR_MAX_BYTES) return { error: "too_large" };
+    await promises.writeFile(target, content, "utf8");
+    return { ok: true, path: target };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+async function readRemoteTextFile(backend, filePath) {
+  const target = (filePath || "").trim();
+  if (!target) return { error: "No path" };
+  const q = shellSingleQuote(target);
+  const mime = imageMimeFromPath(target);
+  const maxBytes = mime ? IMAGE_MAX_BYTES : EDITOR_MAX_BYTES;
+  try {
+    const probe = await backend.exec(
+      `if [ -f ${q} ]; then wc -c < ${q}; else exit 41; fi`,
+      { timeoutMs: 12e3 }
+    );
+    if (probe.exitCode === 41) return { error: "Not a file" };
+    const size = Number((probe.stdout || "").trim());
+    if (Number.isFinite(size) && size > maxBytes) {
+      return { error: "too_large" };
+    }
+    const result = await backend.exec(`base64 < ${q}`, { timeoutMs: 3e4 });
+    if (result.timedOut) return { error: "Read timed out" };
+    if (result.exitCode != null && result.exitCode !== 0) {
+      return {
+        error: (result.stderr || "").trim() || "Read failed"
+      };
+    }
+    const buf = Buffer.from((result.stdout || "").replace(/\s+/g, ""), "base64");
+    if (mime) return toImageResult(target, mime, buf);
+    if (looksBinary(buf)) return { error: "binary" };
+    return { path: target, kind: "text", content: buf.toString("utf8") };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+async function writeRemoteTextFile(backend, filePath, content) {
+  const target = (filePath || "").trim();
+  if (!target) return { error: "No path" };
+  const bytes = Buffer.byteLength(content, "utf8");
+  if (bytes > EDITOR_MAX_BYTES) return { error: "too_large" };
+  const q = shellSingleQuote(target);
+  const b64 = Buffer.from(content, "utf8").toString("base64");
+  try {
+    const result = await backend.exec(
+      `(base64 -d 2>/dev/null || base64 -D) > ${q}`,
+      { timeoutMs: 3e4, stdin: b64 }
+    );
+    if (result.timedOut) return { error: "Write timed out" };
+    if (result.exitCode != null && result.exitCode !== 0) {
+      return {
+        error: (result.stderr || "").trim() || "Write failed"
+      };
+    }
+    return { ok: true, path: target };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+async function listLocalDir(dirPath) {
+  const home = os.homedir();
+  const target = path.resolve((dirPath == null ? void 0 : dirPath.trim()) || home);
+  try {
+    const info = await promises.stat(target);
+    if (!info.isDirectory()) {
+      return { error: "Not a directory", path: target, entries: [] };
+    }
+    const names = await promises.readdir(target);
+    const entries = [];
+    for (const name of names) {
+      if (name === "." || name === "..") continue;
+      const full = path.join(target, name);
+      try {
+        const st = await promises.stat(full);
+        entries.push({
+          name,
+          path: full,
+          kind: st.isDirectory() ? "dir" : "file",
+          size: st.isDirectory() ? void 0 : st.size
+        });
+      } catch {
+      }
+    }
+    entries.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
+      return a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
+    });
+    return { path: target, home, entries };
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : String(err),
+      path: target,
+      home,
+      entries: []
+    };
+  }
+}
+async function listRemoteDir(backend, dirPath) {
+  var _a;
+  const target = ((dirPath == null ? void 0 : dirPath.trim()) || "~").replace(/\n/g, "") || "~";
+  const quoted = `'${target.replace(/'/g, `'"'"'`)}'`;
+  const command = `cd -- ${quoted} 2>/dev/null || exit 41; printf 'CTPWD:%s\\n' "$(pwd -P 2>/dev/null || pwd)"; printf 'CTHOME:%s\\n' "$HOME"; ls -1AF 2>/dev/null || ls -1Ap 2>/dev/null || ls -1A`;
+  try {
+    const result = await backend.exec(command, {
+      cwd: "~",
+      timeoutMs: 12e3
+    });
+    const text = result.stdout || "";
+    const errText = (result.stderr || "").trim();
+    if (result.timedOut) {
+      return { error: "Listing timed out", path: target, entries: [] };
+    }
+    if (result.exitCode === 41 || /exit 41/.test(errText)) {
+      return { error: `Cannot open ${target}`, path: target, entries: [] };
+    }
+    const listingBody = text.split(/\r?\n/).filter((l) => l && !l.startsWith("CTPWD:") && !l.startsWith("CTHOME:")).join("\n").trim();
+    if (!listingBody && (result.exitCode == null || result.exitCode !== 0 || /Permission denied|Connection refused|Connection reset|Broken pipe|No such file/i.test(
+      errText
+    ))) {
+      let error = errText || (process.platform === "win32" ? "SSH listing failed — save the host password in Drift (Windows cannot reuse the terminal login)" : "SSH listing failed — keep the session connected (password sessions need the live tab)");
+      if (process.platform === "win32" && /Permission denied/i.test(error) && backend.target.kind === "ssh" && !("authPassword" in backend && backend.authPassword) && !((_a = backend.session.identityFile) == null ? void 0 : _a.trim())) {
+        error += " — save the SSH password for this host in Drift (Edit → Password)";
+      }
+      return { error, path: target, entries: [] };
+    }
+    return parseRemoteLs(text, target);
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : String(err),
+      path: target,
+      entries: []
+    };
+  }
+}
+function parseRemoteLs(text, fallbackPath) {
+  const lines = text.split(/\r?\n/);
+  let abs = fallbackPath;
+  let home;
+  const names = [];
+  for (const line of lines) {
+    if (line.startsWith("CTPWD:")) {
+      abs = line.slice(6).trim() || abs;
+      continue;
+    }
+    if (line.startsWith("CTHOME:")) {
+      home = line.slice(7).trim() || void 0;
+      continue;
+    }
+    if (!line || line === "." || line === "..") continue;
+    if (line.startsWith("CTPWD:") || line.startsWith("CTHOME:")) continue;
+    if (/^\S+@\S+[:#]/.test(line)) continue;
+    names.push(line);
+  }
+  const entries = [];
+  for (const raw of names) {
+    const isDir = raw.endsWith("/");
+    const name = (isDir ? raw.slice(0, -1) : raw).replace(/[*@=|]$/, "");
+    if (!name || name === "." || name === "..") continue;
+    const full = abs.endsWith("/") ? `${abs}${name}` : `${abs}/${name}`;
+    entries.push({
+      name,
+      path: full,
+      kind: isDir ? "dir" : "file"
+    });
+  }
+  entries.sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
+    return a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
+  });
+  return { path: abs, home, entries };
+}
+function registerIpc() {
+  electron.ipcMain.handle("sessions:list", async () => sessionStore.list());
+  electron.ipcMain.handle(
+    "sessions:save",
+    async (_e, input) => sessionStore.upsert(input)
+  );
+  electron.ipcMain.handle("sessions:delete", async (_e, id) => {
+    const ok = await sessionStore.remove(id);
+    if (ok && typeof id === "string") await clearSshPassword(id);
+    return ok;
+  });
+  electron.ipcMain.handle("sessions:import-ssh-config", async () => {
+    const configPath = path.join(os.homedir(), ".ssh", "config");
+    let content = "";
+    try {
+      content = await promises.readFile(configPath, "utf8");
+    } catch {
+      return {
+        sessions: sessionStore.list(),
+        created: 0,
+        updated: 0,
+        found: 0,
+        missingConfig: true
+      };
+    }
+    const parsed = parseSshConfig(content);
+    let created = 0;
+    let updated = 0;
+    for (const item of parsed) {
+      const name = item.sshConfigHost;
+      const existing = sessionStore.list().find((s) => s.sshConfigHost === name);
+      await sessionStore.upsert({
+        id: existing == null ? void 0 : existing.id,
+        name,
+        host: item.host,
+        user: item.user || os.userInfo().username,
+        port: item.port,
+        identityFile: item.identityFile,
+        proxyJump: item.proxyJump,
+        sshConfigHost: item.sshConfigHost,
+        // Keep Drift-only fields — refresh syncs config, not board grouping.
+        folder: existing == null ? void 0 : existing.folder,
+        startDir: existing == null ? void 0 : existing.startDir,
+        authorizedKeyIdentity: existing == null ? void 0 : existing.authorizedKeyIdentity
+      });
+      if (existing) updated += 1;
+      else created += 1;
+    }
+    return {
+      sessions: sessionStore.list(),
+      created,
+      updated,
+      found: parsed.length,
+      missingConfig: false
+    };
+  });
+  electron.ipcMain.handle("term:create-local-tab", async () => {
+    const tabId = newId();
+    const title = "Local";
+    tabs.set(tabId, {
+      id: tabId,
+      title,
+      backend: null,
+      ready: false,
+      buffer: [],
+      scrollback: ""
+    });
+    return { tabId, title };
+  });
+  electron.ipcMain.handle(
+    "term:start-local",
+    async (_e, payload) => {
+      const tab = tabs.get(payload.tabId);
+      if (!tab) return { error: "Tab not found" };
+      if (tab.backend) return { ok: true };
+      try {
+        const cols = Math.max(2, Math.floor(payload.cols));
+        const rows = Math.max(1, Math.floor(payload.rows));
+        const backend = createLocalPty(localPtyOpts({ cols, rows }));
+        tab.backend = backend;
+        tab.lastCols = cols;
+        tab.lastRows = rows;
+        attachBackend(tab.id, backend);
+        return { ok: true };
+      } catch (err) {
+        return {
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    }
+  );
+  electron.ipcMain.handle(
+    "term:open-local",
+    async (_e, size) => {
+      try {
+        const cols = Math.max(2, Math.floor((size == null ? void 0 : size.cols) ?? 120));
+        const rows = Math.max(1, Math.floor((size == null ? void 0 : size.rows) ?? 30));
+        const backend = createLocalPty(localPtyOpts({ cols, rows }));
+        const tabId = newId();
+        const title = "Local";
+        tabs.set(tabId, {
+          id: tabId,
+          title,
+          backend,
+          ready: false,
+          buffer: [],
+          scrollback: "",
+          lastCols: cols,
+          lastRows: rows
+        });
+        attachBackend(tabId, backend);
+        return { tabId, title };
+      } catch (err) {
+        return {
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    }
+  );
+  electron.ipcMain.handle(
+    "term:open-ssh",
+    async (_e, sessionId, size) => {
+      const session2 = sessionStore.get(sessionId);
+      if (!session2) return { error: "Session not found" };
+      try {
+        const cols = Math.max(2, Math.floor((size == null ? void 0 : size.cols) ?? 120));
+        const rows = Math.max(1, Math.floor((size == null ? void 0 : size.rows) ?? 30));
+        const password = await loadSshPassword(session2.id);
+        const backend = createSshPty(session2, {
+          cols,
+          rows,
+          password: password || void 0
+        });
+        const tabId = newId();
+        const title = session2.name;
+        tabs.set(tabId, {
+          id: tabId,
+          title,
+          backend,
+          ready: false,
+          buffer: [],
+          scrollback: "",
+          lastCols: cols,
+          lastRows: rows
+        });
+        attachBackend(tabId, backend);
+        return {
+          tabId,
+          title,
+          kind: "ssh",
+          label: `${session2.user}@${session2.host}`
+        };
+      } catch (err) {
+        return {
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    }
+  );
+  electron.ipcMain.handle("term:close", async (_e, tabId) => {
+    var _a, _b, _c;
+    const tab = tabs.get(tabId);
+    if (!tab) return;
+    (_a = tab.unsub) == null ? void 0 : _a.call(tab);
+    (_b = tab.unsubExit) == null ? void 0 : _b.call(tab);
+    await ((_c = tab.backend) == null ? void 0 : _c.dispose());
+    tabs.delete(tabId);
+    unregisterClaudeByTab(tabId);
+  });
+  electron.ipcMain.handle("claude:detect", async () => ensureClaudeHost().detectClaudeCli());
+  electron.ipcMain.handle(
+    "claude:open",
+    async (_e, payload) => {
+      const host = ensureClaudeHost();
+      await host.startServer();
+      const cardId = typeof payload.cardId === "string" && payload.cardId.trim() ? payload.cardId.trim() : newId();
+      const cols = Math.max(2, Math.floor(payload.cols ?? 120));
+      const rows = Math.max(1, Math.floor(payload.rows ?? 30));
+      const opened = await host.openSession({
+        cardId,
+        cwd: payload.cwd,
+        sessionId: payload.sessionId,
+        cols,
+        rows
+      });
+      if (!opened.ok) return { error: opened.error };
+      const title = typeof payload.title === "string" && payload.title.trim() || path.basename(payload.cwd) || "Claude";
+      tabs.set(opened.tabId, {
+        id: opened.tabId,
+        title,
+        backend: opened.backend,
+        ready: false,
+        buffer: [],
+        scrollback: "",
+        lastCols: cols,
+        lastRows: rows,
+        lastCwd: path.resolve(payload.cwd)
+      });
+      attachBackend(opened.tabId, opened.backend);
+      const record = {
+        cardId,
+        tabId: opened.tabId,
+        title,
+        cwd: path.resolve(payload.cwd),
+        sessionId: opened.sessionId,
+        status: "idle"
+      };
+      claudeSessions.set(cardId, record);
+      claudeTabToCard.set(opened.tabId, cardId);
+      return {
+        tabId: opened.tabId,
+        cardId,
+        sessionId: opened.sessionId,
+        title,
+        cwd: record.cwd
+      };
+    }
+  );
+  electron.ipcMain.handle(
+    "claude:update-session",
+    async (_e, payload) => {
+      const rec = claudeSessions.get(payload.cardId);
+      if (!rec) return { ok: false };
+      if (typeof payload.title === "string" && payload.title.trim()) {
+        rec.title = payload.title.trim();
+      }
+      if (payload.status) rec.status = payload.status;
+      return { ok: true };
+    }
+  );
+  electron.ipcMain.handle("claude:list-sessions", async () => {
+    return {
+      sessions: [...claudeSessions.values()].map((s) => ({
+        cardId: s.cardId,
+        tabId: s.tabId,
+        title: s.title,
+        cwd: s.cwd,
+        sessionId: s.sessionId,
+        status: s.status
+      }))
+    };
+  });
+  electron.ipcMain.handle(
+    "claude:list-projects",
+    async (_e, payload) => {
+      const extra = Array.isArray(payload == null ? void 0 : payload.extraCwds) ? payload.extraCwds.filter((p) => typeof p === "string") : [...claudeSessions.values()].map((s) => s.cwd);
+      const folders = await listClaudeProjectFolders(extra);
+      return { folders };
+    }
+  );
+  electron.ipcMain.handle("claude:list-transcripts", async () => {
+    const onBoard = new Set(
+      [...claudeSessions.values()].map((s) => s.sessionId.toLowerCase())
+    );
+    const sessions = listClaudeTranscripts().map((s) => ({
+      ...s,
+      onBoard: onBoard.has(s.id.toLowerCase())
+    }));
+    return { sessions };
+  });
+  electron.ipcMain.handle(
+    "claude:delete-transcript",
+    async (_e, sessionId) => {
+      if (typeof sessionId !== "string" || !sessionId.trim()) {
+        return { error: "Session id is required" };
+      }
+      const id = sessionId.trim();
+      const onBoard = [...claudeSessions.values()].some(
+        (s) => s.sessionId.toLowerCase() === id.toLowerCase()
+      );
+      if (onBoard) {
+        return {
+          error: "This session is open on the board. Close the Claude card first."
+        };
+      }
+      return deleteClaudeTranscript(id);
+    }
+  );
+  electron.ipcMain.handle(
+    "git:resolve-root",
+    async (_e, cwd) => {
+      if (typeof cwd !== "string" || !cwd.trim()) {
+        return { root: null };
+      }
+      return { root: await resolveGitRoot(cwd.trim()) };
+    }
+  );
+  electron.ipcMain.handle(
+    "git:branches",
+    async (_e, repo) => {
+      if (typeof repo !== "string" || !repo.trim()) {
+        return { branches: [], current: null };
+      }
+      return listLocalBranches(repo.trim());
+    }
+  );
+  electron.ipcMain.handle(
+    "git:worktree-preview",
+    async (_e, payload) => {
+      const repo = typeof (payload == null ? void 0 : payload.repo) === "string" ? payload.repo.trim() : "";
+      const branch = typeof (payload == null ? void 0 : payload.branch) === "string" ? payload.branch : "";
+      if (!repo) return { error: "Repository path is required" };
+      const root = await resolveGitRoot(repo) || repo;
+      return previewWorktreePath(root, branch);
+    }
+  );
+  electron.ipcMain.handle(
+    "git:worktree-add",
+    async (_e, payload) => {
+      const repo = typeof (payload == null ? void 0 : payload.repo) === "string" ? payload.repo.trim() : "";
+      const branch = typeof (payload == null ? void 0 : payload.branch) === "string" ? payload.branch : "";
+      const baseRef = typeof (payload == null ? void 0 : payload.baseRef) === "string" ? payload.baseRef : void 0;
+      if (!repo) return { error: "Repository path is required" };
+      return addWorktree(repo, branch, baseRef);
+    }
+  );
+  electron.ipcMain.handle(
+    "git:worktree-remove",
+    async (_e, worktreePath) => {
+      if (typeof worktreePath !== "string" || !worktreePath.trim()) {
+        return { error: "Path is required" };
+      }
+      return removeWorktree(worktreePath.trim());
+    }
+  );
+  electron.ipcMain.handle(
+    "claude:send-to-session",
+    async (_e, payload) => {
+      const message = typeof payload.message === "string" ? payload.message : "";
+      if (!message.trim()) return { error: "empty message" };
+      const target = claudeSessions.get(payload.toCardId);
+      if (!target) return { error: "Session not found" };
+      if (payload.fromCardId && payload.fromCardId === target.cardId) {
+        return { error: "Cannot send to the same session" };
+      }
+      const paste = `\x1B[200~${message}\x1B[201~\r`;
+      const tab = tabs.get(target.tabId);
+      if (!(tab == null ? void 0 : tab.backend)) return { error: "Target session PTY is not available" };
+      tab.backend.write(paste);
+      return { ok: true };
+    }
+  );
+  electron.ipcMain.handle("term:is-busy", async (_e, tabId) => {
+    const tab = tabs.get(tabId);
+    if (!(tab == null ? void 0 : tab.backend)) return false;
+    const backend = tab.backend;
+    if (!("pid" in backend) || typeof backend.pid !== "number") return false;
+    return localShellHasChildren(backend.pid);
+  });
+  electron.ipcMain.handle("term:ready", async (_e, tabId) => {
+    const tab = tabs.get(tabId);
+    if (!tab) return;
+    tab.ready = true;
+    const pending = tab.buffer.splice(0);
+    for (const data of pending) {
+      consumeOsc7(tab, data);
+      mainWindow == null ? void 0 : mainWindow.webContents.send("term:data", { tabId, data });
+    }
+    void pollTabCwd(tabId);
+  });
+  electron.ipcMain.handle(
+    "term:write",
+    async (_e, payload) => {
+      const tab = tabs.get(payload.tabId);
+      if (!(tab == null ? void 0 : tab.backend)) return;
+      tab.backend.write(payload.data);
+      if (payload.data.includes("\n") || payload.data.includes("\r")) {
+        setTimeout(() => void pollTabCwd(payload.tabId), 120);
+        setTimeout(() => void pollTabCwd(payload.tabId), 400);
+      }
+    }
+  );
+  electron.ipcMain.handle("term:get-cwd", async (_e, tabId) => {
+    const tab = tabs.get(tabId);
+    if (!tab) return { cwd: null };
+    if (!tab.backend) return { cwd: tab.lastCwd ?? null };
+    if (tab.backend.target.kind === "local") {
+      try {
+        const cwd = await tab.backend.getCwd();
+        if (cwd) {
+          emitTabCwd(tabId, cwd);
+          return { cwd };
+        }
+      } catch {
+      }
+    }
+    if (tab.lastCwd) return { cwd: tab.lastCwd };
+    try {
+      const cwd = await tab.backend.getCwd();
+      if (cwd) emitTabCwd(tabId, cwd);
+      return { cwd };
+    } catch {
+      return { cwd: null };
+    }
+  });
+  electron.ipcMain.handle(
+    "term:resize",
+    async (_e, payload) => {
+      const tab = tabs.get(payload.tabId);
+      if (!(tab == null ? void 0 : tab.backend)) return;
+      const cols = Math.max(2, Math.floor(payload.cols));
+      const rows = Math.max(1, Math.floor(payload.rows));
+      if (tab.lastCols === cols && tab.lastRows === rows) return;
+      tab.lastCols = cols;
+      tab.lastRows = rows;
+      tab.backend.resize(cols, rows);
+    }
+  );
+  electron.ipcMain.handle("settings:api-key-status", async () => {
+    const key = await loadApiKey();
+    return { hasKey: Boolean(key.trim()) };
+  });
+  electron.ipcMain.handle("settings:set-api-key", async (_e, key) => {
+    await saveApiKey(key.trim());
+    return { ok: true };
+  });
+  electron.ipcMain.handle("settings:clear-api-key", async () => {
+    await clearApiKey();
+    return { ok: true };
+  });
+  electron.ipcMain.handle("settings:get", async () => appSettings);
+  electron.ipcMain.handle("board:get", async () => {
+    try {
+      const raw = await promises.readFile(boardPath(), "utf8");
+      return JSON.parse(raw);
+    } catch {
+      return { cards: [], camera: { x: 0, y: 0, zoom: 1 } };
+    }
+  });
+  electron.ipcMain.handle("board:save", async (_e, state) => {
+    await promises.mkdir(dataDir(), { recursive: true });
+    await promises.writeFile(boardPath(), JSON.stringify(state, null, 2), "utf8");
+    return { ok: true };
+  });
+  electron.ipcMain.handle("flows:list", async () => flowsStore.list());
+  electron.ipcMain.handle("flows:get", async (_e, id) => flowsStore.get(id));
+  electron.ipcMain.handle(
+    "flows:upsert",
+    async (_e, input) => flowsStore.upsert(input)
+  );
+  electron.ipcMain.handle("flows:delete", async (_e, id) => {
+    const ok = await flowsStore.remove(id);
+    return { ok };
+  });
+  electron.ipcMain.handle(
+    "flows:run",
+    async (_e, input) => flowRunner.start(input)
+  );
+  electron.ipcMain.handle(
+    "flows:approve",
+    async (_e, input) => flowRunner.approve(input.runId, input.stepId)
+  );
+  electron.ipcMain.handle(
+    "flows:abort",
+    async (_e, runId) => flowRunner.abort(runId)
+  );
+  electron.ipcMain.handle(
+    "flows:stdin",
+    async (_e, input) => flowRunner.writeStdin(input.runId, input.data ?? "")
+  );
+  electron.ipcMain.handle(
+    "settings:set-model",
+    async (_e, modelId) => {
+      await saveSettings({
+        ...appSettings,
+        modelId: modelId.trim() || "composer-2.5"
+      });
+      return appSettings;
+    }
+  );
+  electron.ipcMain.handle("settings:set-chat-mode", async (_e, chatMode) => {
+    const mode = normalizeChatMode(chatMode);
+    await saveSettings({ ...appSettings, chatMode: mode });
+    applyChatModeToPolicy(mode);
+    return appSettings;
+  });
+  electron.ipcMain.handle("settings:set-locale", async (_e, locale) => {
+    await saveSettings({
+      ...appSettings,
+      locale: normalizeLocale(locale)
+    });
+    return appSettings;
+  });
+  electron.ipcMain.handle(
+    "settings:set-local-shell",
+    async (_e, shell2) => {
+      await saveSettings({
+        ...appSettings,
+        localShell: normalizeLocalShell(shell2)
+      });
+      return appSettings;
+    }
+  );
+  electron.ipcMain.handle(
+    "settings:set-christmas-theme",
+    async (_e, enabled) => {
+      const on = enabled === true;
+      await saveSettings({
+        ...appSettings,
+        christmasTheme: on,
+        autumnTheme: on ? false : appSettings.autumnTheme,
+        sakuraTheme: on ? false : appSettings.sakuraTheme,
+        rainTheme: on ? false : appSettings.rainTheme,
+        firefliesTheme: on ? false : appSettings.firefliesTheme
+      });
+      return appSettings;
+    }
+  );
+  electron.ipcMain.handle(
+    "settings:set-christmas-snow",
+    async (_e, patch) => {
+      await saveSettings({
+        ...appSettings,
+        christmasSnowAmount: (patch == null ? void 0 : patch.amount) === void 0 ? appSettings.christmasSnowAmount : clampUnit(patch.amount, appSettings.christmasSnowAmount),
+        christmasSnowSpeed: (patch == null ? void 0 : patch.speed) === void 0 ? appSettings.christmasSnowSpeed : clampUnit(patch.speed, appSettings.christmasSnowSpeed),
+        christmasSnowSmooth: (patch == null ? void 0 : patch.smooth) === void 0 ? appSettings.christmasSnowSmooth : patch.smooth === true
+      });
+      return appSettings;
+    }
+  );
+  electron.ipcMain.handle(
+    "settings:set-autumn-theme",
+    async (_e, enabled) => {
+      const on = enabled === true;
+      await saveSettings({
+        ...appSettings,
+        autumnTheme: on,
+        christmasTheme: on ? false : appSettings.christmasTheme,
+        sakuraTheme: on ? false : appSettings.sakuraTheme,
+        rainTheme: on ? false : appSettings.rainTheme,
+        firefliesTheme: on ? false : appSettings.firefliesTheme
+      });
+      return appSettings;
+    }
+  );
+  electron.ipcMain.handle(
+    "settings:set-autumn-leaves",
+    async (_e, patch) => {
+      await saveSettings({
+        ...appSettings,
+        autumnLeafAmount: (patch == null ? void 0 : patch.amount) === void 0 ? appSettings.autumnLeafAmount : clampUnit(patch.amount, appSettings.autumnLeafAmount),
+        autumnLeafSpeed: (patch == null ? void 0 : patch.speed) === void 0 ? appSettings.autumnLeafSpeed : clampUnit(patch.speed, appSettings.autumnLeafSpeed)
+      });
+      return appSettings;
+    }
+  );
+  electron.ipcMain.handle(
+    "settings:set-sakura-theme",
+    async (_e, enabled) => {
+      const on = enabled === true;
+      await saveSettings({
+        ...appSettings,
+        sakuraTheme: on,
+        christmasTheme: on ? false : appSettings.christmasTheme,
+        autumnTheme: on ? false : appSettings.autumnTheme,
+        rainTheme: on ? false : appSettings.rainTheme,
+        firefliesTheme: on ? false : appSettings.firefliesTheme
+      });
+      return appSettings;
+    }
+  );
+  electron.ipcMain.handle(
+    "settings:set-sakura-petals",
+    async (_e, patch) => {
+      await saveSettings({
+        ...appSettings,
+        sakuraPetalAmount: (patch == null ? void 0 : patch.amount) === void 0 ? appSettings.sakuraPetalAmount : clampUnit(patch.amount, appSettings.sakuraPetalAmount),
+        sakuraPetalSpeed: (patch == null ? void 0 : patch.speed) === void 0 ? appSettings.sakuraPetalSpeed : clampUnit(patch.speed, appSettings.sakuraPetalSpeed)
+      });
+      return appSettings;
+    }
+  );
+  electron.ipcMain.handle(
+    "settings:set-rain-theme",
+    async (_e, enabled) => {
+      const on = enabled === true;
+      await saveSettings({
+        ...appSettings,
+        rainTheme: on,
+        christmasTheme: on ? false : appSettings.christmasTheme,
+        autumnTheme: on ? false : appSettings.autumnTheme,
+        sakuraTheme: on ? false : appSettings.sakuraTheme,
+        firefliesTheme: on ? false : appSettings.firefliesTheme
+      });
+      return appSettings;
+    }
+  );
+  electron.ipcMain.handle(
+    "settings:set-rain",
+    async (_e, patch) => {
+      await saveSettings({
+        ...appSettings,
+        rainAmount: (patch == null ? void 0 : patch.amount) === void 0 ? appSettings.rainAmount : clampUnit(patch.amount, appSettings.rainAmount),
+        rainSpeed: (patch == null ? void 0 : patch.speed) === void 0 ? appSettings.rainSpeed : clampUnit(patch.speed, appSettings.rainSpeed)
+      });
+      return appSettings;
+    }
+  );
+  electron.ipcMain.handle(
+    "settings:set-fireflies-theme",
+    async (_e, enabled) => {
+      const on = enabled === true;
+      await saveSettings({
+        ...appSettings,
+        firefliesTheme: on,
+        christmasTheme: on ? false : appSettings.christmasTheme,
+        autumnTheme: on ? false : appSettings.autumnTheme,
+        sakuraTheme: on ? false : appSettings.sakuraTheme,
+        rainTheme: on ? false : appSettings.rainTheme
+      });
+      return appSettings;
+    }
+  );
+  electron.ipcMain.handle(
+    "settings:set-fireflies",
+    async (_e, patch) => {
+      await saveSettings({
+        ...appSettings,
+        firefliesAmount: (patch == null ? void 0 : patch.amount) === void 0 ? appSettings.firefliesAmount : clampUnit(patch.amount, appSettings.firefliesAmount),
+        firefliesSpeed: (patch == null ? void 0 : patch.speed) === void 0 ? appSettings.firefliesSpeed : clampUnit(patch.speed, appSettings.firefliesSpeed)
+      });
+      return appSettings;
+    }
+  );
+  electron.ipcMain.handle("settings:list-local-shells", async () => {
+    if (process.platform === "win32") {
+      return {
+        platform: "win32",
+        current: appSettings.localShell,
+        shells: detectWindowsShells()
+      };
+    }
+    return {
+      platform: process.platform,
+      current: appSettings.localShell,
+      shells: []
+    };
+  });
+  electron.ipcMain.handle("settings:list-models", async () => {
+    const apiKey = await loadApiKey();
+    return listModels(apiKey);
+  });
+  electron.ipcMain.handle("usage:get-session", async () => sessionUsage);
+  electron.ipcMain.handle("usage:reset-session", async () => {
+    sessionUsage = emptySessionUsage();
+    return sessionUsage;
+  });
+  electron.ipcMain.handle("usage:get-account", async () => {
+    const apiKey = await loadApiKey();
+    const usage = await fetchCursorAccountUsage(apiKey);
+    return usage ? { ok: true, usage } : { ok: false };
+  });
+  electron.ipcMain.handle("shell:open-external", async (_e, url) => {
+    if (!/^https?:\/\//i.test(url)) return { ok: false };
+    await electron.shell.openExternal(url);
+    return { ok: true };
+  });
+  electron.ipcMain.handle("shell:open-path", async (_e, targetPath) => {
+    if (typeof targetPath !== "string" || !targetPath.trim()) {
+      return { ok: false, error: "empty" };
+    }
+    const err = await electron.shell.openPath(targetPath.trim());
+    if (err) return { ok: false, error: err };
+    return { ok: true };
+  });
+  electron.ipcMain.handle(
+    "shell:open-in-cursor",
+    async (_e, targetPath) => openPathInCursorApp(targetPath)
+  );
+  electron.ipcMain.handle("fs:home", async () => os.homedir());
+  electron.ipcMain.handle(
+    "fs:pick-directory",
+    async (_e, opts) => {
+      const dialogOpts = {
+        title: typeof (opts == null ? void 0 : opts.title) === "string" && opts.title.trim() ? opts.title.trim() : "Choose folder",
+        defaultPath: typeof (opts == null ? void 0 : opts.defaultPath) === "string" && opts.defaultPath.trim() ? opts.defaultPath.trim() : os.homedir(),
+        properties: ["openDirectory", "createDirectory"]
+      };
+      const result = mainWindow ? await electron.dialog.showOpenDialog(mainWindow, dialogOpts) : await electron.dialog.showOpenDialog(dialogOpts);
+      if (result.canceled || !result.filePaths[0]) return null;
+      return result.filePaths[0];
+    }
+  );
+  electron.ipcMain.handle("ssh:list-identities", async () => listSshIdentities());
+  electron.ipcMain.handle("ssh:default-identity", async () => defaultSshIdentity());
+  electron.ipcMain.handle(
+    "ssh:pick-identity",
+    async () => pickSshIdentity(mainWindow)
+  );
+  electron.ipcMain.handle("ssh:read-public-key", async (_e, identityPath) => {
+    if (typeof identityPath !== "string") {
+      return { ok: false, reason: "empty" };
+    }
+    return readSshPublicKey(identityPath);
+  });
+  electron.ipcMain.handle("ssh:copy-public-key", async (_e, identityPath) => {
+    if (typeof identityPath !== "string") {
+      return { ok: false, reason: "empty" };
+    }
+    const pub = await readSshPublicKey(identityPath);
+    if (!pub.ok) return pub;
+    try {
+      electron.clipboard.writeText(pub.content);
+      return { ok: true, path: pub.path };
+    } catch {
+      return { ok: false, reason: "clipboard_failed" };
+    }
+  });
+  electron.ipcMain.handle("clipboard:write-text", async (_e, text) => {
+    if (typeof text !== "string" || !text) {
+      return { ok: false };
+    }
+    try {
+      electron.clipboard.writeText(text);
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
+  electron.ipcMain.handle(
+    "ssh:generate-identity",
+    async (_e, nameHint) => generateSshIdentity(typeof nameHint === "string" ? nameHint : void 0)
+  );
+  electron.ipcMain.handle(
+    "ssh:password-status",
+    async (_e, sessionId) => {
+      if (typeof sessionId !== "string" || !sessionId.trim()) {
+        return { hasPassword: false };
+      }
+      return { hasPassword: await hasSshPassword(sessionId) };
+    }
+  );
+  electron.ipcMain.handle(
+    "ssh:set-password",
+    async (_e, input) => {
+      const sessionId = typeof (input == null ? void 0 : input.sessionId) === "string" ? input.sessionId.trim() : "";
+      if (!sessionId) return { ok: false, reason: "missing_session" };
+      const password = typeof (input == null ? void 0 : input.password) === "string" ? input.password : "";
+      await saveSshPassword(sessionId, password);
+      return { ok: true };
+    }
+  );
+  electron.ipcMain.handle("ssh:clear-password", async (_e, sessionId) => {
+    if (typeof sessionId === "string") await clearSshPassword(sessionId);
+    return { ok: true };
+  });
+  electron.ipcMain.handle(
+    "ssh:install-public-key",
+    async (_e, input) => {
+      var _a;
+      const identityPath = typeof (input == null ? void 0 : input.identityPath) === "string" ? input.identityPath.trim() : "";
+      if (!identityPath) {
+        return { ok: false, reason: "empty" };
+      }
+      let password = typeof (input == null ? void 0 : input.password) === "string" ? input.password.trim() : "";
+      const sessionId = typeof (input == null ? void 0 : input.sessionId) === "string" ? input.sessionId.trim() : "";
+      let session2 = sessionId ? sessionStore.get(sessionId) : void 0;
+      if (!session2 && ((_a = input == null ? void 0 : input.session) == null ? void 0 : _a.host) && input.session.user) {
+        session2 = {
+          id: sessionId || "draft",
+          name: input.session.name || input.session.host,
+          host: input.session.host,
+          user: input.session.user,
+          port: input.session.port,
+          proxyJump: input.session.proxyJump,
+          identityFile: void 0,
+          createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        };
+      }
+      if (!session2) {
+        return { ok: false, reason: "missing_session" };
+      }
+      if (!password && sessionId) {
+        password = await loadSshPassword(sessionId);
+      }
+      if (!password) {
+        return { ok: false, reason: "empty_password" };
+      }
+      return installSshPublicKey({ session: session2, identityPath, password });
+    }
+  );
+  electron.ipcMain.handle("metrics:local", async () => collectLocalMetrics());
+  electron.ipcMain.handle("metrics:tab", async (_e, tabId) => {
+    const id = typeof tabId === "string" ? tabId.trim() : "";
+    if (!id) return collectLocalMetrics();
+    const tab = tabs.get(id);
+    if (!(tab == null ? void 0 : tab.backend)) return collectLocalMetrics();
+    if (tab.backend.target.kind === "ssh" && "session" in tab.backend) {
+      return collectRemoteMetrics(tab.backend);
+    }
+    return collectLocalMetrics();
+  });
+  electron.ipcMain.handle("fs:list", async (_e, dirPath) => {
+    return listLocalDir(dirPath);
+  });
+  electron.ipcMain.handle(
+    "fs:list-tab",
+    async (_e, input) => {
+      const tab = tabs.get(input.tabId);
+      if (!(tab == null ? void 0 : tab.backend)) {
+        return { error: "No tab", path: "", entries: [] };
+      }
+      if (tab.backend.target.kind === "local") {
+        return listLocalDir(input.dirPath);
+      }
+      return listRemoteDir(tab.backend, input.dirPath);
+    }
+  );
+  electron.ipcMain.handle("fs:read-file", async (_e, filePath) => {
+    return readLocalTextFile(filePath);
+  });
+  electron.ipcMain.handle(
+    "fs:write-file",
+    async (_e, input) => {
+      return writeLocalTextFile(input == null ? void 0 : input.path, (input == null ? void 0 : input.content) ?? "");
+    }
+  );
+  electron.ipcMain.handle(
+    "fs:read-tab-file",
+    async (_e, input) => {
+      const tab = tabs.get(input.tabId);
+      if (!(tab == null ? void 0 : tab.backend)) return { error: "No tab" };
+      if (tab.backend.target.kind === "local") {
+        return readLocalTextFile(input.path);
+      }
+      return readRemoteTextFile(tab.backend, input.path);
+    }
+  );
+  electron.ipcMain.handle(
+    "fs:write-tab-file",
+    async (_e, input) => {
+      const tab = tabs.get(input.tabId);
+      if (!(tab == null ? void 0 : tab.backend)) return { error: "No tab" };
+      if (tab.backend.target.kind === "local") {
+        return writeLocalTextFile(input.path, input.content ?? "");
+      }
+      return writeRemoteTextFile(tab.backend, input.path, input.content ?? "");
+    }
+  );
+  electron.ipcMain.handle(
+    "fs:copy-into",
+    async (_e, input) => {
+      const destDir = (input.destDir || "").trim();
+      const sources = (input.sources || []).map((s) => s.trim()).filter(Boolean);
+      const transferId = (input.transferId || "").trim() || newId();
+      if (!destDir) return { error: "No destination" };
+      if (!sources.length) return { error: "No files" };
+      return copyLocalWithProgress(sources, destDir, transferId);
+    }
+  );
+  electron.ipcMain.handle(
+    "fs:upload-tab",
+    async (_e, input) => {
+      const tab = tabs.get(input.tabId);
+      const backend = tab == null ? void 0 : tab.backend;
+      if (!backend || backend.target.kind !== "ssh" || !("session" in backend)) {
+        return { error: "No SSH tab" };
+      }
+      const destDir = (input.destDir || "").trim() || "~";
+      const sources = (input.sources || []).map((s) => s.trim()).filter(Boolean);
+      const transferId = (input.transferId || "").trim() || newId();
+      if (!sources.length) return { error: "No files" };
+      {
+        const ssh = backend;
+        return uploadFilesViaScp(ssh.session, sources, destDir, {
+          password: ssh.authPassword,
+          onProgress: (p) => emitTransferProgress({
+            transferId,
+            percent: p.percent,
+            transferred: p.transferred,
+            total: p.total,
+            currentName: p.currentName
+          })
+        });
+      }
+    }
+  );
+  electron.ipcMain.handle(
+    "fs:download-tab",
+    async (_e, input) => {
+      const tab = tabs.get(input.tabId);
+      const backend = tab == null ? void 0 : tab.backend;
+      if (!backend || backend.target.kind !== "ssh" || !("session" in backend)) {
+        return { error: "No SSH tab" };
+      }
+      const destDir = (input.destDir || "").trim();
+      const sources = (input.sources || []).map((s) => s.trim()).filter(Boolean);
+      const transferId = (input.transferId || "").trim() || newId();
+      if (!destDir) return { error: "No destination" };
+      if (!sources.length) return { error: "No files" };
+      try {
+        await promises.mkdir(destDir, { recursive: true });
+      } catch (err) {
+        return {
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+      {
+        const ssh = backend;
+        return downloadFilesViaScp(ssh.session, sources, destDir, {
+          password: ssh.authPassword,
+          onProgress: (p) => emitTransferProgress({
+            transferId,
+            percent: p.percent,
+            transferred: p.transferred,
+            total: p.total,
+            currentName: p.currentName
+          })
+        });
+      }
+    }
+  );
+  electron.ipcMain.handle(
+    "fs:rename",
+    async (_e, input) => {
+      const fromPath = (input.fromPath || "").trim();
+      const toPath = (input.toPath || "").trim();
+      if (!fromPath || !toPath) return { error: "Missing path" };
+      if (fromPath.includes("\0") || toPath.includes("\0")) {
+        return { error: "Invalid path" };
+      }
+      try {
+        await promises.rename(fromPath, toPath);
+        return { ok: true };
+      } catch (err) {
+        return {
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    }
+  );
+  electron.ipcMain.handle(
+    "fs:delete",
+    async (_e, input) => {
+      const targetPath = (input.targetPath || "").trim();
+      if (!targetPath) return { error: "Missing path" };
+      if (targetPath.includes("\0")) return { error: "Invalid path" };
+      try {
+        await promises.rm(targetPath, { recursive: true, force: false });
+        return { ok: true };
+      } catch (err) {
+        return {
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    }
+  );
+  electron.ipcMain.handle(
+    "fs:rename-tab",
+    async (_e, input) => {
+      const tab = tabs.get(input.tabId);
+      if (!(tab == null ? void 0 : tab.backend)) return { error: "No tab" };
+      const fromPath = (input.fromPath || "").trim();
+      const toPath = (input.toPath || "").trim();
+      if (!fromPath || !toPath) return { error: "Missing path" };
+      if (fromPath.includes("\0") || toPath.includes("\0")) {
+        return { error: "Invalid path" };
+      }
+      if (tab.backend.target.kind === "local") {
+        try {
+          await promises.rename(fromPath, toPath);
+          return { ok: true };
+        } catch (err) {
+          return {
+            error: err instanceof Error ? err.message : String(err)
+          };
+        }
+      }
+      const q = (p) => `'${p.replace(/'/g, `'"'"'`)}'`;
+      const result = await tab.backend.exec(
+        `mv -- ${q(fromPath)} ${q(toPath)}`,
+        { cwd: "~", timeoutMs: 3e4 }
+      );
+      if (result.timedOut) return { error: "Rename timed out" };
+      if (result.exitCode !== 0) {
+        return {
+          error: (result.stderr || result.stdout || "Rename failed").trim().slice(0, 400)
+        };
+      }
+      return { ok: true };
+    }
+  );
+  electron.ipcMain.handle(
+    "fs:delete-tab",
+    async (_e, input) => {
+      const tab = tabs.get(input.tabId);
+      if (!(tab == null ? void 0 : tab.backend)) return { error: "No tab" };
+      const targetPath = (input.targetPath || "").trim();
+      if (!targetPath) return { error: "Missing path" };
+      if (targetPath.includes("\0")) return { error: "Invalid path" };
+      if (targetPath === "/" || targetPath === "~" || targetPath === ".") {
+        return { error: "Refusing to delete that path" };
+      }
+      if (tab.backend.target.kind === "local") {
+        try {
+          await promises.rm(targetPath, { recursive: true, force: false });
+          return { ok: true };
+        } catch (err) {
+          return {
+            error: err instanceof Error ? err.message : String(err)
+          };
+        }
+      }
+      const q = (p) => `'${p.replace(/'/g, `'"'"'`)}'`;
+      const result = await tab.backend.exec(`rm -rf -- ${q(targetPath)}`, {
+        cwd: "~",
+        timeoutMs: 6e4
+      });
+      if (result.timedOut) return { error: "Delete timed out" };
+      if (result.exitCode !== 0) {
+        return {
+          error: (result.stderr || result.stdout || "Delete failed").trim().slice(0, 400)
+        };
+      }
+      return { ok: true };
+    }
+  );
+  electron.ipcMain.handle(
+    "agent:send",
+    async (_e, input) => {
+      const tab = tabs.get(input.tabId);
+      if (!(tab == null ? void 0 : tab.backend)) return { error: "No active terminal tab" };
+      const backend = tab.backend;
+      const apiKey = await loadApiKey();
+      const runId = newId();
+      const abort = new AbortController();
+      activeAgentRuns.set(runId, abort);
+      let countedUsage = false;
+      let sawTerminalStatus = false;
+      const images = Array.isArray(input.images) ? input.images.filter(
+        (img) => img && typeof img.data === "string" && img.data.trim() && typeof img.mimeType === "string" && img.mimeType.trim()
+      ).slice(0, 5).map((img) => ({
+        data: img.data.trim(),
+        mimeType: img.mimeType.trim()
+      })) : [];
+      void (async () => {
+        var _a, _b;
+        try {
+          if (backend.target.kind === "local") {
+            await pollTabCwd(input.tabId);
+          } else if (tab.lastCwd && backend.target.kind === "ssh" && "setCwd" in backend) {
+            backend.setCwd(tab.lastCwd);
+          }
+          const target = backend.target;
+          const terminalTail = terminalTailForAgent(tab);
+          const notes = target.kind === "ssh" ? `Active session is SSH (${target.hostLabel}). Remote working directory: ${target.cwd}. Shell proposes run on that remote host.` : `Active session is local. Working directory: ${target.cwd}.`;
+          for await (const event of sendAgent({
+            message: input.message,
+            target,
+            apiKey,
+            modelId: appSettings.modelId,
+            chatMode: appSettings.chatMode,
+            locale: appSettings.locale,
+            signal: abort.signal,
+            images: images.length ? images : void 0,
+            agentId: ((_a = input.agentId) == null ? void 0 : _a.trim()) || void 0,
+            agentStoreCwd: ((_b = input.agentStoreCwd) == null ? void 0 : _b.trim()) || void 0,
+            context: {
+              notes,
+              ...terminalTail ? { terminalTail } : {}
+            }
+          })) {
+            if (abort.signal.aborted) break;
+            if (event.type === "status" && (event.status === "done" || event.status === "error" || event.status === "cancelled")) {
+              sawTerminalStatus = true;
+            }
+            if (event.type === "usage" && !countedUsage) {
+              countedUsage = true;
+              const totals = addUsage(event.usage, event.cost);
+              mainWindow == null ? void 0 : mainWindow.webContents.send("usage:updated", {
+                last: event,
+                session: totals
+              });
+            }
+            mainWindow == null ? void 0 : mainWindow.webContents.send("agent:event", {
+              runId,
+              tabId: input.tabId,
+              event
+            });
+            if (event.type === "propose") {
+              if (appSettings.chatMode !== "agent") {
+                continue;
+              }
+              if (abort.signal.aborted) break;
+              const decision = await requestApproval(
+                runId,
+                input.tabId,
+                event.action
+              );
+              if (abort.signal.aborted) break;
+              policy.remember(event.action, decision);
+              if (decision.type === "deny") {
+                mainWindow == null ? void 0 : mainWindow.webContents.send("agent:event", {
+                  runId,
+                  tabId: input.tabId,
+                  event: {
+                    type: "text",
+                    text: `
+Denied.${decision.feedback ? ` Feedback: ${decision.feedback}` : ""}
+`
+                  }
+                });
+                continue;
+              }
+              if (!event.action.command) continue;
+              if (policy.mode === "read-only" && event.action.effect !== "read") {
+                continue;
+              }
+              if (abort.signal.aborted) break;
+              backend.write(`
+# agent: ${event.action.command}
+`);
+              const result = await backend.exec(event.action.command);
+              if (abort.signal.aborted) break;
+              const out = [
+                result.stdout,
+                result.stderr,
+                result.timedOut ? "[timed out]" : `[exit ${result.exitCode}]`
+              ].filter(Boolean).join("");
+              mainWindow == null ? void 0 : mainWindow.webContents.send("agent:event", {
+                runId,
+                tabId: input.tabId,
+                event: { type: "text", text: `
+${out}
+` }
+              });
+            }
+          }
+          if (abort.signal.aborted && !sawTerminalStatus) {
+            mainWindow == null ? void 0 : mainWindow.webContents.send("agent:event", {
+              runId,
+              tabId: input.tabId,
+              event: {
+                type: "status",
+                status: "cancelled",
+                detail: "Stopped"
+              }
+            });
+          }
+        } catch (err) {
+          const cancelled = abort.signal.aborted || err instanceof Error && err.name === "AbortError";
+          mainWindow == null ? void 0 : mainWindow.webContents.send("agent:event", {
+            runId,
+            tabId: input.tabId,
+            event: cancelled ? {
+              type: "status",
+              status: "cancelled",
+              detail: "Stopped"
+            } : {
+              type: "status",
+              status: "error",
+              detail: err instanceof Error ? err.message : String(err)
+            }
+          });
+        } finally {
+          activeAgentRuns.delete(runId);
+        }
+      })();
+      return { runId };
+    }
+  );
+  electron.ipcMain.handle(
+    "agent:stop",
+    async (_e, input) => {
+      const result = stopAgentRuns(input == null ? void 0 : input.runId);
+      return { ok: true, ...result };
+    }
+  );
+  electron.ipcMain.handle(
+    "agent:resolve-approval",
+    async (_e, input) => {
+      const pending = pendingApprovals.get(input.runId);
+      if (!pending) return;
+      pendingApprovals.delete(input.runId);
+      pending.resolve(input.decision);
+    }
+  );
+  electron.ipcMain.handle("meeting:list", async () => listMeetings());
+  electron.ipcMain.handle(
+    "meeting:create",
+    async (_e, title) => createMeeting(title)
+  );
+  electron.ipcMain.handle("meeting:get", async (_e, id) => getMeeting(id));
+  electron.ipcMain.handle(
+    "meeting:save",
+    async (_e, input) => {
+      const { id, ...patch } = input;
+      return saveMeeting(id, patch);
+    }
+  );
+  electron.ipcMain.handle(
+    "meeting:save-audio",
+    async (_e, input) => {
+      const bytes = input.data instanceof Uint8Array ? input.data : new Uint8Array(input.data);
+      return saveMeetingAudio(input.id, bytes);
+    }
+  );
+  electron.ipcMain.handle(
+    "meeting:delete",
+    async (_e, id) => deleteMeeting(id)
+  );
+  electron.ipcMain.handle(
+    "meeting:export",
+    async (_e, id) => exportMeeting(id, mainWindow)
+  );
+  electron.ipcMain.handle("meeting:summarize", async (_e, id) => {
+    const meeting = await getMeeting(id);
+    if (!meeting) return { error: "not_found" };
+    const apiKey = await loadApiKey();
+    if (!apiKey.trim()) {
+      return { error: "no_api_key" };
+    }
+    const transcript = meeting.transcript.trim();
+    const notes = meeting.notes.trim();
+    if (!transcript && !notes) {
+      return { error: "no_content" };
+    }
+    const locale = appSettings.locale;
+    const prompt = locale === "ko" ? [
+      "아래 회의 받아쓰기와 메모를 한국어로 요약하세요.",
+      "마크다운만 출력하세요. 셸 명령은 실행하지 마세요.",
+      "",
+      "## 받아쓰기",
+      transcript || "(없음)",
+      "",
+      "## 메모",
+      notes || "(없음)",
+      "",
+      "포함할 내용:",
+      "- 한 줄 개요",
+      "- 핵심 결정",
+      "- 액션 아이템 (담당/기한 있으면 포함)",
+      "- 미결 질문"
+    ].join("\n") : [
+      "Summarize the meeting transcript and notes below.",
+      "Reply with markdown only. Do not run shell commands.",
+      "",
+      "## Transcript",
+      transcript || "(none)",
+      "",
+      "## Notes",
+      notes || "(none)",
+      "",
+      "Include:",
+      "- One-line overview",
+      "- Key decisions",
+      "- Action items (owner/due if present)",
+      "- Open questions"
+    ].join("\n");
+    const runId = newId();
+    const abort = new AbortController();
+    activeAgentRuns.set(runId, abort);
+    const parts = [];
+    let countedUsage = false;
+    let errorDetail = null;
+    try {
+      for await (const event of sendAgent({
+        message: prompt,
+        target: { kind: "local", cwd: os.homedir() },
+        apiKey,
+        modelId: appSettings.modelId,
+        chatMode: "ask",
+        locale: appSettings.locale,
+        signal: abort.signal,
+        context: {
+          notes: "Meeting summarization only. Do not propose or run shell commands."
+        }
+      })) {
+        if (abort.signal.aborted) break;
+        if (event.type === "text") parts.push(event.text);
+        if (event.type === "usage" && !countedUsage) {
+          countedUsage = true;
+          const totals = addUsage(event.usage, event.cost);
+          mainWindow == null ? void 0 : mainWindow.webContents.send("usage:updated", {
+            last: event,
+            session: totals
+          });
+        }
+        if (event.type === "status" && event.status === "error") {
+          errorDetail = event.detail || "failed";
+        }
+        if (event.type === "status" && event.status === "cancelled") {
+          return { error: "cancelled", runId };
+        }
+      }
+    } catch (err) {
+      activeAgentRuns.delete(runId);
+      return {
+        error: err instanceof Error ? err.message : String(err),
+        runId
+      };
+    } finally {
+      activeAgentRuns.delete(runId);
+    }
+    if (errorDetail) {
+      const keyMissing = /api key is not set|api key/i.test(errorDetail) && /not set|settings/i.test(errorDetail);
+      return {
+        error: keyMissing ? "no_api_key" : errorDetail,
+        runId
+      };
+    }
+    const summary = parts.join("").trim();
+    if (!summary) return { error: "empty", runId };
+    const saved = await saveMeeting(id, { summary, status: "done" });
+    return { ok: true, summary, meeting: saved, runId };
+  });
+}
+function requestApproval(runId, tabId, action) {
+  if (!policy.needsApproval(action)) {
+    return Promise.resolve({ type: "allow-once" });
+  }
+  return new Promise((resolve) => {
+    pendingApprovals.set(runId, { resolve, action, tabId });
+    mainWindow == null ? void 0 : mainWindow.webContents.send("agent:approval", { runId, tabId, action });
+  });
+}
+electron.app.setName("Drift");
+if (process.platform === "win32") {
+  electron.app.setAppUserModelId("app.drift.desktop");
+}
+function configureWinOpenSsh() {
+  if (process.platform !== "win32") return;
+  const dir = electron.app.isPackaged ? path.join(process.resourcesPath, "win-openssh") : path.join(__dirname, "../resources/win-openssh");
+  setWinOpenSshDir(dir);
+}
+electron.app.whenReady().then(async () => {
+  var _a;
+  const icon = loadAppIcon();
+  const iconPath = node_fs.existsSync(brandAsset("icon.png")) ? brandAsset("icon.png") : void 0;
+  electron.app.setAboutPanelOptions({
+    applicationName: "Drift",
+    applicationVersion: electron.app.getVersion(),
+    copyright: "Drift",
+    ...iconPath ? { iconPath } : {}
+  });
+  if (process.platform === "darwin" && icon) {
+    (_a = electron.app.dock) == null ? void 0 : _a.setIcon(icon);
+  }
+  configureWinOpenSsh();
+  sessionStore = new SessionStore(dataDir());
+  await sessionStore.load();
+  appSettings = await loadSettings();
+  applyChatModeToPolicy(appSettings.chatMode);
+  flowsStore = createFlowsStore(dataDir);
+  flowRunner = createFlowRunner({
+    getFlow: (id) => flowsStore.get(id),
+    findBackend: (pred) => {
+      for (const tab of tabs.values()) {
+        if (tab.backend && pred(tab.backend)) return tab.backend;
+      }
+      return null;
+    },
+    getSession: (id) => sessionStore.get(id),
+    loadSshPassword,
+    localPtyOpts,
+    emit: (event) => {
+      mainWindow == null ? void 0 : mainWindow.webContents.send("flows:event", event);
+    }
+  });
+  registerIpc();
+  try {
+    await ensureClaudeHost().startServer();
+  } catch (err) {
+    console.warn("[claude-host] hook server failed to start", err);
+  }
+  buildApplicationMenu();
+  createWindow();
+  initAutoUpdater(() => mainWindow);
+  electron.app.on("activate", () => {
+    if (electron.BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+electron.app.on("window-all-closed", () => {
+  var _a, _b;
+  for (const tab of tabs.values()) {
+    (_a = tab.unsub) == null ? void 0 : _a.call(tab);
+    void ((_b = tab.backend) == null ? void 0 : _b.dispose());
+  }
+  tabs.clear();
+  claudeSessions.clear();
+  claudeTabToCard.clear();
+  claudeHost == null ? void 0 : claudeHost.stop();
+  claudeHost = null;
+  if (process.platform !== "darwin") electron.app.quit();
+});
+process.on("uncaughtException", (err) => {
+  electron.dialog.showErrorBox("Drift error", err.message);
+});

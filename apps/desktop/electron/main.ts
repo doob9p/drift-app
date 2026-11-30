@@ -95,6 +95,7 @@ import {
 import {
   addWorktree,
   deleteClaudeTranscript,
+  forgetClaudeProject,
   listClaudeProjectFolders,
   listClaudeTranscripts,
   listLocalBranches,
@@ -1984,6 +1985,16 @@ function registerIpc(): void {
         };
       }
       return deleteClaudeTranscript(id);
+    }
+  );
+
+  ipcMain.handle(
+    "claude:forget-project",
+    async (_e, folderPath: string) => {
+      if (typeof folderPath !== "string" || !folderPath.trim()) {
+        return { error: "Folder path is required" };
+      }
+      return forgetClaudeProject(folderPath.trim());
     }
   );
 

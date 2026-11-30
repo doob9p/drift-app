@@ -13,6 +13,7 @@ export type ProjectFolder = {
   ahead?: number;
   behind?: number;
   trusted?: boolean;
+  listedInClaude?: boolean;
 };
 
 export type BoardClaudeRef = {
@@ -40,6 +41,9 @@ export type ProjectsRailApi = {
   deleteClaudeTranscript: (
     sessionId: string
   ) => Promise<{ ok: true; path: string } | { error: string }>;
+  forgetClaudeProject: (
+    folderPath: string
+  ) => Promise<{ ok: true; removed: string[] } | { error: string }>;
   listGitBranches: (
     repo: string
   ) => Promise<{ branches: string[]; current: string | null }>;
@@ -67,6 +71,8 @@ export type ProjectsRailHandlers = {
     sessionId: string;
     title: string;
   }) => void | Promise<void>;
+  /** Start a brand-new Claude session (folder pick + detect). */
+  openClaudeNew?: () => void | Promise<void>;
   pickDirectory: () => Promise<string | null>;
   showToast: (
     message: string,
@@ -300,6 +306,31 @@ export function createProjectsRail(
     await refresh();
   }
 
+  async function forgetFolder(f: ProjectFolder): Promise<void> {
+    const ok = await askFsConfirm({
+      title: t("projects.forgetTitle"),
+      body: t("projects.forgetBody", {
+        name: basenamePath(f.path),
+        path: f.path,
+      }),
+      okLabel: t("projects.forget"),
+      cancelLabel: t("files.dialogCancel"),
+      danger: false,
+    });
+    if (!ok) return;
+    const res = await api.forgetClaudeProject(f.path);
+    if ("error" in res) {
+      handlers.showToast(t("projects.forgetFail"), "error", {
+        detail: res.error,
+        ms: 7000,
+      });
+      return;
+    }
+    if (activeCwd && samePath(activeCwd, f.path)) setActiveCwd(null);
+    handlers.showToast(t("projects.forgetOk", { name: basenamePath(f.path) }), "ok");
+    await refresh();
+  }
+
   function renderRow(
     f: ProjectFolder,
     label: string,
@@ -379,6 +410,18 @@ export function createProjectsRail(
         void removeWt(f.path);
       });
       actions.append(rmBtn);
+    } else if (f.listedInClaude) {
+      const forgetBtn = document.createElement("button");
+      forgetBtn.type = "button";
+      forgetBtn.className = "icon ghost claude-proj-action";
+      forgetBtn.title = t("projects.forget");
+      forgetBtn.setAttribute("aria-label", t("projects.forget"));
+      forgetBtn.innerHTML = icons.close(13);
+      forgetBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void forgetFolder(f);
+      });
+      actions.append(forgetBtn);
     }
 
     const openBtn = document.createElement("button");
@@ -555,6 +598,18 @@ export function createProjectsRail(
     }, 1600);
   }
 
+  function closeRowMenus(except?: HTMLElement): void {
+    if (!importList) return;
+    for (const li of importList.querySelectorAll(".claude-import-item")) {
+      if (except && li === except) continue;
+      li.classList.remove("is-menu-open");
+      const more = li.querySelector(".claude-import-more") as HTMLButtonElement | null;
+      const menu = li.querySelector(".claude-import-row-menu");
+      more?.setAttribute("aria-expanded", "false");
+      menu?.classList.add("hidden");
+    }
+  }
+
   function renderImportList(): void {
     if (!importList) return;
     const q = (importSearch?.value || "").trim().toLowerCase();
@@ -562,14 +617,28 @@ export function createProjectsRail(
       (s) =>
         !q ||
         s.title.toLowerCase().includes(q) ||
-        s.cwd.toLowerCase().includes(q)
+        s.cwd.toLowerCase().includes(q) ||
+        basenamePath(s.cwd).toLowerCase().includes(q)
     );
     if (!list.length) {
       const li = document.createElement("li");
       li.className = "claude-import-none";
-      li.textContent = q
+      const copy = document.createElement("div");
+      copy.textContent = q
         ? t("projects.import.noneMatch")
         : t("projects.import.none");
+      li.append(copy);
+      if (!q && handlers.openClaudeNew) {
+        const cta = document.createElement("button");
+        cta.type = "button";
+        cta.className = "claude-import-none-cta";
+        cta.textContent = t("projects.import.noneCta");
+        cta.addEventListener("click", () => {
+          closeImport();
+          void handlers.openClaudeNew?.();
+        });
+        li.append(cta);
+      }
       importList.replaceChildren(li);
       return;
     }
@@ -580,41 +649,60 @@ export function createProjectsRail(
         const body = document.createElement("button");
         body.type = "button";
         body.className = "claude-import-body";
+        body.title = s.cwd || t("projects.import.noCwd");
         const name = document.createElement("span");
         name.className = "claude-import-name";
         name.textContent = s.title;
-        const tag = document.createElement("span");
-        tag.className = "claude-import-tag";
+        const meta = document.createElement("span");
+        meta.className = "claude-import-meta";
+        const folder = s.cwd ? basenamePath(s.cwd) : t("projects.import.noCwd");
         if (s.onBoard) {
-          tag.classList.add("is-open");
-          tag.textContent = t("projects.import.onBoard");
+          meta.classList.add("is-open");
+          meta.textContent = `${folder} · ${t("projects.import.onBoard")}`;
         } else if (Date.now() - s.at < 120_000) {
-          tag.textContent = t("projects.import.maybeBusy");
+          meta.textContent = `${folder} · ${t("projects.import.maybeBusy")}`;
         } else {
-          tag.textContent = agoLabel(s.at);
+          meta.textContent = `${folder} · ${agoLabel(s.at)}`;
         }
-        const pathEl = document.createElement("span");
-        pathEl.className = "claude-import-path";
-        pathEl.textContent = s.cwd || t("projects.import.noCwd");
-        body.append(name, tag, pathEl);
+        body.append(name, meta);
         body.addEventListener("click", () => void openImported(s));
 
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "icon ghost claude-import-more";
+        more.title = t("projects.import.more");
+        more.setAttribute("aria-label", t("projects.import.more"));
+        more.setAttribute("aria-expanded", "false");
+        more.innerHTML = icons.more(14);
+        const rowMenu = document.createElement("div");
+        rowMenu.className = "claude-import-row-menu hidden";
+        rowMenu.setAttribute("role", "menu");
         const del = document.createElement("button");
         del.type = "button";
-        del.className = "icon ghost claude-import-delete";
-        del.title = t("projects.import.delete");
-        del.setAttribute("aria-label", t("projects.import.delete"));
-        del.innerHTML = icons.trash(13);
+        del.setAttribute("role", "menuitem");
+        del.innerHTML = `${icons.trash(13)}<span>${t("projects.import.delete")}</span>`;
         if (s.onBoard) {
           del.disabled = true;
           del.title = t("projects.import.deleteOnBoard");
         }
         del.addEventListener("click", (e) => {
           e.stopPropagation();
+          closeRowMenus();
           void deleteImported(s);
         });
+        rowMenu.append(del);
+        more.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const open = rowMenu.classList.contains("hidden");
+          closeRowMenus(li);
+          if (open) {
+            li.classList.add("is-menu-open");
+            rowMenu.classList.remove("hidden");
+            more.setAttribute("aria-expanded", "true");
+          }
+        });
 
-        li.append(body, del);
+        li.append(body, more, rowMenu);
         return li;
       })
     );
@@ -670,13 +758,16 @@ export function createProjectsRail(
   async function openImport(): Promise<void> {
     if (!importPop || !importList) return;
     closeWorktreeForm();
+    closeClaudeEntryMenu();
     importPop.classList.remove("hidden");
     importPop.setAttribute("aria-hidden", "false");
     if (importSearch) importSearch.value = "";
     importList.replaceChildren();
     const loading = document.createElement("li");
     loading.className = "claude-import-none";
-    loading.textContent = t("projects.import.loading");
+    const loadingCopy = document.createElement("div");
+    loadingCopy.textContent = t("projects.import.loading");
+    loading.append(loadingCopy);
     importList.append(loading);
     importSearch?.focus();
     try {
@@ -695,12 +786,48 @@ export function createProjectsRail(
   }
 
   function closeImport(): void {
+    closeRowMenus();
     importPop?.classList.add("hidden");
     importPop?.setAttribute("aria-hidden", "true");
   }
 
   function isImportOpen(): boolean {
     return Boolean(importPop && !importPop.classList.contains("hidden"));
+  }
+
+  function claudeEntryMenu(): HTMLElement | null {
+    return document.getElementById("claude-entry-menu");
+  }
+
+  function claudeEntryBtn(): HTMLButtonElement | null {
+    return document.getElementById(
+      "btn-claude-projects"
+    ) as HTMLButtonElement | null;
+  }
+
+  function isClaudeEntryMenuOpen(): boolean {
+    const menu = claudeEntryMenu();
+    return Boolean(menu && !menu.classList.contains("hidden"));
+  }
+
+  function openClaudeEntryMenu(): void {
+    const menu = claudeEntryMenu();
+    const btn = claudeEntryBtn();
+    if (!menu || !btn || btn.disabled) return;
+    menu.classList.remove("hidden");
+    btn.setAttribute("aria-expanded", "true");
+  }
+
+  function closeClaudeEntryMenu(): void {
+    const menu = claudeEntryMenu();
+    const btn = claudeEntryBtn();
+    menu?.classList.add("hidden");
+    btn?.setAttribute("aria-expanded", "false");
+  }
+
+  function toggleClaudeEntryMenu(): void {
+    if (isClaudeEntryMenuOpen()) closeClaudeEntryMenu();
+    else openClaudeEntryMenu();
   }
 
   /** Open worktree form for a card cwd (resolves git root). */
@@ -725,20 +852,54 @@ export function createProjectsRail(
   }
   importSearch?.addEventListener("input", () => renderImportList());
   document
-    .getElementById("btn-claude-import")
-    ?.addEventListener("click", () => {
-      if (isImportOpen()) closeImport();
-      else void openImport();
+    .getElementById("btn-claude-projects")
+    ?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleClaudeEntryMenu();
     });
+  document.getElementById("btn-claude-new")?.addEventListener("click", () => {
+    closeClaudeEntryMenu();
+    void handlers.openClaudeNew?.();
+  });
+  document.getElementById("btn-claude-past")?.addEventListener("click", () => {
+    closeClaudeEntryMenu();
+    if (isImportOpen()) closeImport();
+    else void openImport();
+  });
   document
     .getElementById("btn-refresh-projects")
     ?.addEventListener("click", () => void refresh());
   document
     .getElementById("btn-claude-import-close")
     ?.addEventListener("click", () => closeImport());
+  importPop?.addEventListener("click", (e) => {
+    if (e.target === importPop) closeImport();
+  });
+  document.addEventListener("click", (e) => {
+    const target = e.target as Node | null;
+    if (isClaudeEntryMenuOpen()) {
+      const entry = document.querySelector(".claude-entry");
+      if (!entry || !target || !entry.contains(target)) closeClaudeEntryMenu();
+    }
+    if (
+      importList &&
+      target &&
+      !importList.contains(target) &&
+      !(target as HTMLElement).closest?.(".claude-import-row-menu")
+    ) {
+      closeRowMenus();
+    }
+  });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && isImportOpen()) {
+    if (e.key !== "Escape") return;
+    if (isImportOpen()) {
+      e.preventDefault();
       closeImport();
+      return;
+    }
+    if (isClaudeEntryMenuOpen()) {
+      e.preventDefault();
+      closeClaudeEntryMenu();
     }
   });
 
