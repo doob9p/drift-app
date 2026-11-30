@@ -924,8 +924,14 @@
   .pt-win-body .pt-side { overflow-y: auto; }
   .pt-win-body .pt-main { overflow-y: auto; }
 }
-/* 보드 안에 놓인 게임 창: 보드의 카메라 면 기준 절대 좌표 (보드와 함께 움직인다) */
-.pt-win.pt-win-hosted { position: absolute; }
+/* 보드 안에 놓인 게임 창: 보드의 카메라 면 기준 절대 좌표 (보드와 함께 움직인다).
+   board-card 클래스는 보드 팬 히트 테스트용 — contain/overflow 는 그립을 가리므로 푼다. */
+.pt-win.pt-win-hosted {
+  position: absolute;
+  contain: none;
+  overflow: visible;
+}
+.pt-win.pt-win-hosted .pt-win-body { overflow: hidden; border-radius: 0 0 var(--radius) var(--radius); }
 /* 포커스된 게임 창: 테두리 강조. 창 안 스크롤·입력은 창이 포커스일 때 바로 동작한다 */
 .pt-win.is-focused { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow); }
 /* 게임 창 스크롤은 바깥 .pt-root 한 곳에서만 한다 (보드의 휠 처리가 이 요소를 스크롤 대상으로 본다) */

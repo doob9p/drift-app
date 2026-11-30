@@ -4310,8 +4310,9 @@ body.is-resizing-col {
   min-height: 0;
   height: 100%;
   overflow: hidden;
-  /* Match .terminal-host inset so Powerline isn’t flush-clipped under the head. */
-  padding: 6px 10px 4px;
+  /* Match .terminal-host inset so Powerline isn’t flush-clipped under the head.
+     Extra bottom pad avoids last-row glyph clipping after FitAddon flooring. */
+  padding: 6px 10px 8px;
   box-sizing: border-box;
 }
 
@@ -4351,6 +4352,8 @@ body.is-resizing-col {
 /* Same overlay scrollbar behavior as .terminal-host */
 .board-term-host .xterm-viewport {
   scrollbar-width: none;
+  /* Fit/NF subpixel slack — never show a horizontal bar inside the card. */
+  overflow-x: hidden;
 }
 
 .board-term-host .term-can-scroll:hover .xterm-viewport,
@@ -4989,7 +4992,7 @@ body.is-resizing-editor {
   position: relative;
   /* Keep horizontal inset equal to .tabstrip so the left edge lines up.
      Bottom pad matches board cards so Powerline isn’t clipped. */
-  padding: 6px 10px 4px;
+  padding: 6px 10px 8px;
   box-sizing: border-box;
 }
 
@@ -5006,6 +5009,7 @@ body.is-resizing-editor {
 /* Overlay scrollbar: hidden unless content overflows and user hovers/scrolls. */
 .terminal-host .xterm-viewport {
   scrollbar-width: none;
+  overflow-x: hidden;
 }
 
 .terminal-host .term-can-scroll:hover .xterm-viewport,

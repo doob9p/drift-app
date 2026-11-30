@@ -132,46 +132,98 @@ export function createPotomonWindow(opts: {
   }
 
   // ── 제목 줄 드래그 (보드 좌표로 옮긴다) ──
+  // 보드 카드와 같이 window 리스너를 쓴다. setPointerCapture 만 쓰면
+  // capture 가 풀린 뒤 drag 상태가 남아 제목줄 호버 시 창이 마우스를 쫓는다.
   let drag: { sx: number; sy: number; rx: number; ry: number; s: number } | null = null;
+  const onDragMove = (e: PointerEvent) => {
+    if (!drag) return;
+    if (e.buttons === 0) {
+      endDrag();
+      return;
+    }
+    rect = {
+      ...rect,
+      x: drag.rx + (e.clientX - drag.sx) / drag.s,
+      y: drag.ry + (e.clientY - drag.sy) / drag.s,
+    };
+    applyRect();
+  };
+  const endDrag = () => {
+    if (!drag) return;
+    drag = null;
+    window.removeEventListener("pointermove", onDragMove);
+    window.removeEventListener("pointerup", endDrag);
+    window.removeEventListener("pointercancel", endDrag);
+    rect = clampRect(rect);
+    applyRect();
+    saveRect(rect);
+  };
   head.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button")) return;
     raise();
-    drag = { sx: e.clientX, sy: e.clientY, rx: rect.x, ry: rect.y, s: hosted ? surfaceScale() : 1 };
-    head.setPointerCapture(e.pointerId);
+    drag = {
+      sx: e.clientX,
+      sy: e.clientY,
+      rx: rect.x,
+      ry: rect.y,
+      s: hosted ? surfaceScale() : 1,
+    };
+    window.addEventListener("pointermove", onDragMove);
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
+    e.preventDefault();
   });
-  head.addEventListener("pointermove", (e) => {
-    if (!drag) return;
-    rect = { ...rect, x: drag.rx + (e.clientX - drag.sx) / drag.s, y: drag.ry + (e.clientY - drag.sy) / drag.s };
-    applyRect();
-  });
-  const endDrag = () => { if (drag) { drag = null; rect = clampRect(rect); applyRect(); saveRect(rect); } };
-  head.addEventListener("pointerup", endDrag);
-  head.addEventListener("pointercancel", endDrag);
 
   // ── 가장자리·모서리로 크기 조절 ──
   let grip: { dir: string; sx: number; sy: number; r: Rect; s: number } | null = null;
+  const onGripMove = (e: PointerEvent) => {
+    if (!grip) return;
+    if (e.buttons === 0) {
+      endGrip();
+      return;
+    }
+    const dx = (e.clientX - grip.sx) / grip.s;
+    const dy = (e.clientY - grip.sy) / grip.s;
+    const r = { ...grip.r };
+    if (grip.dir.includes("e")) r.w = grip.r.w + dx;
+    if (grip.dir.includes("s")) r.h = grip.r.h + dy;
+    if (grip.dir.includes("w")) {
+      r.w = grip.r.w - dx;
+      r.x = grip.r.x + dx;
+    }
+    if (grip.dir.includes("n")) {
+      r.h = grip.r.h - dy;
+      r.y = grip.r.y + dy;
+    }
+    rect = clampRect(r);
+    applyRect();
+  };
+  const endGrip = () => {
+    if (!grip) return;
+    grip = null;
+    window.removeEventListener("pointermove", onGripMove);
+    window.removeEventListener("pointerup", endGrip);
+    window.removeEventListener("pointercancel", endGrip);
+    saveRect(rect);
+  };
   win.querySelectorAll<HTMLElement>(".pt-win-grip").forEach((g) => {
     g.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
       raise();
-      grip = { dir: g.dataset.dir!, sx: e.clientX, sy: e.clientY, r: { ...rect }, s: hosted ? surfaceScale() : 1 };
-      g.setPointerCapture(e.pointerId);
+      grip = {
+        dir: g.dataset.dir!,
+        sx: e.clientX,
+        sy: e.clientY,
+        r: { ...rect },
+        s: hosted ? surfaceScale() : 1,
+      };
+      window.addEventListener("pointermove", onGripMove);
+      window.addEventListener("pointerup", endGrip);
+      window.addEventListener("pointercancel", endGrip);
       e.preventDefault();
+      e.stopPropagation();
     });
-    g.addEventListener("pointermove", (e) => {
-      if (!grip) return;
-      const dx = (e.clientX - grip.sx) / grip.s;
-      const dy = (e.clientY - grip.sy) / grip.s;
-      const r = { ...grip.r };
-      if (grip.dir.includes("e")) r.w = grip.r.w + dx;
-      if (grip.dir.includes("s")) r.h = grip.r.h + dy;
-      if (grip.dir.includes("w")) { r.w = grip.r.w - dx; r.x = grip.r.x + dx; }
-      if (grip.dir.includes("n")) { r.h = grip.r.h - dy; r.y = grip.r.y + dy; }
-      rect = clampRect(r);
-      applyRect();
-    });
-    const end = () => { if (grip) { grip = null; saveRect(rect); } };
-    g.addEventListener("pointerup", end);
-    g.addEventListener("pointercancel", end);
   });
   // 창 안을 누르면 맨 위로 올린다 (보드 카드와 같은 순서 규칙)
   win.addEventListener("pointerdown", () => raise(), true);

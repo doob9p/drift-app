@@ -4593,6 +4593,27 @@ board.root.addEventListener("board:refit-terminals", () => {
   scheduleBoardTerminalRefit();
 });
 
+/**
+ * FitAddon floors parent/cell sizes; at some card widths the canvas ends up
+ * 1–2px wider than the viewport (Meslo NF / subpixel), which shows a horizontal
+ * scrollbar. Shrink cols until scrollWidth fits — never touch rows (scrollback).
+ */
+function fitTerminalWithoutHScroll(tab: TabView): void {
+  tab.fit.fit();
+  const viewport = tab.term.element?.querySelector(
+    ".xterm-viewport"
+  ) as HTMLElement | null;
+  if (!viewport) return;
+  let guard = 0;
+  while (
+    viewport.scrollWidth > viewport.clientWidth + 1 &&
+    tab.term.cols > 2 &&
+    guard++ < 4
+  ) {
+    tab.term.resize(tab.term.cols - 1, tab.term.rows);
+  }
+}
+
 /** Keep xterm + PTY sizes locked together — never resize one without the other. */
 function syncTerminalSize(tab: TabView, opts?: { force?: boolean }): void {
   if (!isTabTerminalExpanded(tab.id)) return;
@@ -4604,7 +4625,7 @@ function syncTerminalSize(tab: TabView, opts?: { force?: boolean }): void {
     return;
   }
   // Measure after layout; FitAddon can under-report mid CSS transition.
-  tab.fit.fit();
+  fitTerminalWithoutHScroll(tab);
   const cols = tab.term.cols;
   const rows = tab.term.rows;
   if (tab.lastCols === cols && tab.lastRows === rows) return;
@@ -5480,9 +5501,11 @@ function createTermTheme(): ConstructorParameters<typeof Terminal>[0] {
     cursorBlink: true,
     fontFamily: TERM_FONT_FAMILY,
     fontSize: TERM_FONT_SIZE,
-    // Meslo / Powerline (agnoster) needs a bit of leading — lineHeight 1
-    // clips the top of prompt segments like iTerm never does.
-    lineHeight: 1.2,
+    // Meslo / Powerline (agnoster) needs leading — lineHeight 1 clips glyphs;
+    // 1.25 leaves room at awkward card heights after FitAddon flooring.
+    lineHeight: 1.25,
+    // Keep 0 — negative spacing made typed glyphs look jammed together.
+    // Horizontal overflow is handled by fitTerminalWithoutHScroll + overflow-x.
     letterSpacing: 0,
     // Cleared box-drawing / block glyphs render closer to iTerm.
     customGlyphs: true,
@@ -5903,7 +5926,7 @@ async function openLocal(): Promise<void> {
     // Fit the real tab xterm, then start the PTY at that exact size — no later SIGWINCH
     // before the first prompt (that was wiping agnoster on the first long wrap).
     await waitFrames(2);
-    view.fit.fit();
+    fitTerminalWithoutHScroll(view);
     const cols = Math.max(20, view.term.cols);
     const rows = Math.max(5, view.term.rows);
     view.lastCols = cols;
@@ -6115,7 +6138,9 @@ async function openClaudeSession(input: {
     view.lastRows = rows;
     view.sizeFreezeUntil = Date.now() + 2500;
     await waitFrames(2);
-    view.fit.fit();
+    fitTerminalWithoutHScroll(view);
+    view.lastCols = view.term.cols;
+    view.lastRows = view.term.rows;
     await api.resizeTerminal(opened.tabId, view.term.cols, view.term.rows);
     await api.readyTerminal(opened.tabId);
     void api.updateClaudeSession({ cardId: card.id, title: card.title });
