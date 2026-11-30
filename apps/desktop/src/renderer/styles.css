@@ -772,8 +772,18 @@ body.is-resizing-col {
   width: 36px;
   height: 28px;
   margin-bottom: 0.55rem;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
   opacity: 0.92;
-  pointer-events: none;
+  cursor: default;
+  -webkit-app-region: no-drag;
+}
+
+.rail-brand:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--accent) 55%, transparent);
+  outline-offset: 1px;
 }
 
 .rail-brand-mark {
@@ -4368,14 +4378,86 @@ body.is-resizing-col {
   padding-right: 0.55rem;
 }
 
-.board-card-resize {
+.board-card-edges {
   position: absolute;
-  right: 0;
-  bottom: 0;
+  inset: 0;
   z-index: 6;
+  pointer-events: none;
+}
+
+.board-card-edge {
+  position: absolute;
+  pointer-events: auto;
+  background: transparent;
+}
+
+.board-card-edge[data-edge="n"],
+.board-card-edge[data-edge="s"] {
+  left: 10px;
+  right: 10px;
+  height: 8px;
+  cursor: ns-resize;
+}
+
+.board-card-edge[data-edge="n"] {
+  top: -2px;
+}
+
+.board-card-edge[data-edge="s"] {
+  bottom: -2px;
+}
+
+.board-card-edge[data-edge="e"],
+.board-card-edge[data-edge="w"] {
+  top: 10px;
+  bottom: 10px;
+  width: 8px;
+  cursor: ew-resize;
+}
+
+.board-card-edge[data-edge="e"] {
+  right: -2px;
+}
+
+.board-card-edge[data-edge="w"] {
+  left: -2px;
+}
+
+.board-card-edge[data-edge="ne"],
+.board-card-edge[data-edge="nw"],
+.board-card-edge[data-edge="se"],
+.board-card-edge[data-edge="sw"] {
+  width: 14px;
+  height: 14px;
+}
+
+.board-card-edge[data-edge="ne"] {
+  top: -2px;
+  right: -2px;
+  cursor: nesw-resize;
+}
+
+.board-card-edge[data-edge="nw"] {
+  top: -2px;
+  left: -2px;
+  cursor: nwse-resize;
+}
+
+.board-card-edge[data-edge="se"] {
+  right: -2px;
+  bottom: -2px;
+  cursor: nwse-resize;
+}
+
+.board-card-edge[data-edge="sw"] {
+  left: -2px;
+  bottom: -2px;
+  cursor: nesw-resize;
+}
+
+.board-card-edge.is-grip {
   width: 18px;
   height: 18px;
-  cursor: nwse-resize;
   background:
     linear-gradient(
       135deg,
@@ -4392,7 +4474,7 @@ body.is-resizing-col {
 }
 
 .board-card.is-minimized .board-card-body,
-.board-card.is-minimized .board-card-resize {
+.board-card.is-minimized .board-card-edges {
   display: none;
 }
 

@@ -2,6 +2,7 @@ import type { IconNode } from "lucide";
 import {
   ArrowUp,
   Bot,
+  Gamepad2,
   Check,
   Copy,
   ChevronDown,
@@ -163,6 +164,7 @@ export const icons = {
   openCursor: (size = 14) => lucideSvg(AppWindow, { size }),
   /** Deploy / build flow card. */
   flow: (size = 14) => lucideSvg(Workflow, { size }),
+  gamepad: (size = 14) => lucideSvg(Gamepad2, { size }),
   upload: (size = 14) => lucideSvg(Upload, { size }),
   checkCircle: (size = 14) => lucideSvg(CircleCheck, { size }),
 };

@@ -55,6 +55,7 @@ import {
   createProjectsRail,
   type ProjectsRailController,
 } from "./claude-projects-rail.js";
+import { mountPotomonTab, type PotomonTab } from "./potomon-tab.js";
 import type {
   BoardFocus,
   BoardPersistedState,
@@ -243,6 +244,7 @@ type NavId =
   | "files"
   | "flows"
   | "meetings"
+  | "potomon"
   | "settings";
 const tabCwds = new Map<string, string>();
 
@@ -311,14 +313,15 @@ app.innerHTML = `
     <div class="layout">
       <nav class="rail" aria-label="Workspace">
         <div class="rail-top">
-          <div class="rail-brand" title="Drift" aria-hidden="true">
+          <button type="button" class="rail-brand" id="rail-brand" title="Drift" aria-label="Drift">
             <img class="rail-brand-mark" src="./brand/logo-mark.png" alt="" width="22" height="13" draggable="false" />
-          </div>
+          </button>
           <div class="rail-group">
             <button type="button" class="rail-btn active" data-nav="sessions" data-i18n-title="nav.sessions" title="Sessions" aria-label="Sessions">${icons.server(17)}</button>
             <button type="button" class="rail-btn" data-nav="projects" data-i18n-title="nav.projects" title="Projects" aria-label="Projects">${icons.bot(17)}</button>
             <button type="button" class="rail-btn" data-nav="files" data-i18n-title="nav.files" title="Files" aria-label="Files">${icons.folder(17)}</button>
             <button type="button" class="rail-btn" data-nav="flows" data-i18n-title="nav.flows" title="Flows" aria-label="Flows">${icons.flow(17)}</button>
+            <button type="button" class="rail-btn hidden" data-nav="potomon" id="rail-potomon" title="포켓몬 대전" aria-label="포켓몬 대전" hidden>${icons.gamepad(17)}</button>
           </div>
         </div>
         <div class="rail-group rail-group-bottom">
@@ -429,6 +432,13 @@ app.innerHTML = `
               <button type="submit" class="primary" data-wt-submit data-i18n="projects.worktree.create">Create</button>
             </div>
           </form>
+        </section>
+
+        <section class="nav-view hidden" data-view="potomon">
+          <div class="section-label"><span>포켓몬 대전</span></div>
+          <p class="pt-side-hint" style="padding:8px 12px;font-size:12px;color:var(--text-2);line-height:1.6">
+            접속자에게 1:1 로 도전하거나 들어온 도전을 받아 싸웁니다. 대전 서버는 연결 설정이 필요해요.
+          </p>
         </section>
 
         <section class="nav-view hidden" data-view="flows">
@@ -548,6 +558,7 @@ app.innerHTML = `
           <div class="editor-pane hidden" id="editor-pane"></div>
           <div class="main-split hidden" id="main-split" role="separator" aria-orientation="horizontal"></div>
           <div class="board-stage" id="board-stage"></div>
+          <div class="potomon-stage hidden" id="potomon-stage"></div>
           <div class="meeting-stage hidden" id="meeting-stage">
             <div class="meeting-stage-empty" id="meeting-stage-empty">
               <div class="meeting-stage-empty-ico">${icons.mic(28)}</div>
@@ -950,6 +961,7 @@ const els = {
   sessionEmpty: document.getElementById("session-empty")!,
   boardStage: document.getElementById("board-stage")!,
   meetingStage: document.getElementById("meeting-stage")!,
+  potomonStage: document.getElementById("potomon-stage")!,
   meetingStageHost: document.getElementById("meeting-stage-host")!,
   meetingStageEmpty: document.getElementById("meeting-stage-empty")!,
   meetingList: document.getElementById("meeting-list")!,
@@ -2399,11 +2411,11 @@ function formatClaudeResetHint(resetsAt?: number): string {
 }
 
 function refreshClaudeStripUsage(): void {
-  const hasClaudeCard = board
-    .getCards()
-    .some((c) => c.kind === "claude");
+  // Plan headroom is Claude-specific — only show while a Claude card is focused.
+  const focus = board.getFocus();
+  const claudeFocused = focus?.kind === "claude";
   const usage = claudeStripUsage;
-  if (!hasClaudeCard && !usage) {
+  if (!claudeFocused) {
     els.stripClaude5h.classList.add("hidden");
     els.stripClaude7d.classList.add("hidden");
     return;
@@ -2563,6 +2575,7 @@ async function refreshStripMetrics(): Promise<void> {
 
 function refreshStatusStrip(): void {
   updateStripPath();
+  refreshClaudeStripUsage();
 }
 
 function formatTokens(n: number): string {
@@ -4723,7 +4736,52 @@ function closeSettingsModal(): void {
   });
 }
 
+let potomonTab: PotomonTab | null = null;
+
+const POTOMON_UNLOCK_CLICKS = 5;
+const POTOMON_UNLOCK_WINDOW_MS = 1600;
+
+/** Session-only: restarting the app hides the rail tab again. */
+let potomonUnlocked = false;
+
+function isPotomonUnlocked(): boolean {
+  return potomonUnlocked;
+}
+
+function setPotomonUnlocked(unlocked: boolean): void {
+  potomonUnlocked = unlocked;
+  const btn = document.getElementById("rail-potomon");
+  if (!btn) return;
+  btn.classList.toggle("hidden", !unlocked);
+  btn.toggleAttribute("hidden", !unlocked);
+}
+
+function wirePotomonEasterEgg(): void {
+  const brand = document.getElementById("rail-brand");
+  if (!brand) return;
+  let clicks = 0;
+  let lastAt = 0;
+  setPotomonUnlocked(false);
+  try {
+    localStorage.removeItem("drift.potomonUnlocked");
+  } catch {
+    /* ignore */
+  }
+  brand.addEventListener("click", () => {
+    if (isPotomonUnlocked()) return;
+    const now = Date.now();
+    clicks = now - lastAt > POTOMON_UNLOCK_WINDOW_MS ? 1 : clicks + 1;
+    lastAt = now;
+    if (clicks < POTOMON_UNLOCK_CLICKS) return;
+    clicks = 0;
+    setPotomonUnlocked(true);
+  });
+}
+
+wirePotomonEasterEgg();
+
 function setNav(id: NavId): void {
+  if (id === "potomon" && !isPotomonUnlocked()) return;
   if (id === "settings") {
     if (settingsModalOpen) closeSettingsModal();
     else openSettingsModal();
@@ -4741,8 +4799,11 @@ function setNav(id: NavId): void {
     view.classList.toggle("hidden", view.dataset.view !== id);
   });
   const meetings = id === "meetings";
-  els.boardStage.classList.toggle("hidden", meetings);
+  const potomon = id === "potomon";
+  els.boardStage.classList.toggle("hidden", meetings || potomon);
   els.meetingStage.classList.toggle("hidden", !meetings);
+  els.potomonStage.classList.toggle("hidden", !potomon);
+  if (potomon) (potomonTab ??= mountPotomonTab(els.potomonStage)).show();
   document.getElementById("main-stage")?.classList.toggle("mode-meetings", meetings);
   if (id === "files") void syncFilesPanel(true);
   if (id === "flows") void refreshFlowList();

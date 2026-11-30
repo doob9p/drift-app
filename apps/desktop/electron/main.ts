@@ -103,6 +103,7 @@ import {
   removeWorktree,
   resolveGitRoot,
 } from "./claude-projects";
+import { createPotomonService, registerPotomonIpc } from "./potomon/service";
 
 type Backend = LocalPtyBackend | SshPtyBackend;
 
@@ -788,7 +789,7 @@ function createWindow(): void {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
@@ -2101,16 +2102,19 @@ function registerIpc(): void {
     void pollTabCwd(tabId);
   });
 
-  ipcMain.handle(
+  // One-way channel: keystrokes must not wait on invoke round-trips.
+  ipcMain.on(
     "term:write",
-    async (_e, payload: { tabId: string; data: string }) => {
+    (_e, payload: { tabId?: string; data?: string }) => {
+      if (!payload || typeof payload.tabId !== "string") return;
+      if (typeof payload.data !== "string" || !payload.data) return;
       const tab = tabs.get(payload.tabId);
       if (!tab?.backend) return;
       tab.backend.write(payload.data);
       // After Enter / cd, refresh local cwd quickly.
       if (payload.data.includes("\n") || payload.data.includes("\r")) {
-        setTimeout(() => void pollTabCwd(payload.tabId), 120);
-        setTimeout(() => void pollTabCwd(payload.tabId), 400);
+        setTimeout(() => void pollTabCwd(payload.tabId!), 120);
+        setTimeout(() => void pollTabCwd(payload.tabId!), 400);
       }
     }
   );
@@ -3403,6 +3407,14 @@ app.whenReady().then(async () => {
     },
   });
   registerIpc();
+  registerPotomonIpc(
+    ipcMain,
+    createPotomonService({
+      dataDir: dataDir(),
+      appVersion: app.getVersion(),
+      send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
+    })
+  );
   try {
     await ensureClaudeHost().startServer();
   } catch (err) {

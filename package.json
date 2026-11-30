@@ -1,7 +1,7 @@
 {
   "name": "drift",
   "private": true,
-  "version": "0.1.39",
+  "version": "0.1.40",
   "productName": "Drift",
   "description": "Drift — terminal + SSH sessions with Cursor agent",
   "workspaces": [
@@ -24,7 +24,7 @@
     "node": ">=22"
   },
   "allowScripts": {
-    "electron@35.7.5": true,
+    "electron@45.0.0": true,
     "node-pty@1.1.0": true,
     "esbuild@0.25.12": true
   }

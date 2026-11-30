@@ -1,7 +1,7 @@
 appId: app.drift.desktop
 productName: Drift
 copyright: Drift
-electronVersion: 35.7.5
+electronVersion: 45.0.0
 directories:
   output: release
   buildResources: resources/brand

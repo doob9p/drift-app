@@ -164,7 +164,8 @@ export type DesktopApi = {
   /** Local PTY only: true when the shell has a child process running. */
   isTabBusy: (tabId: string) => Promise<boolean>;
   readyTerminal: (tabId: string) => Promise<void>;
-  writeTerminal: (tabId: string, data: string) => Promise<void>;
+  /** Fire-and-forget PTY write — avoids per-keystroke invoke round-trips. */
+  writeTerminal: (tabId: string, data: string) => void;
   resizeTerminal: (
     tabId: string,
     cols: number,
@@ -665,6 +666,30 @@ export type DesktopApi = {
       }
     | { error: string; runId?: string }
   >;
+  potomon: PotomonBridge;
+};
+
+// 포켓몬 대전 탭 (electron/potomon/service.ts 와 짝)
+export type PotomonBridge = {
+  state: () => Promise<any>;
+  connect: (name: string) => Promise<any>;
+  disconnect: () => Promise<any>;
+  buyEgg: (tier: string | null) => Promise<any>;
+  setInTeam: (key: string, on: boolean) => Promise<any>;
+  makeMain: (id: string) => Promise<any>;
+  setPartners: (ids: string[]) => Promise<any>;
+  useCandy: () => Promise<any>;
+  sprite: (speciesID: number, shiny: boolean, back: boolean) => Promise<string | null>;
+  speciesName: (speciesID: number) => Promise<string | null>;
+  challenge: (to: string, foeName: string) => Promise<any>;
+  respond: (accept: boolean) => Promise<any>;
+  watch: (id: string) => Promise<any>;
+  choose: (move: number) => void;
+  chat: (text: string) => void;
+  surrender: () => void;
+  leave: () => void;
+  /** 서버·대전 이벤트 구독. 해제 함수를 돌려준다. */
+  onEvent: (cb: (ev: string, data: any) => void) => () => void;
 };
 
 const api: DesktopApi = {
@@ -730,8 +755,9 @@ const api: DesktopApi = {
   closeTab: (tabId) => ipcRenderer.invoke("term:close", tabId),
   isTabBusy: (tabId) => ipcRenderer.invoke("term:is-busy", tabId),
   readyTerminal: (tabId) => ipcRenderer.invoke("term:ready", tabId),
-  writeTerminal: (tabId, data) =>
-    ipcRenderer.invoke("term:write", { tabId, data }),
+  writeTerminal: (tabId, data) => {
+    ipcRenderer.send("term:write", { tabId, data });
+  },
   resizeTerminal: (tabId, cols, rows) =>
     ipcRenderer.invoke("term:resize", { tabId, cols, rows }),
   onTerminalData: (cb) => {
@@ -992,6 +1018,30 @@ const api: DesktopApi = {
   deleteMeeting: (id) => ipcRenderer.invoke("meeting:delete", id),
   exportMeeting: (id) => ipcRenderer.invoke("meeting:export", id),
   summarizeMeeting: (id) => ipcRenderer.invoke("meeting:summarize", id),
+  potomon: {
+    state: () => ipcRenderer.invoke("potomon:state"),
+    connect: (name) => ipcRenderer.invoke("potomon:connect", name),
+    disconnect: () => ipcRenderer.invoke("potomon:disconnect"),
+    buyEgg: (tier) => ipcRenderer.invoke("potomon:buy-egg", tier),
+    setInTeam: (key, on) => ipcRenderer.invoke("potomon:set-in-team", key, on),
+    makeMain: (id) => ipcRenderer.invoke("potomon:make-main", id),
+    setPartners: (ids) => ipcRenderer.invoke("potomon:set-partners", ids),
+    useCandy: () => ipcRenderer.invoke("potomon:use-candy"),
+    sprite: (speciesID, shiny, back) => ipcRenderer.invoke("potomon:sprite", speciesID, shiny, back),
+    speciesName: (speciesID) => ipcRenderer.invoke("potomon:species-name", speciesID),
+    challenge: (to, foeName) => ipcRenderer.invoke("potomon:challenge", to, foeName),
+    respond: (accept) => ipcRenderer.invoke("potomon:respond", accept),
+    watch: (id) => ipcRenderer.invoke("potomon:watch", id),
+    choose: (move) => ipcRenderer.send("potomon:choose", move),
+    chat: (text) => ipcRenderer.send("potomon:chat", text),
+    surrender: () => ipcRenderer.send("potomon:surrender"),
+    leave: () => ipcRenderer.send("potomon:leave"),
+    onEvent: (cb) => {
+      const handler = (_e: unknown, msg: { ev: string; data: unknown }) => cb(msg.ev, msg.data);
+      ipcRenderer.on("potomon:event", handler);
+      return () => ipcRenderer.off("potomon:event", handler);
+    },
+  },
 };
 
 contextBridge.exposeInMainWorld("cursorTerm", api);

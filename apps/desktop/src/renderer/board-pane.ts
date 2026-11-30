@@ -89,6 +89,31 @@ export type BoardPaneHandlers = {
   onFlowEdit: (cardId: string) => void;
 };
 
+/** Eight-edge resize chrome shared by every board card. */
+const CARD_RESIZE_EDGES_HTML = `
+      <div class="board-card-edges" aria-hidden="true">
+        <div class="board-card-edge" data-edge="n"></div>
+        <div class="board-card-edge" data-edge="s"></div>
+        <div class="board-card-edge" data-edge="e"></div>
+        <div class="board-card-edge" data-edge="w"></div>
+        <div class="board-card-edge" data-edge="ne"></div>
+        <div class="board-card-edge" data-edge="nw"></div>
+        <div class="board-card-edge is-grip" data-edge="se"></div>
+        <div class="board-card-edge" data-edge="sw"></div>
+      </div>`;
+
+const CARD_RESIZE_EDGES_FLOW_HTML = `
+      <div class="board-card-edges flow-chrome" aria-hidden="true">
+        <div class="board-card-edge" data-edge="n"></div>
+        <div class="board-card-edge" data-edge="s"></div>
+        <div class="board-card-edge" data-edge="e"></div>
+        <div class="board-card-edge" data-edge="w"></div>
+        <div class="board-card-edge" data-edge="ne"></div>
+        <div class="board-card-edge" data-edge="nw"></div>
+        <div class="board-card-edge is-grip" data-edge="se"></div>
+        <div class="board-card-edge" data-edge="sw"></div>
+      </div>`;
+
 const CLAUDE_PERMISSION_MODES: Array<{
   id: ClaudePermissionMode;
   labelKey: string;
@@ -1865,73 +1890,239 @@ export function createBoardPane(
     });
   }
 
-  function wireResize(el: HTMLElement, cardId: string): void {
-    const handle = el.querySelector(".board-card-resize") as HTMLElement | null;
-    if (!handle) return;
-    let resizing = false;
-    let startX = 0;
-    let startY = 0;
-    let originW = 0;
-    let originH = 0;
+  type ResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 
-    const onMove = (e: PointerEvent) => {
-      if (!resizing) return;
-      const card = cards.find((c) => c.id === cardId);
-      if (!card || (isPtyCard(card) && card.minimized)) return;
-      const minW =
-        card.kind === "prompt"
-          ? 300
-          : card.kind === "flow"
-            ? 360
-            : card.kind === "flowInspect"
-              ? 280
-              : 280;
-      const minH =
-        card.kind === "prompt"
-          ? 280
-          : card.kind === "flow"
-            ? 180
-            : card.kind === "flowInspect"
-              ? 220
-              : 200;
-      card.w = Math.max(minW, originW + (e.clientX - startX) / camera.zoom);
-      card.h = Math.max(minH, originH + (e.clientY - startY) / camera.zoom);
-      card.w = Math.min(card.w, WORLD.x + WORLD.w - card.x);
-      card.h = Math.min(card.h, WORLD.y + WORLD.h - card.y);
-      layoutCard(card);
-      markMinimapDirty();
-    };
-    const onUp = () => {
-      if (!resizing) return;
-      resizing = false;
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      schedulePersist();
-      const kind = cards.find((c) => c.id === cardId)?.kind;
-      if (kind === "terminal" || kind === "claude") {
-        root.dispatchEvent(
-          new CustomEvent("board:refit-terminals", { bubbles: true })
-        );
+  function cardMinSize(card: BoardCard): { minW: number; minH: number } {
+    if (card.kind === "prompt") return { minW: 300, minH: 280 };
+    if (card.kind === "flow") return { minW: 360, minH: 180 };
+    if (card.kind === "flowInspect") return { minW: 280, minH: 220 };
+    return { minW: 280, minH: 200 };
+  }
+
+  function rangesOverlap(
+    a0: number,
+    a1: number,
+    b0: number,
+    b1: number,
+    pad = 2
+  ): boolean {
+    return a0 < b1 - pad && b0 < a1 - pad;
+  }
+
+  type LinkedNeighbor = {
+    card: BoardCard;
+    side: "e" | "w" | "s" | "n";
+    originX: number;
+    originY: number;
+    originW: number;
+    originH: number;
+  };
+
+  function findLinkedNeighbors(
+    card: BoardCard,
+    edge: ResizeEdge
+  ): LinkedNeighbor[] {
+    if (!tileLayoutMode) return [];
+    const eps = tileLayoutMode === "fit" ? 14 : 6;
+    const out: LinkedNeighbor[] = [];
+    const wantE = edge.includes("e");
+    const wantW = edge.includes("w");
+    const wantS = edge.includes("s");
+    const wantN = edge.includes("n");
+    for (const other of cards) {
+      if (other.id === card.id) continue;
+      if (!isPtyExpanded(other)) continue;
+      if (wantE && Math.abs(other.x - (card.x + card.w)) <= eps) {
+        if (rangesOverlap(card.y, card.y + card.h, other.y, other.y + other.h)) {
+          out.push({
+            card: other,
+            side: "e",
+            originX: other.x,
+            originY: other.y,
+            originW: other.w,
+            originH: other.h,
+          });
+        }
       }
-    };
+      if (wantW && Math.abs(card.x - (other.x + other.w)) <= eps) {
+        if (rangesOverlap(card.y, card.y + card.h, other.y, other.y + other.h)) {
+          out.push({
+            card: other,
+            side: "w",
+            originX: other.x,
+            originY: other.y,
+            originW: other.w,
+            originH: other.h,
+          });
+        }
+      }
+      if (wantS && Math.abs(other.y - (card.y + card.h)) <= eps) {
+        if (rangesOverlap(card.x, card.x + card.w, other.x, other.x + other.w)) {
+          out.push({
+            card: other,
+            side: "s",
+            originX: other.x,
+            originY: other.y,
+            originW: other.w,
+            originH: other.h,
+          });
+        }
+      }
+      if (wantN && Math.abs(card.y - (other.y + other.h)) <= eps) {
+        if (rangesOverlap(card.x, card.x + card.w, other.x, other.x + other.w)) {
+          out.push({
+            card: other,
+            side: "n",
+            originX: other.x,
+            originY: other.y,
+            originW: other.w,
+            originH: other.h,
+          });
+        }
+      }
+    }
+    return out;
+  }
 
-    handle.addEventListener("pointerdown", (e) => {
-      const card = cards.find((c) => c.id === cardId);
-      if (!card || (isPtyCard(card) && card.minimized)) return;
-      if (e.button !== 0) return;
-      resizing = true;
-      el.classList.remove("is-tiled");
-      startX = e.clientX;
-      startY = e.clientY;
-      originW = card.w;
-      originH = card.h;
-      bringToFront(cardId);
-      handle.setPointerCapture?.(e.pointerId);
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      e.preventDefault();
-      e.stopPropagation();
-    });
+  function wireResize(el: HTMLElement, cardId: string): void {
+    const handles = el.querySelectorAll(
+      ".board-card-edge"
+    ) as NodeListOf<HTMLElement>;
+    if (!handles.length) return;
+
+    for (const handle of handles) {
+      const edge = (handle.dataset.edge || "se") as ResizeEdge;
+      let resizing = false;
+      let startX = 0;
+      let startY = 0;
+      let originX = 0;
+      let originY = 0;
+      let originW = 0;
+      let originH = 0;
+      let linked: LinkedNeighbor[] = [];
+      let linkedResize = false;
+
+      const onMove = (e: PointerEvent) => {
+        if (!resizing) return;
+        const card = cards.find((c) => c.id === cardId);
+        if (!card || (isPtyCard(card) && card.minimized)) return;
+        const { minW, minH } = cardMinSize(card);
+        let dx = (e.clientX - startX) / camera.zoom;
+        let dy = (e.clientY - startY) / camera.zoom;
+
+        // Clamp so this card and linked neighbors keep min size.
+        if (edge.includes("e")) {
+          let maxDx = WORLD.x + WORLD.w - originX - minW;
+          for (const n of linked) {
+            if (n.side === "e") maxDx = Math.min(maxDx, n.originW - cardMinSize(n.card).minW);
+          }
+          dx = Math.min(Math.max(dx, minW - originW), maxDx);
+        }
+        if (edge.includes("w")) {
+          let maxDx = originW - minW;
+          let minDx = WORLD.x - originX;
+          for (const n of linked) {
+            if (n.side === "w") minDx = Math.max(minDx, cardMinSize(n.card).minW - n.originW);
+          }
+          dx = Math.min(Math.max(dx, minDx), maxDx);
+        }
+        if (edge.includes("s")) {
+          let maxDy = WORLD.y + WORLD.h - originY - minH;
+          for (const n of linked) {
+            if (n.side === "s") maxDy = Math.min(maxDy, n.originH - cardMinSize(n.card).minH);
+          }
+          dy = Math.min(Math.max(dy, minH - originH), maxDy);
+        }
+        if (edge.includes("n")) {
+          let maxDy = originH - minH;
+          let minDy = WORLD.y - originY;
+          for (const n of linked) {
+            if (n.side === "n") minDy = Math.max(minDy, cardMinSize(n.card).minH - n.originH);
+          }
+          dy = Math.min(Math.max(dy, minDy), maxDy);
+        }
+
+        let nextX = originX;
+        let nextY = originY;
+        let nextW = originW;
+        let nextH = originH;
+        if (edge.includes("e")) nextW = originW + dx;
+        if (edge.includes("w")) {
+          nextX = originX + dx;
+          nextW = originW - dx;
+        }
+        if (edge.includes("s")) nextH = originH + dy;
+        if (edge.includes("n")) {
+          nextY = originY + dy;
+          nextH = originH - dy;
+        }
+        card.x = nextX;
+        card.y = nextY;
+        card.w = nextW;
+        card.h = nextH;
+        layoutCard(card);
+
+        for (const n of linked) {
+          if (n.side === "e") {
+            n.card.x = n.originX + dx;
+            n.card.w = n.originW - dx;
+          } else if (n.side === "w") {
+            n.card.w = n.originW + dx;
+          } else if (n.side === "s") {
+            n.card.y = n.originY + dy;
+            n.card.h = n.originH - dy;
+          } else if (n.side === "n") {
+            n.card.h = n.originH + dy;
+          }
+          layoutCard(n.card);
+        }
+        markMinimapDirty();
+      };
+
+      const onUp = () => {
+        if (!resizing) return;
+        resizing = false;
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        schedulePersist();
+        const touched = new Set<string>([cardId, ...linked.map((n) => n.card.id)]);
+        let needsRefit = false;
+        for (const id of touched) {
+          const kind = cards.find((c) => c.id === id)?.kind;
+          if (kind === "terminal" || kind === "claude") needsRefit = true;
+        }
+        if (needsRefit) {
+          root.dispatchEvent(
+            new CustomEvent("board:refit-terminals", { bubbles: true })
+          );
+        }
+        linked = [];
+        linkedResize = false;
+      };
+
+      handle.addEventListener("pointerdown", (e) => {
+        const card = cards.find((c) => c.id === cardId);
+        if (!card || (isPtyCard(card) && card.minimized)) return;
+        if (e.button !== 0) return;
+        resizing = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        originX = card.x;
+        originY = card.y;
+        originW = card.w;
+        originH = card.h;
+        linked = findLinkedNeighbors(card, edge);
+        linkedResize = linked.length > 0;
+        // Solo resize leaves tile flush; linked resize keeps the pack together.
+        if (!linkedResize) el.classList.remove("is-tiled");
+        bringToFront(cardId);
+        handle.setPointerCapture?.(e.pointerId);
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        e.preventDefault();
+        e.stopPropagation();
+      });
+    }
   }
 
   function buildTerminalCard(card: TerminalCard): HTMLElement {
@@ -1959,7 +2150,7 @@ export function createBoardPane(
       <div class="board-card-body">
         <div class="board-term-host" data-term-host></div>
       </div>
-      <div class="board-card-resize" aria-hidden="true"></div>
+      ${CARD_RESIZE_EDGES_HTML}
     `;
     (el.querySelector(".board-card-title") as HTMLElement).textContent =
       card.title;
@@ -2374,7 +2565,7 @@ export function createBoardPane(
           </button>
         </div>
       </div>
-      <div class="board-card-resize" aria-hidden="true"></div>
+      ${CARD_RESIZE_EDGES_HTML}
     `;
     (el.querySelector(".board-card-title") as HTMLElement).textContent =
       card.title;
@@ -2628,7 +2819,7 @@ export function createBoardPane(
           </div>
         </div>
       </div>
-      <div class="board-card-resize" aria-hidden="true"></div>
+      ${CARD_RESIZE_EDGES_HTML}
     `;
     (el.querySelector(".board-card-title") as HTMLElement).textContent =
       card.title || (card.parentId ? t("board.subPrompt") : t("board.prompt"));
@@ -3109,7 +3300,7 @@ export function createBoardPane(
           </div>
         </div>
       </div>
-      <div class="board-card-resize flow-chrome" aria-hidden="true"></div>
+      ${CARD_RESIZE_EDGES_FLOW_HTML}
     `;
     (el.querySelector(".board-card-title") as HTMLElement).textContent =
       card.title || t("flow.untitled");
@@ -3154,7 +3345,7 @@ export function createBoardPane(
         </div>
       </header>
       <div class="board-card-body flow-inspect-body" data-flow-inspect-body></div>
-      <div class="board-card-resize" aria-hidden="true"></div>
+      ${CARD_RESIZE_EDGES_HTML}
     `;
     (el.querySelector(".board-card-title") as HTMLElement).textContent =
       card.title || t("flow.inspectTitle");

@@ -33,6 +33,9 @@ export default defineConfig({
             rollupOptions: {
               external: [
                 "electron",
+                // ws(socket.io-client 의 하위 의존성)가 선택적으로 require 한다. 번들에 넣으면 해석 실패 → 외부로 둔다
+                "bufferutil",
+                "utf-8-validate",
                 "electron-updater",
                 "node-pty",
                 "@cursor/sdk",

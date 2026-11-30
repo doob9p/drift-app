@@ -17,6 +17,7 @@ const api = {
   listClaudeProjects: (input) => electron.ipcRenderer.invoke("claude:list-projects", input ?? {}),
   listClaudeTranscripts: () => electron.ipcRenderer.invoke("claude:list-transcripts"),
   deleteClaudeTranscript: (sessionId) => electron.ipcRenderer.invoke("claude:delete-transcript", sessionId),
+  forgetClaudeProject: (folderPath) => electron.ipcRenderer.invoke("claude:forget-project", folderPath),
   resolveGitRoot: (cwd) => electron.ipcRenderer.invoke("git:resolve-root", cwd),
   listGitBranches: (repo) => electron.ipcRenderer.invoke("git:branches", repo),
   previewWorktree: (input) => electron.ipcRenderer.invoke("git:worktree-preview", input),
@@ -36,7 +37,9 @@ const api = {
   closeTab: (tabId) => electron.ipcRenderer.invoke("term:close", tabId),
   isTabBusy: (tabId) => electron.ipcRenderer.invoke("term:is-busy", tabId),
   readyTerminal: (tabId) => electron.ipcRenderer.invoke("term:ready", tabId),
-  writeTerminal: (tabId, data) => electron.ipcRenderer.invoke("term:write", { tabId, data }),
+  writeTerminal: (tabId, data) => {
+    electron.ipcRenderer.send("term:write", { tabId, data });
+  },
   resizeTerminal: (tabId, cols, rows) => electron.ipcRenderer.invoke("term:resize", { tabId, cols, rows }),
   onTerminalData: (cb) => {
     const listener = (_e, payload) => cb(payload);
@@ -199,6 +202,30 @@ const api = {
   saveMeetingAudio: (id, data) => electron.ipcRenderer.invoke("meeting:save-audio", { id, data }),
   deleteMeeting: (id) => electron.ipcRenderer.invoke("meeting:delete", id),
   exportMeeting: (id) => electron.ipcRenderer.invoke("meeting:export", id),
-  summarizeMeeting: (id) => electron.ipcRenderer.invoke("meeting:summarize", id)
+  summarizeMeeting: (id) => electron.ipcRenderer.invoke("meeting:summarize", id),
+  potomon: {
+    state: () => electron.ipcRenderer.invoke("potomon:state"),
+    connect: (name) => electron.ipcRenderer.invoke("potomon:connect", name),
+    disconnect: () => electron.ipcRenderer.invoke("potomon:disconnect"),
+    buyEgg: (tier) => electron.ipcRenderer.invoke("potomon:buy-egg", tier),
+    setInTeam: (key, on) => electron.ipcRenderer.invoke("potomon:set-in-team", key, on),
+    makeMain: (id) => electron.ipcRenderer.invoke("potomon:make-main", id),
+    setPartners: (ids) => electron.ipcRenderer.invoke("potomon:set-partners", ids),
+    useCandy: () => electron.ipcRenderer.invoke("potomon:use-candy"),
+    sprite: (speciesID, shiny, back) => electron.ipcRenderer.invoke("potomon:sprite", speciesID, shiny, back),
+    speciesName: (speciesID) => electron.ipcRenderer.invoke("potomon:species-name", speciesID),
+    challenge: (to, foeName) => electron.ipcRenderer.invoke("potomon:challenge", to, foeName),
+    respond: (accept) => electron.ipcRenderer.invoke("potomon:respond", accept),
+    watch: (id) => electron.ipcRenderer.invoke("potomon:watch", id),
+    choose: (move) => electron.ipcRenderer.send("potomon:choose", move),
+    chat: (text) => electron.ipcRenderer.send("potomon:chat", text),
+    surrender: () => electron.ipcRenderer.send("potomon:surrender"),
+    leave: () => electron.ipcRenderer.send("potomon:leave"),
+    onEvent: (cb) => {
+      const handler = (_e, msg) => cb(msg.ev, msg.data);
+      electron.ipcRenderer.on("potomon:event", handler);
+      return () => electron.ipcRenderer.off("potomon:event", handler);
+    }
+  }
 };
 electron.contextBridge.exposeInMainWorld("cursorTerm", api);
