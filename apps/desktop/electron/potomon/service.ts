@@ -259,6 +259,10 @@ export function createPotomonService(opts: {
     if (ev === "potomon:battle" && data?.over && !data.dropped && !data.watch) {
       companion.recordBattle(data.winner == null ? null : data.winner === data.side);
     }
+    // 도전 수신(탭 밖에서도 알리기). null 은 취소·만료·응답 후 배너 제거용이라 알림 안 띄움
+    if (ev === "potomon:invite" && data) {
+      osNotify(`${data.fromName ?? "상대"} 님이 대전을 신청했어요`);
+    }
     emit(ev, data);
   }
 

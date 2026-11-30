@@ -322,7 +322,7 @@ app.innerHTML = `
             <button type="button" class="rail-btn" data-nav="projects" data-i18n-title="nav.projects" title="Projects" aria-label="Projects">${icons.bot(17)}</button>
             <button type="button" class="rail-btn" data-nav="files" data-i18n-title="nav.files" title="Files" aria-label="Files">${icons.folder(17)}</button>
             <button type="button" class="rail-btn" data-nav="flows" data-i18n-title="nav.flows" title="Flows" aria-label="Flows">${icons.flow(17)}</button>
-            <button type="button" class="rail-btn hidden" data-nav="potomon" id="rail-potomon" title="포켓몬 대전" aria-label="포켓몬 대전" hidden>${icons.gamepad(17)}</button>
+            <button type="button" class="rail-btn hidden" data-nav="potomon" id="rail-potomon" title="포켓몬 대전" aria-label="포켓몬 대전" hidden>${icons.gamepad(17)}<span class="rail-btn-badge hidden" id="rail-potomon-badge" aria-hidden="true">1</span></button>
           </div>
         </div>
         <div class="rail-group rail-group-bottom">
@@ -4790,6 +4790,19 @@ function wirePotomonEasterEgg(): void {
 }
 
 wirePotomonEasterEgg();
+
+/** 도전 초대가 오면 게임 탭 레일에 빨간 뱃지. 수락·거절·만료·취소 시 지움. 탭은 자동 전환하지 않음. */
+function setPotomonInviteBadge(on: boolean): void {
+  const badge = document.getElementById("rail-potomon-badge");
+  if (!badge) return;
+  badge.classList.toggle("hidden", !on);
+  badge.setAttribute("aria-hidden", on ? "false" : "true");
+}
+window.cursorTerm.potomon.onEvent((ev, data) => {
+  if (ev !== "potomon:invite") return;
+  setPotomonInviteBadge(!!data);
+});
+
 mountPotomonWidget({
   // Decorative only (Patchbay-style). Hide while the game tab is open.
   canShow: () =>
