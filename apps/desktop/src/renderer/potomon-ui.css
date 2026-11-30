@@ -310,6 +310,42 @@
   white-space: nowrap;
 }
 .pt-tag[data-status="approved"] { background: var(--ok-soft); color: var(--ok); }
+.pt-tag[data-status="pending"],
+.pt-tag[data-status="checking"] { background: var(--warn-soft); color: var(--warn); }
+.pt-tag[data-status="revoked"],
+.pt-tag[data-status="error"] { background: var(--danger-soft); color: var(--danger); }
+
+.pt-auth-note {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 4px;
+  background: var(--warn-soft);
+  border-radius: var(--radius-sm);
+}
+.pt-device-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  padding: 4px 8px;
+  background: var(--elevated);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+}
+.pt-peek-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 8px 36px;
+  padding: 10px 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.pt-person-actions .pt-btn-sm.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
 
 /* 접속: 입력란 전체 너비, 버튼은 그 아래 전체 너비 */
 .pt-connect { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -689,10 +725,30 @@
 .pt-row-inline .pt-input { flex: 1 1 180px; width: auto; }
 .pt-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); white-space: nowrap; }
 
-/* ── 대전 화면 ── */
-.pt-arena { gap: 12px; min-height: 420px; }
-.pt-arena.hidden { display: none !important; }
-.pt-arena-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+/* ── 대전 화면 (대전 플로트 body 안에 마운트) ── */
+.pt-arena {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.pt-arena-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
 .pt-versus { display: flex; align-items: baseline; justify-content: center; gap: 12px; font-size: 14px; font-weight: 650; color: var(--text); }
 .pt-vs { font-size: 12px; color: var(--text-2); }
 .pt-huds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -747,7 +803,8 @@
   overflow-wrap: break-word;
 }
 .pt-moves { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.potomon-stage .pt-move {
+.potomon-stage .pt-move,
+.pt-battle-win .pt-move {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -761,8 +818,10 @@
   color: var(--text);
   cursor: pointer;
 }
-.potomon-stage .pt-move:hover:not(:disabled) { border-color: var(--accent); }
-.potomon-stage .pt-move:disabled { cursor: not-allowed; }
+.potomon-stage .pt-move:hover:not(:disabled),
+.pt-battle-win .pt-move:hover:not(:disabled) { border-color: var(--accent); }
+.potomon-stage .pt-move:disabled,
+.pt-battle-win .pt-move:disabled { cursor: not-allowed; }
 .pt-move strong { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
 .pt-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .pt-log {
@@ -777,7 +836,16 @@
 }
 .pt-chat { font-size: 12px; display: flex; flex-direction: column; gap: 4px; max-height: 120px; overflow: auto; }
 .pt-chat-line.mine { color: var(--accent); }
-.pt-chat-form { display: flex; gap: 8px; margin-top: auto; }
+.pt-chat-form {
+  display: flex;
+  gap: 8px;
+  flex: none;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.pt-chat-form.hidden { display: none !important; }
+.pt-chat-form .pt-input { flex: 1; min-width: 0; }
 
 /* 토스트 · 떠다니는 사탕 (potomon-widget 의 보드 위젯 규칙은 potomon-tab.css) */
 .pt-toast {
@@ -938,6 +1006,42 @@
 }
 .pt-win.pt-win-hosted .pt-win-body {
   border-radius: 0 0 var(--radius) var(--radius);
+}
+/* 대전 전용 플로트 */
+.pt-win.pt-battle-win {
+  min-width: 380px;
+  min-height: 320px;
+  z-index: 61;
+}
+.pt-win.pt-battle-win .pt-battle-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+/* 허브 ↔ 대전 연결선 (보드 surface 월드 좌표) */
+.pt-battle-link-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 50;
+}
+.pt-battle-link-svg.hidden { display: none !important; }
+.pt-battle-link {
+  fill: none;
+  stroke: color-mix(in srgb, var(--accent) 55%, var(--text-3));
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.85;
+}
+.pt-battle-link-dot {
+  fill: color-mix(in srgb, var(--accent) 70%, var(--panel));
+  stroke: var(--accent);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
 }
 /* 포커스된 게임 창: 테두리 강조.
    .board-card.is-focused 보다 구체도를 높여 라운드 모서리에서 accent 링이 끊기지 않게 한다. */

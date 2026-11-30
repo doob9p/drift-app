@@ -126,10 +126,18 @@ const st: {
   tab: "battle", peek: null, learn: null, devices: null, moveKo: {},
 };
 
-export type PotomonTab = { show(): void; hide(): void };
+export type PotomonTab = {
+  show(): void;
+  hide(): void;
+  /** 대전 플로트 body 에 아레나 DOM 을 붙인다 */
+  mountArena(el: HTMLElement): void;
+  /** 아레나에서 닫기/나가기 눌렀을 때 (플로트 닫기용) */
+  onArenaDismiss(cb: () => void): void;
+};
 
 export function mountPotomonTab(root: HTMLElement): PotomonTab {
   root.classList.add("potomon-stage");
+  let arenaDismiss: (() => void) | null = null;
 
   // ── 왼쪽: 연결 카드 · 위젯 줄 · 접속자 · 진행 중 대전 ──
   const statusDot = h("span", { cls: "pt-dot" });
@@ -225,10 +233,11 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
   const arenaBody = h("div", { cls: "pt-arena-body" });
   const chatInput = h("input", { cls: "pt-input", attrs: { placeholder: "채팅 입력 후 Enter" } }) as HTMLInputElement;
   const chatForm = h("form", { cls: "pt-chat-form hidden" }, [chatInput, h("button", { cls: "ghost", text: "보내기", attrs: { type: "submit" } })]);
-  const arenaWrap = h("section", { cls: "pt-card pt-arena hidden" }, [arenaBody, chatForm]);
+  // 아레나는 허브가 아니라 대전 플로트에 붙인다 (mountArena)
+  const arenaWrap = h("section", { cls: "pt-card pt-arena" }, [arenaBody, chatForm]);
   const tokenEl = h("div", { cls: "pt-tokens hidden" });
   const toolbar = h("div", { cls: "pt-toolbar" }, [brand, tabBar, tokenEl]);
-  const main = h("main", { cls: "pt-main" }, [banner, contentBody, arenaWrap]);
+  const main = h("main", { cls: "pt-main" }, [banner, contentBody]);
   const body = h("div", { cls: "pt-body" }, [side, main]);
 
   chatForm.addEventListener("submit", (e) => {
@@ -304,30 +313,101 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
 
     // 접속자
     const busy = (st.battle && !st.battle.over && !st.battle.watch) || !!st.outgoing || !!st.invite;
+    const approved = st.auth.status === "approved";
+    const canFight = !!st.companion?.canBattle && !busy;
+    const deviceId = st.auth.id || "";
     peopleCount.textContent = String(st.presence.length);
-    peopleBody.replaceChildren(...(st.presence.length
-      ? st.presence.map((p) => h("div", { cls: `pt-person${p.mine ? " mine" : ""}` }, [
-        h("span", { cls: "pt-avatar", text: String(p.name ?? p.id ?? "?").slice(0, 1) }),
-        h("span", { cls: "pt-person-name", text: `${p.name ?? p.id}`, attrs: { title: `${p.name ?? p.id}` } }),
-        // 내 줄은 이름 옆에 중립 칩 "나" 하나만 두고, 보기·도전 버튼은 없다
-        p.mine ? h("span", { cls: "pt-chip", text: "나" }) : null,
-        !p.mine && st.conn.status === "online"
-          ? h("span", { cls: "pt-person-actions" }, [
+    const peopleNodes: Node[] = [];
+    if (st.conn.status === "online" && st.auth.status && st.auth.status !== "approved" && st.auth.status !== "offline") {
+      peopleNodes.push(h("div", { cls: "pt-auth-note" }, [
+        h("div", {
+          cls: "pt-muted small",
+          text: st.auth.status === "pending"
+            ? `원격 대전·보기·관전은 관리자가 이 기기를 승인한 뒤에 할 수 있어요.`
+            : st.auth.status === "revoked"
+              ? "승인이 취소된 기기예요. 관리자에게 다시 승인을 요청하세요."
+              : "기기 인증을 확인하는 중이에요.",
+        }),
+        deviceId
+          ? h("div", { cls: "pt-row-inline" }, [
+            h("code", { cls: "pt-device-id", text: deviceId }),
             h("button", {
-              cls: "ghost pt-btn-sm", text: "보기",
-              on: { click: async () => { st.peek = { loading: true }; st.tab = "battle"; render(); const r = await bridge.act("peek", p.id); st.peek = r?.error ? { error: r.error } : r; render(); } },
+              cls: "ghost pt-btn-sm", text: "번호 복사",
+              on: {
+                click: async () => {
+                  try {
+                    await navigator.clipboard.writeText(deviceId);
+                    flash("기기 번호를 복사했어요");
+                  } catch { flash(deviceId); }
+                },
+              },
             }),
-            h("button", { cls: "primary pt-btn-sm", text: "도전", disabled: !!busy, on: { click: () => run(bridge.act("challenge", p.id, p.name ?? "")) } }),
           ])
           : null,
-      ]))
-      : [h("div", { cls: "pt-empty-small", text: st.conn.status === "online" ? "지금 접속한 사람이 없어요. 접속하면 여기에 보여요." : "연결되지 않았어요. 접속하면 여기에 보여요." })]));
+      ]));
+    }
+    if (!st.presence.length) {
+      peopleNodes.push(h("div", {
+        cls: "pt-empty-small",
+        text: st.conn.status === "online" ? "지금 접속한 사람이 없어요. 접속하면 여기에 보여요." : "연결되지 않았어요. 접속하면 여기에 보여요.",
+      }));
+    } else {
+      for (const p of st.presence) {
+        const potomonOk = p.potomon !== false;
+        const peekOpen = !!st.peek && st.peek.forId === p.id;
+        peopleNodes.push(h("div", { cls: `pt-person${p.mine ? " mine" : ""}` }, [
+          h("span", { cls: "pt-avatar", text: String(p.name ?? p.id ?? "?").slice(0, 1) }),
+          h("span", { cls: "pt-person-name", text: `${p.name ?? p.id}`, attrs: { title: `${p.name ?? p.id}` } }),
+          p.mine ? h("span", { cls: "pt-chip", text: "나" }) : null,
+          !p.mine && st.conn.status === "online"
+            ? h("span", { cls: "pt-person-actions" }, [
+              h("button", {
+                cls: `ghost pt-btn-sm${peekOpen ? " active" : ""}`,
+                text: peekOpen ? "닫기" : "보기",
+                disabled: !potomonOk,
+                attrs: !potomonOk ? { title: "상대가 포켓몬을 켜지 않았어요" } : !approved ? { title: "기기 승인 후 볼 수 있어요" } : {},
+                on: {
+                  click: async () => {
+                    if (peekOpen) { st.peek = null; render(); return; }
+                    const ask = { forId: p.id, forName: p.name ?? p.id, loading: true };
+                    st.peek = ask;
+                    st.tab = "battle";
+                    render();
+                    const r = await bridge.act("peek", p.id);
+                    if (st.peek !== ask) return;
+                    st.peek = { forId: p.id, forName: p.name ?? p.id, ...(r?.error ? { error: r.error } : r) };
+                    render();
+                  },
+                },
+              }),
+              h("button", {
+                cls: "primary pt-btn-sm", text: "도전",
+                disabled: !!busy || !canFight || !approved || !potomonOk,
+                attrs: {
+                  title: !approved ? "기기 승인 후 도전할 수 있어요"
+                    : !canFight ? (busy ? "이미 대전·도전 중이에요" : "대전 팀에 포켓몬을 넣어 주세요")
+                      : !potomonOk ? "상대가 포켓몬을 켜지 않았어요" : "도전",
+                },
+                on: { click: () => run(bridge.act("challenge", p.id, p.name ?? "")) },
+              }),
+            ])
+            : null,
+        ]));
+        if (peekOpen) peopleNodes.push(renderPeekInline());
+      }
+    }
+    peopleBody.replaceChildren(...peopleNodes);
 
     // 진행 중인 대전 (관전)
     livesBody.replaceChildren(...(st.lives.length
       ? st.lives.map((m: any) => h("div", { cls: "pt-person" }, [
         h("span", { cls: "pt-person-name", text: `${m.a ?? "?"} vs ${m.b ?? "?"}`, attrs: { title: `${m.a ?? "?"} vs ${m.b ?? "?"}` } }),
-        h("button", { cls: "ghost pt-btn-sm", text: "관전", on: { click: () => run(bridge.act("watch", m.id)) } }),
+        h("button", {
+          cls: "ghost pt-btn-sm", text: "관전",
+          disabled: !approved || !!busy,
+          attrs: { title: !approved ? "기기 승인 후 관전할 수 있어요" : busy ? "이미 대전·도전 중이에요" : "관전" },
+          on: { click: () => run(bridge.act("watch", m.id)) },
+        }),
       ]))
       : [h("div", { cls: "pt-empty-small", text: "지금 진행 중인 대전이 없어요. 대전이 시작되면 여기에 보여요." })]));
   }
@@ -387,22 +467,19 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
       h("div", { cls: "pt-tiles" }, tiles),
       hint,
       stats,
-      st.peek ? renderPeek() : null,
+      st.peek && !st.peek.forId ? renderPeek() : null,
     ].filter(Boolean) as Node[];
   }
 
-  function renderPeek(): HTMLElement {
-    const p = st.peek;
-    const close = h("button", { cls: "ghost pt-btn-sm", text: "닫기", on: { click: () => { st.peek = null; render(); } } });
-    if (p.loading) return h("div", { cls: "pt-card pt-peek" }, [section("상대 포켓몬", close), h("div", { cls: "pt-muted", text: "불러오는 중…" })]);
-    if (p.error) return h("div", { cls: "pt-card pt-peek" }, [section("상대 포켓몬", close), h("div", { cls: "pt-muted", text: p.error })]);
-    return h("div", { cls: "pt-card pt-peek" }, [
-      section("상대 포켓몬", close),
+  function peekBody(p: any): Child[] {
+    if (p.loading) return [h("div", { cls: "pt-muted", text: `${p.forName ?? "상대"} 님에게 묻는 중…` })];
+    if (p.error) return [h("div", { cls: "pt-muted", text: p.error })];
+    return [
       h("div", { cls: "pt-chips" }, [
-        h("span", { cls: "pt-chip", text: `배지 ${p.badges}` }),
-        h("span", { cls: "pt-chip", text: `챔피언 ${p.championWins}승` }),
-        h("span", { cls: "pt-chip", text: `${p.wins}승 ${p.losses}패` }),
-        h("span", { cls: "pt-chip", text: `도감 ${p.dex}` }),
+        h("span", { cls: "pt-chip", text: `배지 ${p.badges ?? 0}` }),
+        h("span", { cls: "pt-chip", text: `챔피언 ${p.championWins ?? 0}승` }),
+        h("span", { cls: "pt-chip", text: `${p.wins ?? 0}승 ${p.losses ?? 0}패` }),
+        h("span", { cls: "pt-chip", text: `도감 ${p.dex ?? 0}` }),
       ]),
       p.egg ? h("div", { cls: "pt-muted", text: "지금은 알을 품고 있어요." }) : null,
       h("div", { cls: "pt-grid pt-grid-sm" }, (p.party ?? []).map((f: any) => h("div", { cls: "pt-mon-card" }, [
@@ -410,6 +487,27 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
         h("strong", { text: `${f.name} Lv.${f.level}${f.shiny ? " ✨" : ""}` }),
         h("div", { cls: "pt-chips" }, (f.moves ?? []).map((m: string) => h("span", { cls: "pt-chip", text: m }))),
       ]))),
+    ];
+  }
+
+  /** 접속자 목록 아래 인라인 보기 (Patchbay 와 같음) */
+  function renderPeekInline(): HTMLElement {
+    const p = st.peek;
+    return h("div", { cls: "pt-peek-inline" }, [
+      section(`${p.forName ?? "상대"} 포켓몬`, h("button", {
+        cls: "ghost pt-btn-sm", text: "닫기",
+        on: { click: () => { st.peek = null; render(); } },
+      })),
+      ...peekBody(p),
+    ]);
+  }
+
+  function renderPeek(): HTMLElement {
+    const p = st.peek;
+    const close = h("button", { cls: "ghost pt-btn-sm", text: "닫기", on: { click: () => { st.peek = null; render(); } } });
+    return h("div", { cls: "pt-card pt-peek" }, [
+      section("상대 포켓몬", close),
+      ...peekBody(p),
     ]);
   }
 
@@ -694,12 +792,9 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
     ];
   }
 
-  // 현재 탭의 내용 (대전 탭에서 전투 중이면 대전 화면이 대신 나온다)
+  // 허브 콘텐츠 — 대전 중에도 유지 (아레나는 별도 플로트)
   function renderContent() {
-    const inArena = st.tab === "battle" && !!st.battle;
-    arenaWrap.classList.toggle("hidden", !inArena);
-    contentBody.classList.toggle("hidden", inArena);
-    if (inArena) return;
+    contentBody.classList.remove("hidden");
     const nodes: Node[] =
       st.tab === "battle" ? renderHub()
         : st.tab === "mon" ? renderMon()
@@ -793,7 +888,14 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
         !b.over && !b.watch && !b.local ? h("button", { cls: "ghost pt-text-danger", text: "항복", on: { click: () => bridge.surrender() } }) : null,
         h("button", {
           cls: "ghost", text: b.over || b.watch || b.local ? "닫기" : "나가기",
-          on: { click: () => { if (!b.local) bridge.leave(); st.battle = null; render(); } },
+          on: {
+            click: () => {
+              if (!b.local) bridge.leave();
+              st.battle = null;
+              render();
+              arenaDismiss?.();
+            },
+          },
         }),
       ]),
       section("전투 기록"),
@@ -919,5 +1021,11 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
       else render();
     },
     hide() {},
+    mountArena(el: HTMLElement) {
+      el.replaceChildren(arenaWrap);
+    },
+    onArenaDismiss(cb: () => void) {
+      arenaDismiss = cb;
+    },
   };
 }

@@ -1,22 +1,23 @@
-// 포켓몬 게임 창: 보드 위에 떠 있는 창 (Patchbay 의 ptm-float 와 같은 방식).
+// 포켓몬 허브 창: 보드 위에 떠 있는 창 (Patchbay 의 ptm-float 와 같은 방식).
 // 보드의 카메라 면(surface) 안에 놓이므로 보드를 옮기거나 확대하면 함께 움직인다 = 그 자리에 머문다.
 // 제목 줄을 잡고 옮기고, 가장자리·모서리를 잡아 크기를 바꾼다. 누르면 보드 카드와 같은 z 순서로 맨 위에 올라온다.
-// 대전 중에는 폭을 넓혀 채팅과 화면을 나란히 보여 준다(setWide). 위치와 크기는 보드 좌표로 기억한다.
+// 대전 UI는 별도 대전 플로트(potomon-battle-float)로 연다. 위치와 크기는 보드 좌표로 기억한다.
 
 export type GameWindow = {
   open(): void;
   close(): void;
   toggle(): void;
   isOpen(): boolean;
-  /** 대전 중 넓히기. 끄면 원래 폭으로 돌아간다. */
-  setWide(on: boolean): void;
+  el(): HTMLElement;
+  getRect(): { x: number; y: number; w: number; h: number };
+  /** 위치·크기 변경 후 (대전 창 연결선 갱신용) */
+  onLayout(cb: () => void): () => void;
 };
 
 type Rect = { x: number; y: number; w: number; h: number };
 const KEY = "potomon.window.board.v1";
 const MIN_W = 340;
 const MIN_H = 380;
-const WIDE_W = 800;
 const GRIPS = ["n", "s", "e", "w", "ne", "nw", "se", "sw"] as const;
 
 function readRect(): Rect | null {
@@ -106,17 +107,18 @@ export function createPotomonWindow(opts: {
   };
 
   let rect = clampRect(readRect() ?? (hosted ? defaults() : { x: 8, y: 64, w: 440, h: 620 }));
-  let wide = false;
   let open = false;
   let mounted = false;
+  const layoutListeners = new Set<() => void>();
+  const notifyLayout = () => { for (const cb of layoutListeners) cb(); };
 
   const applyRect = () => {
-    const r = wide ? { ...rect, w: Math.max(rect.w, WIDE_W) } : rect;
-    const c = clampRect(r);
+    const c = clampRect(rect);
     win.style.left = `${c.x}px`;
     win.style.top = `${c.y}px`;
     win.style.width = `${c.w}px`;
     win.style.height = `${c.h}px`;
+    notifyLayout();
   };
   applyRect();
 
@@ -129,6 +131,7 @@ export function createPotomonWindow(opts: {
     open = on;
     win.classList.toggle("hidden", !on);
     opts.onToggle?.(on);
+    notifyLayout();
   }
 
   // ── 제목 줄 드래그 (보드 좌표로 옮긴다) ──
@@ -254,10 +257,11 @@ export function createPotomonWindow(opts: {
     close() { if (open) setOpen(false); },
     toggle() { if (open) setOpen(false); else this.open(); },
     isOpen: () => open,
-    setWide(on: boolean) {
-      wide = on;
-      win.classList.toggle("pt-win-wide", on);
-      applyRect();
+    el: () => win,
+    getRect: () => ({ ...rect }),
+    onLayout(cb) {
+      layoutListeners.add(cb);
+      return () => { layoutListeners.delete(cb); };
     },
   };
 }

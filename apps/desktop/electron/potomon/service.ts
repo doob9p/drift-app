@@ -103,7 +103,20 @@ export function createPotomonService(opts: {
   const pcHidden = (): boolean => Object.values(os.networkInterfaces()).flat()
     .some((a) => a && a.family === "IPv4" && !a.internal && BATTLE_HIDDEN_IPS.includes(a.address));
   const silentOn = (): boolean => silentManual || pcHidden();
-  const setSilentPersist = (on: boolean) => { silentManual = on; fs.writeFileSync(settingsPath, JSON.stringify({ silent: on })); pushState(); };
+  // Patchbay 와 같이 hello.potomon 으로 원격 대전·보기 목록에 오른다. 숨김 모드면 false.
+  let helloName = "";
+  const emitHello = () => {
+    if (!sock?.connected) return;
+    const name = (helloName || auth.name || "").trim().slice(0, 30)
+      || (deviceKey ? anonymousName(deviceKey.pub) : "트레이너");
+    sock.emit("hello", { name, version: clientVersion(), potomon: !silentOn() });
+  };
+  const setSilentPersist = (on: boolean) => {
+    silentManual = on;
+    fs.writeFileSync(settingsPath, JSON.stringify({ silent: on }));
+    emitHello();
+    pushState();
+  };
 
   // ── 사용량 → 성장 (처음 켠 순간을 기준선으로, 그 뒤 늘어난 만큼만) ──
   const cursorPath = path.join(dir, "usage-cursor.json");
@@ -224,6 +237,7 @@ export function createPotomonService(opts: {
     const key = deviceKey ?? (deviceKey = await deviceKeyP);
     deviceID = crypto.createHash("sha256").update(Buffer.from(key.pub, "base64")).digest("hex").slice(0, 16);
     const name = rawName.trim().slice(0, 30) || anonymousName(key.pub);
+    helloName = name;
     auth = { ...auth, status: "checking", admin: false };
     setConn("checking");
     const k = await ask("ptm:key", { pub: key.pub });
@@ -232,8 +246,8 @@ export function createPotomonService(opts: {
     const r = await ask("ptm:prove", { sig });
     if (r.error) { auth = { ...auth, status: "error" }; setConn("error", r.error); return false; }
     auth = { id: String(r.id), status: String(r.status), admin: r.admin === true, name: String(r.name ?? name) };
-    // 이름과 클라 버전만 보낸다. PC 계정명·호스트명은 공개 접속자 목록에 노출되므로 보내지 않는다
-    sock?.emit("hello", { name, version: clientVersion() });
+    // Patchbay mailHello 와 같이 potomon 플래그를 켠다. 없으면 상대·서버가 대전/보기 목록에서 뺀다.
+    emitHello();
     return true;
   }
 
@@ -388,13 +402,37 @@ export function createPotomonService(opts: {
     const party = companion.party.map((p: any) => p.fighter).filter(Boolean);
     return {
       egg: !companion.party[0]?.fighter,
-      party: party.map((f: any) => ({ name: nameOf(f.megaID ?? f.speciesID), spriteID: f.megaID ?? f.speciesID, shiny: !!f.shiny, level: f.profile.level, moves: f.profile.moves.map((m: any) => m.name) })),
-      badges: companion.state.gymBadges, championWins: companion.state.championWins,
-      wins: companion.state.battleWins, losses: companion.state.battleLosses, dex: companion.dexEntries.length,
+      party: party.map((f: any) => ({
+        name: nameOf(f.speciesID) || nameOf(f.megaID ?? f.speciesID) || "?",
+        spriteID: f.megaID ?? f.speciesID,
+        shiny: !!f.shiny,
+        level: f.profile?.level ?? 1,
+        moves: (Array.isArray(f.profile?.moves) ? f.profile.moves : [])
+          .map((m: any) => (typeof m === "string" ? m : String(m?.name ?? "")))
+          .filter(Boolean),
+      })),
+      badges: companion.gymBadges ?? companion.state.gymBadges ?? 0,
+      championWins: companion.state.championWins ?? 0,
+      wins: companion.state.battleWins ?? 0,
+      losses: companion.state.battleLosses ?? 0,
+      dex: companion.dexEntries?.length ?? 0,
     };
   };
+  /** 원격 대전·보기·관전: 승인된 기기만 (Patchbay 와 동일) */
+  const requireRemote = (): { error: string } | null => {
+    if (!sock?.connected || connStatus !== "online") return { error: "서버에 연결되어 있지 않습니다" };
+    const id = auth.id || deviceID;
+    if (auth.status === "pending") {
+      return { error: `기기 승인 대기 중이에요. 관리자에게 기기 번호 ${id} 를 알려 주세요` };
+    }
+    if (auth.status === "revoked") return { error: "승인이 취소된 기기예요. 관리자에게 다시 승인을 요청하세요" };
+    if (auth.status !== "approved") return { error: "승인된 기기에서만 할 수 있어요" };
+    return null;
+  };
   async function peek(to: string) {
-    if (!sock?.connected) return { error: "서버에 연결되어 있지 않습니다" };
+    const gate = requireRemote();
+    if (gate) return gate;
+    if (!to) return { error: "상대를 고르세요" };
     const req = crypto.randomUUID();
     const r: any = await new Promise((resolve) => {
       const timer = setTimeout(() => { peekWaits.delete(req); resolve({ error: "서버가 답하지 않습니다" }); }, 8000);
@@ -556,7 +594,12 @@ export function createPotomonService(opts: {
     resetMoves: (id: string) => companion.resetMoves(String(id)).then((ok: boolean) => (ok ? { ok: true } : { error: "되돌릴 기술이 없어요" })),
     wild: () => localBattle("wild"),
     gym: () => localBattle("gym"),
-    watch: (id: string) => (relay ? relay.watch(String(id)) : { error: "서버에 연결되어 있지 않습니다" }),
+    watch: async (id: string) => {
+      const gate = requireRemote();
+      if (gate) return gate;
+      if (!relay) return { error: "서버에 연결되어 있지 않습니다" };
+      return relay.watch(String(id));
+    },
     moveNames: () => api.moveNamesKo(),
     speciesNames: async (ids: number[]) => {
       const out: Record<number, string> = {};
@@ -585,18 +628,30 @@ export function createPotomonService(opts: {
     surrender: () => relay?.surrender(),
     leave: () => relay?.leave(),
     challenge: async (to: string, foeName: string) => {
+      const gate = requireRemote();
+      if (gate) return gate;
       if (!relay) return { error: "서버에 연결되어 있지 않습니다" };
       try {
         const team = await myTeam();
-        if (!team.length) return { error: "출전할 포켓몬이 없습니다(파티에서 배틀 표시를 켜세요)" };
+        if (!team.length) return { error: "출전할 포켓몬이 없습니다(내 포켓몬에서 대전 팀에 넣어 주세요)" };
         return await relay.challenge(String(to), String(foeName ?? ""), team);
       } catch { return { error: "내 포켓몬 정보를 불러오지 못했습니다(네트워크)" }; }
     },
     respond: async (accept: boolean) => {
       if (!relay) return { error: "서버에 연결되어 있지 않습니다" };
       try {
+        if (accept) {
+          const gate = requireRemote();
+          if (gate) {
+            await relay.respond(false, null);
+            return gate;
+          }
+        }
         const team = accept ? await myTeam() : null;
-        if (accept && !team?.length) return relay.respond(false, null);
+        if (accept && !team?.length) {
+          await relay.respond(false, null);
+          return { error: "출전할 포켓몬이 없습니다(내 포켓몬에서 대전 팀에 넣어 주세요)" };
+        }
         return await relay.respond(!!accept, team);
       } catch { return relay.respond(false, null); }
     },
@@ -647,9 +702,9 @@ export function createPotomonService(opts: {
     connect,
     disconnect,
     /** 화면 이름표에 있는 동작만 실행한다 */
-    act(name: string, args: unknown[]): any {
+    async act(name: string, args: unknown[]): Promise<any> {
       if (!Object.hasOwn(ACTS, name)) return { error: "없는 동작입니다" };
-      try { return ACTS[name](...(args as any[])); }
+      try { return await ACTS[name](...(args as any[])); }
       catch (e) { return { error: (e as Error).message || "처리하지 못했습니다" }; }
     },
     sprite: (id: number, shiny: boolean, back: boolean) => assets.sprite(Number(id), !!shiny, !!back),
@@ -672,7 +727,10 @@ export function registerPotomonIpc(ipcMain: { handle: Function; on: Function }, 
   ipcMain.handle("potomon:config-set", (_e: unknown, url: string, token: string, version?: string) =>
     svc.setServerConfig(url, token, version));
   ipcMain.handle("potomon:config-clear", () => svc.clearServerConfig());
-  ipcMain.handle("potomon:act", (_e: unknown, name: string, ...args: unknown[]) => svc.act(String(name), args));
+  ipcMain.handle("potomon:act", async (_e: unknown, name: string, ...args: unknown[]) => {
+    try { return await svc.act(String(name), args); }
+    catch (e) { return { error: (e as Error).message || "처리하지 못했습니다" }; }
+  });
   ipcMain.handle("potomon:sprite", (_e: unknown, id: number, shiny: boolean, back: boolean) => svc.sprite(id, shiny, back));
   ipcMain.handle("potomon:species-name", (_e: unknown, id: number) => svc.speciesName(id));
   ipcMain.on("potomon:choose", (_e: unknown, move: number) => svc.choose(move));

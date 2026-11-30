@@ -58,6 +58,7 @@ import {
 import { mountPotomonTab, type PotomonTab } from "./potomon-tab.js";
 import { mountPotomonWidget } from "./potomon-widget.js";
 import { createPotomonWindow } from "./potomon-float.js";
+import { createPotomonBattleWindow } from "./potomon-battle-float.js";
 import type {
   BoardFocus,
   BoardPersistedState,
@@ -4822,26 +4823,147 @@ function setPotomonInviteBadge(on: boolean): void {
   badge.classList.toggle("hidden", !on);
   badge.setAttribute("aria-hidden", on ? "false" : "true");
 }
-// 게임 창: 보드 위에 떠 있는 창. 처음 열 때 게임 탭을 만들고, 열 때마다 목록을 새로 가져온다.
-const gameWindow = createPotomonWindow({
+/** 허브 ↔ 대전 창 보드 좌표 연결선 */
+let potomonBattleLinkSvg: SVGSVGElement | null = null;
+function ensurePotomonBattleLinkSvg(): SVGSVGElement | null {
+  const surface = board?.getSurface() ?? null;
+  if (!surface) return null;
+  if (potomonBattleLinkSvg?.isConnected) return potomonBattleLinkSvg;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.classList.add("pt-battle-link-svg");
+  svg.setAttribute("aria-hidden", "true");
+  // board-links 아래·카드 위에 두어 선이 창 뒤로 깔리게
+  const links = surface.querySelector(".board-links");
+  if (links?.nextSibling) surface.insertBefore(svg, links.nextSibling);
+  else surface.append(svg);
+  potomonBattleLinkSvg = svg;
+  return svg;
+}
+function updatePotomonBattleLink(): void {
+  const svg = ensurePotomonBattleLinkSvg();
+  if (!svg) return;
+  const show = gameWindow.isOpen() && battleWindow.isOpen();
+  svg.classList.toggle("hidden", !show);
+  if (!show) {
+    svg.replaceChildren();
+    return;
+  }
+  const a = gameWindow.getRect();
+  const b = battleWindow.getRect();
+  const acx = a.x + a.w / 2;
+  const acy = a.y + a.h / 2;
+  const bcx = b.x + b.w / 2;
+  const bcy = b.y + b.h / 2;
+  let x1: number;
+  let y1: number;
+  let x2: number;
+  let y2: number;
+  if (Math.abs(bcx - acx) >= Math.abs(bcy - acy)) {
+    if (bcx >= acx) {
+      x1 = a.x + a.w;
+      y1 = acy;
+      x2 = b.x;
+      y2 = bcy;
+    } else {
+      x1 = a.x;
+      y1 = acy;
+      x2 = b.x + b.w;
+      y2 = bcy;
+    }
+  } else if (bcy >= acy) {
+    x1 = acx;
+    y1 = a.y + a.h;
+    x2 = bcx;
+    y2 = b.y;
+  } else {
+    x1 = acx;
+    y1 = a.y;
+    x2 = bcx;
+    y2 = b.y + b.h;
+  }
+  const dx = Math.max(48, Math.abs(x2 - x1) * 0.45);
+  const dy = Math.max(48, Math.abs(y2 - y1) * 0.45);
+  const horizontal = Math.abs(x2 - x1) >= Math.abs(y2 - y1);
+  const c1x = horizontal ? x1 + Math.sign(x2 - x1 || 1) * dx : x1;
+  const c1y = horizontal ? y1 : y1 + Math.sign(y2 - y1 || 1) * dy;
+  const c2x = horizontal ? x2 - Math.sign(x2 - x1 || 1) * dx : x2;
+  const c2y = horizontal ? y2 : y2 - Math.sign(y2 - y1 || 1) * dy;
+  const maxX = Math.max(a.x + a.w, b.x + b.w) + 80;
+  const maxY = Math.max(a.y + a.h, b.y + b.h) + 80;
+  svg.setAttribute("width", String(Math.max(2400, maxX)));
+  svg.setAttribute("height", String(Math.max(1600, maxY)));
+  svg.innerHTML = [
+    `<path class="pt-battle-link" d="M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}" />`,
+    `<circle class="pt-battle-link-dot" cx="${x1}" cy="${y1}" r="3.5" />`,
+    `<circle class="pt-battle-link-dot" cx="${x2}" cy="${y2}" r="3.5" />`,
+  ].join("");
+}
+
+let gameWindow!: ReturnType<typeof createPotomonWindow>;
+
+// 대전 전용 플로트 — 허브와 연결선으로 이어진다
+const battleWindow = createPotomonBattleWindow({
+  host: () => board?.getSurface() ?? null,
+  raise: (el) => board?.raiseElement(el),
+  onFocus: () => board?.clearFocus(),
+  defaultBeside: () => (gameWindow?.isOpen() ? gameWindow.getRect() : null),
+  onClose: () => {
+    window.cursorTerm.potomon.leave();
+    updatePotomonBattleLink();
+  },
+});
+
+// 게임 허브 창: 보드 위에 떠 있는 창. 처음 열 때 탭을 만들고, 열 때마다 목록을 새로 가져온다.
+gameWindow = createPotomonWindow({
   mountBody: (el) => {
     potomonTab = mountPotomonTab(el);
+    potomonTab.mountArena(battleWindow.body());
+    potomonTab.onArenaDismiss(() => {
+      battleWindow.close();
+      updatePotomonBattleLink();
+    });
   },
   onOpen: () => potomonTab?.show(),
   onToggle: (open) => {
     document.querySelectorAll<HTMLElement>(".rail-btn[data-nav='potomon']").forEach((b) => b.classList.toggle("active", open));
     window.dispatchEvent(new Event("potomon-visibility"));
+    updatePotomonBattleLink();
   },
-  // 보드 카메라 면 안에 놓아 보드와 함께 움직이게 하고, 보드 카드와 같은 z 순서로 올린다
   host: () => board?.getSurface() ?? null,
   raise: (el) => board?.raiseElement(el),
   onFocus: () => board?.clearFocus(),
 });
 
+gameWindow.onLayout(updatePotomonBattleLink);
+battleWindow.onLayout(updatePotomonBattleLink);
+board.root.addEventListener("board:refit-terminals", () => {
+  updatePotomonBattleLink();
+});
+
+function battleWindowTitle(data: any): string {
+  if (!data) return "대전";
+  if (data.watch) {
+    return `관전 · ${data.foeName ?? data.names?.a ?? "?"} vs ${data.names?.b ?? "?"}`;
+  }
+  return data.foeName ? `대전 · ${data.foeName}` : "대전";
+}
+
+function syncPotomonBattleWindow(data: any): void {
+  if (!isPotomonUnlocked() || potomonPcHidden) return;
+  if (!data || data.closed) {
+    battleWindow.close();
+    updatePotomonBattleLink();
+    return;
+  }
+  gameWindow.open();
+  battleWindow.setTitle(battleWindowTitle(data));
+  battleWindow.open();
+  updatePotomonBattleLink();
+}
+
 window.cursorTerm.potomon.onEvent((ev, data) => {
-  // 대전 중에는 창을 넓혀 채팅과 화면을 나란히 보여 준다
   if (ev === "potomon:battle") {
-    gameWindow.setWide(!!data && !data.closed && !data.over);
+    syncPotomonBattleWindow(data);
     return;
   }
   if (ev !== "potomon:invite") return;
