@@ -31,7 +31,7 @@ const KEEP_EXACT = new Set([
   "ssh-keyscan.exe",
 ]);
 
-function download(url, dest) {
+function downloadOnce(url, dest) {
   return new Promise((resolve, reject) => {
     const client = url.startsWith("https") ? https : http;
     const req = client.get(
@@ -45,7 +45,7 @@ function download(url, dest) {
           res.headers.location
         ) {
           res.resume();
-          download(res.headers.location, dest).then(resolve, reject);
+          downloadOnce(res.headers.location, dest).then(resolve, reject);
           return;
         }
         if (res.statusCode !== 200) {
@@ -58,6 +58,27 @@ function download(url, dest) {
     );
     req.on("error", reject);
   });
+}
+
+async function download(url, dest, { attempts = 5 } = {}) {
+  let lastErr;
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      await downloadOnce(url, dest);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const waitMs = Math.min(30_000, 1000 * 2 ** (i - 1));
+      console.warn(
+        `Download attempt ${i}/${attempts} failed: ${err instanceof Error ? err.message : err}`
+      );
+      if (i < attempts) {
+        console.warn(`Retrying in ${waitMs}ms…`);
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+    }
+  }
+  throw lastErr;
 }
 
 function unzip(zipPath, dest) {
