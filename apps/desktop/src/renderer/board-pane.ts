@@ -82,6 +82,8 @@ export type BoardPaneHandlers = {
   onClaudeSetEffort: (cardId: string, effort: ClaudeEffortLevel) => void;
   /** Project chip / cwd → highlight in Projects rail. */
   onClaudeRevealProject?: (cardId: string) => void;
+  /** Drop / file-picker → insert absolute paths into the Claude prompt. */
+  onClaudeInsertFiles?: (cardId: string, files: File[]) => void;
   onFlowRun: (cardId: string) => void;
   onFlowAbort: (cardId: string) => void;
   onFlowApprove: (cardId: string, stepId: string) => void;
@@ -2572,7 +2574,11 @@ export function createBoardPane(
             <span data-claude-model-label></span>
             <span class="mode-caret" aria-hidden="true">${icons.chevronDown(12)}</span>
           </button>
+          <span class="claude-chrome-spacer" aria-hidden="true"></span>
+          <input type="file" class="claude-file-input" data-claude-file-input multiple hidden />
+          <button type="button" class="icon ghost claude-attach-btn" data-claude-attach data-i18n-title="claude.attach" title="${t("claude.attach")}" aria-label="${t("claude.attach")}">${icons.attach(15)}</button>
         </div>
+        <div class="claude-drop-hint" data-claude-drop-hint data-i18n="claude.attach.dropHint" aria-hidden="true">${t("claude.attach.dropHint")}</div>
       </div>
       ${CARD_RESIZE_EDGES_HTML}
     `;
@@ -2595,6 +2601,66 @@ export function createBoardPane(
         handlers.onClaudeRevealProject?.(card.id);
       }
     );
+
+    // File paths → Claude prompt (DnD + paperclip picker).
+    const body = el.querySelector(".board-card-body") as HTMLElement;
+    const fileInput = el.querySelector(
+      "[data-claude-file-input]"
+    ) as HTMLInputElement;
+    const attachBtn = el.querySelector(
+      "[data-claude-attach]"
+    ) as HTMLButtonElement;
+    let fileDragDepth = 0;
+    const isFileDrag = (dt: DataTransfer | null) =>
+      !!dt && [...dt.types].includes("Files");
+    const setFileDragover = (on: boolean) => {
+      el.classList.toggle("is-file-dragover", on);
+    };
+    attachBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
+      fileInput.click();
+    });
+    fileInput.addEventListener("change", () => {
+      const files = [...(fileInput.files || [])];
+      fileInput.value = "";
+      if (!files.length) return;
+      handlers.onClaudeInsertFiles?.(card.id, files);
+    });
+    body.addEventListener("dragenter", (e) => {
+      if (!isFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      fileDragDepth += 1;
+      setFileDragover(true);
+    });
+    body.addEventListener("dragover", (e) => {
+      if (!isFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      setFileDragover(true);
+    });
+    body.addEventListener("dragleave", (e) => {
+      if (!isFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      fileDragDepth = Math.max(0, fileDragDepth - 1);
+      if (fileDragDepth === 0) setFileDragover(false);
+    });
+    body.addEventListener("drop", (e) => {
+      if (!isFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      fileDragDepth = 0;
+      setFileDragover(false);
+      const files = e.dataTransfer ? [...e.dataTransfer.files] : [];
+      if (!files.length) return;
+      setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
+      handlers.onClaudeInsertFiles?.(card.id, files);
+    });
+
     el.addEventListener("pointerdown", (e) => {
       if (spaceHeld || e.button !== 0) return;
       // Chrome chips handle their own pointerdown (stopPropagation).

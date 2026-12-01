@@ -4322,7 +4322,50 @@ body.is-resizing-col {
 }
 
 .board-card-claude .board-card-body {
+  position: relative;
   background: var(--panel);
+}
+
+.claude-chrome-spacer {
+  flex: 1;
+  min-width: 0.25rem;
+}
+
+.claude-attach-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  color: var(--text-2);
+}
+
+.claude-attach-btn:hover {
+  color: var(--text);
+}
+
+.claude-drop-hint {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  padding: 0.75rem;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--elevated) 72%, var(--accent) 28%);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: center;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  pointer-events: none;
+}
+
+.board-card-claude.is-file-dragover .claude-drop-hint {
+  opacity: 1;
+}
+
+.board-card-claude.is-file-dragover .board-term-host {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .board-term-host > div:not(.term-find) {
@@ -6556,15 +6599,16 @@ body.is-resizing-editor {
 
 .toast-host {
   position: fixed;
-  left: 50%;
-  bottom: 1.15rem;
-  transform: translateX(-50%);
+  top: 1rem;
+  right: 1rem;
+  left: auto;
+  bottom: auto;
   z-index: 80;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   gap: 0.4rem;
-  width: min(420px, calc(100vw - 1.5rem));
+  width: min(360px, calc(100vw - 1.5rem));
   pointer-events: none;
 }
 
@@ -6576,7 +6620,7 @@ body.is-resizing-editor {
   color: var(--text);
   box-shadow: var(--shadow);
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY(-8px);
   transition:
     opacity 160ms ease,
     transform 160ms ease;
@@ -6586,6 +6630,60 @@ body.is-resizing-editor {
 .toast.show {
   opacity: 1;
   transform: translateY(0);
+}
+
+/* 포켓몬 도전 알람 — 게임 창 밖에서도 보이게 상단 우측 */
+.potomon-invite-toast {
+  position: fixed;
+  top: 1rem;
+  right: 1rem;
+  z-index: 90;
+  width: min(360px, calc(100vw - 1.5rem));
+  padding: 0.85rem 0.95rem;
+  border-radius: 12px;
+  background: var(--elevated);
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line-strong));
+  box-shadow: var(--shadow), 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.potomon-invite-toast[hidden] { display: none !important; }
+.potomon-invite-toast-title {
+  font-size: 0.84rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+}
+.potomon-invite-toast-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.74rem;
+  color: var(--text-2);
+}
+.potomon-invite-toast-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  color: var(--warn, #d4a017);
+}
+.potomon-invite-toast-actions {
+  display: flex;
+  gap: 0.4rem;
+  justify-content: flex-end;
+}
+.potomon-invite-toast-actions .primary,
+.potomon-invite-toast-actions .ghost {
+  min-width: 64px;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 0.78rem;
+}
+/* 도전 알람이 떠 있으면 일반 토스트는 그 아래로 */
+body:has(.potomon-invite-toast:not([hidden])) .toast-host {
+  top: calc(1rem + 7.5rem);
 }
 
 .toast-ok {

@@ -842,13 +842,14 @@
 .pt-chat-form.hidden { display: none !important; }
 .pt-chat-form .pt-input { flex: 1; min-width: 0; }
 
-/* 토스트 · 떠다니는 사탕 */
+/* 토스트 · 떠다니는 사탕 — 상단 우측(다른 작업 중에도 보이게) */
 .pt-toast {
   position: fixed;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
-  max-width: 80vw;
+  top: 1rem;
+  right: 1rem;
+  left: auto;
+  bottom: auto;
+  max-width: min(360px, calc(100vw - 1.5rem));
   box-sizing: border-box;
   background: var(--elevated);
   border: 1px solid var(--line-strong);
@@ -858,7 +859,10 @@
   font-size: 13px;
   line-height: 1.5;
   word-break: keep-all;
-  z-index: 50;
+  z-index: 85;
+}
+body:has(.potomon-invite-toast:not([hidden])) .pt-toast {
+  top: calc(1rem + 7.5rem);
 }
 .pt-candy-layer { position: fixed; inset: 0; pointer-events: none; z-index: 40; }
 .potomon-stage .pt-candy {

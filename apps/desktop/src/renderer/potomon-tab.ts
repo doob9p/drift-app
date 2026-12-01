@@ -949,31 +949,119 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
     battleView.setBattle(st.battle);
   }
 
-  // 대전 중 알림 배너 (초대·도전 대기)
+  // 대전 중 알림 배너 (초대·도전 대기).
+  // until 이 지나면 화면에서 바로 지운다 — 릴레이 타임아웃 이벤트만 기다리면
+  // 0초에 멈춰 busy(도전 버튼 잠금)가 풀리지 않는 경우가 있다.
+  let bannerTimer: ReturnType<typeof setInterval> | null = null;
+  const clearBannerTimer = () => {
+    if (bannerTimer) { clearInterval(bannerTimer); bannerTimer = null; }
+  };
+
+  function dismissInvite(opts?: { respond?: boolean; toast?: string }) {
+    if (!st.invite) return;
+    st.invite = null;
+    clearBannerTimer();
+    if (opts?.respond !== false) void bridge.act("respond", false);
+    if (opts?.toast) flash(opts.toast);
+  }
+
+  function dismissOutgoing(opts?: { leave?: boolean; toast?: string }) {
+    if (!st.outgoing) return;
+    st.outgoing = null;
+    clearBannerTimer();
+    if (opts?.leave !== false) void bridge.leave();
+    if (opts?.toast) flash(opts.toast);
+  }
+
   function renderBanner() {
+    clearBannerTimer();
+
+    if (st.invite && Date.now() >= st.invite.until) {
+      dismissInvite({ toast: "도전 유효시간이 지났습니다" });
+    }
+    if (st.outgoing && Date.now() >= st.outgoing.until) {
+      dismissOutgoing({ toast: "상대가 시간 안에 답하지 않았습니다" });
+    }
+
     if (st.invite) {
       const inv = st.invite;
       const left = h("span", { cls: "pt-countdown" });
-      const tick = () => { left.textContent = `${Math.max(0, Math.ceil((inv.until - Date.now()) / 1000))}초`; };
+      const tick = () => {
+        const secs = Math.ceil((inv.until - Date.now()) / 1000);
+        if (secs <= 0) {
+          dismissInvite({ toast: "도전 유효시간이 지났습니다" });
+          render();
+          return;
+        }
+        left.textContent = `${secs}초`;
+      };
       tick();
-      const timer = setInterval(tick, 500);
+      bannerTimer = setInterval(tick, 250);
       banner.replaceChildren(
         h("div", { cls: "pt-banner-text", text: `${inv.fromName} 님이 ${inv.size}마리 대전을 신청했어요` }),
         left,
-        h("button", { cls: "primary pt-btn-sm", text: "수락", on: { click: async () => { clearInterval(timer); await run(bridge.act("respond", true)); } } }),
-        h("button", { cls: "ghost pt-btn-sm", text: "거절", on: { click: async () => { clearInterval(timer); await bridge.act("respond", false); } } }),
+        h("button", {
+          cls: "primary pt-btn-sm", text: "수락",
+          on: {
+            click: async () => {
+              // 응답 전에 배너·busy 를 먼저 푼다 (Patchbay 와 동일)
+              st.invite = null;
+              clearBannerTimer();
+              render();
+              await run(bridge.act("respond", true));
+            },
+          },
+        }),
+        h("button", {
+          cls: "ghost pt-btn-sm", text: "거절",
+          on: {
+            click: async () => {
+              st.invite = null;
+              clearBannerTimer();
+              render();
+              await bridge.act("respond", false);
+            },
+          },
+        }),
       );
       banner.classList.remove("hidden");
       return;
     }
+
     if (st.outgoing) {
+      const out = st.outgoing;
+      const left = h("span", { cls: "pt-countdown" });
+      const tick = () => {
+        const secs = Math.ceil((out.until - Date.now()) / 1000);
+        if (secs <= 0) {
+          dismissOutgoing({ toast: "상대가 시간 안에 답하지 않았습니다" });
+          render();
+          return;
+        }
+        left.textContent = `${secs}초`;
+      };
+      tick();
+      bannerTimer = setInterval(tick, 250);
       banner.replaceChildren(
-        h("div", { cls: "pt-banner-text", text: `${st.outgoing.foeName} 님의 답을 기다리는 중…` }),
-        h("button", { cls: "ghost pt-btn-sm", text: "도전 취소", on: { click: () => bridge.leave() } }),
+        h("div", { cls: "pt-banner-text", text: `${out.foeName} 님의 답을 기다리는 중…` }),
+        left,
+        h("button", {
+          cls: "ghost pt-btn-sm", text: "도전 취소",
+          on: {
+            click: () => {
+              st.outgoing = null;
+              clearBannerTimer();
+              render();
+              void bridge.leave();
+            },
+          },
+        }),
       );
       banner.classList.remove("hidden");
       return;
     }
+
+    banner.replaceChildren();
     banner.classList.add("hidden");
   }
 

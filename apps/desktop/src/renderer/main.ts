@@ -575,6 +575,17 @@ app.innerHTML = `
   <div class="mention-menu hidden" id="mention-menu" role="listbox"></div>
 
   <div class="toast-host" id="toast-host" aria-live="polite"></div>
+  <div class="potomon-invite-toast" id="potomon-invite-toast" hidden role="alertdialog" aria-live="assertive">
+    <div class="potomon-invite-toast-title" data-invite-title></div>
+    <div class="potomon-invite-toast-meta">
+      <span data-invite-size></span>
+      <span class="potomon-invite-toast-count" data-invite-count></span>
+    </div>
+    <div class="potomon-invite-toast-actions">
+      <button type="button" class="ghost" data-invite-decline>거절</button>
+      <button type="button" class="primary" data-invite-accept>수락</button>
+    </div>
+  </div>
 
   <div
     class="modal-backdrop hidden"
@@ -3639,6 +3650,9 @@ board = createBoardPane(els.boardStage, {
     setNav("projects");
     projectsRail?.highlightPath(card.cwd);
   },
+  onClaudeInsertFiles(cardId, files) {
+    void insertPathsIntoClaude(cardId, files);
+  },
   onToggleBroadcast() {
     toggleBroadcastInput();
   },
@@ -4822,6 +4836,72 @@ function setPotomonInviteBadge(on: boolean): void {
   badge.classList.toggle("hidden", !on);
   badge.setAttribute("aria-hidden", on ? "false" : "true");
 }
+
+/** 상단 우측 도전 알람 — 게임 창을 안 보고 있어도 수락·거절 가능 */
+const potomonInviteToast = document.getElementById("potomon-invite-toast")!;
+const potomonInviteTitle = potomonInviteToast.querySelector("[data-invite-title]") as HTMLElement;
+const potomonInviteSize = potomonInviteToast.querySelector("[data-invite-size]") as HTMLElement;
+const potomonInviteCount = potomonInviteToast.querySelector("[data-invite-count]") as HTMLElement;
+let potomonInviteUntil = 0;
+let potomonInviteTick: ReturnType<typeof setInterval> | null = null;
+
+function clearPotomonInviteTick() {
+  if (potomonInviteTick) {
+    clearInterval(potomonInviteTick);
+    potomonInviteTick = null;
+  }
+}
+
+function hidePotomonInviteToast() {
+  clearPotomonInviteTick();
+  potomonInviteUntil = 0;
+  potomonInviteToast.hidden = true;
+}
+
+function tickPotomonInviteToast() {
+  const secs = Math.ceil((potomonInviteUntil - Date.now()) / 1000);
+  if (secs <= 0) {
+    hidePotomonInviteToast();
+    return;
+  }
+  potomonInviteCount.textContent = `${secs}초`;
+}
+
+function showPotomonInviteToast(data: {
+  fromName?: string;
+  size?: number;
+  until?: number;
+} | null) {
+  if (!data) {
+    hidePotomonInviteToast();
+    return;
+  }
+  const until = Number(data.until) || Date.now() + 60_000;
+  if (Date.now() >= until) {
+    hidePotomonInviteToast();
+    return;
+  }
+  potomonInviteUntil = until;
+  potomonInviteTitle.textContent = `${data.fromName ?? "상대"} 님이 대전을 신청했어요`;
+  potomonInviteSize.textContent = `${Math.max(1, Number(data.size) || 1)}마리`;
+  tickPotomonInviteToast();
+  potomonInviteToast.hidden = false;
+  clearPotomonInviteTick();
+  potomonInviteTick = setInterval(tickPotomonInviteToast, 250);
+}
+
+potomonInviteToast.querySelector("[data-invite-accept]")!.addEventListener("click", async () => {
+  hidePotomonInviteToast();
+  setPotomonInviteBadge(false);
+  if (isPotomonUnlocked() && !potomonPcHidden) gameWindow.open();
+  const r = await window.cursorTerm.potomon.act("respond", true);
+  if (r?.error) showToast(String(r.error), "error");
+});
+potomonInviteToast.querySelector("[data-invite-decline]")!.addEventListener("click", () => {
+  hidePotomonInviteToast();
+  setPotomonInviteBadge(false);
+  void window.cursorTerm.potomon.act("respond", false);
+});
 /** 허브 ↔ 대전 창 보드 좌표 연결선 */
 let potomonBattleLinkSvg: SVGSVGElement | null = null;
 function ensurePotomonBattleLinkSvg(): SVGSVGElement | null {
@@ -4967,8 +5047,9 @@ window.cursorTerm.potomon.onEvent((ev, data) => {
   }
   if (ev !== "potomon:invite") return;
   setPotomonInviteBadge(!!data);
-  // 메뉴 버튼이 없으니 도전 신청이 오면 게임 창을 열어 수락·거절할 수 있게 한다
-  if (data && isPotomonUnlocked() && !potomonPcHidden) gameWindow.open();
+  showPotomonInviteToast(data);
+  // 상단 우측 알람에서 바로 응답 가능 — 창은 강제 오픈하지 않음(다른 작업 방해 ↓)
+  // 수락 시에만 게임 창을 연다(위 accept 핸들러).
 });
 
 function setNav(id: NavId): void {
@@ -6589,6 +6670,40 @@ function shellQuote(filePath: string): string {
   }
   if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(filePath)) return filePath;
   return `'${filePath.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Resolve File objects to absolute paths (Electron webUtils). */
+function absolutePathsFromFiles(files: File[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const file of files) {
+    const p = api.getPathForFile(file).trim();
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    out.push(p);
+  }
+  return out;
+}
+
+/** Insert quoted absolute paths into a Claude card's prompt (no Enter). */
+async function insertPathsIntoClaude(
+  cardId: string,
+  files: File[]
+): Promise<void> {
+  const card = board.findCard(cardId);
+  if (!card || card.kind !== "claude") return;
+  const paths = absolutePathsFromFiles(files);
+  if (!paths.length) {
+    showToast(t("claude.attach.none"), "error");
+    return;
+  }
+  const payload = `${paths.map(shellQuote).join(" ")} `;
+  await api.writeTerminal(card.tabId, payload);
+  const tab = state.tabs.get(card.tabId);
+  if (tab) {
+    activateTab(tab.id);
+    tab.term.focus();
+  }
 }
 
 /**

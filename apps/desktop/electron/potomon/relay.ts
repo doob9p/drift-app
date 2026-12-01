@@ -236,6 +236,8 @@ function createRelay(sock, deps, notify) {
     },
     async respond(accept, team) {
       const inv = pendingInvite; pendingInvite = null;
+      // 배너·상단 알람·레일 뱃지가 바로 내려가게 — 응답 직후 invite 를 비운다
+      notify('potomon:invite', null);
       if (!inv) return { error: '받은 도전이 없습니다' };
       if (!accept || !validTeam(team, deps) || !validTeam(inv.team, deps)) return ask('ptm:answer', { id: inv.id, accept: false });
       const nonce = randomNonce();
