@@ -27,6 +27,7 @@ import {
   type BoardFirefliesOptions,
 } from "./board-fireflies.js";
 import type {
+  ArtifactCard,
   BoardCamera,
   BoardCard,
   BoardFocus,
@@ -40,14 +41,20 @@ import type {
   FlowCardRunStatus,
   FlowCardStepState,
   FlowInspectCard,
+  JournalCard,
   PromptCard,
   PromptRunStatus,
   TerminalCard,
 } from "./board-types.js";
+import { basenamePath, renderArtifactHtml } from "./artifact-preview.js";
+import { renderMarkdown } from "./markdown.js";
 import { CURSOR_API_UI_ENABLED } from "./feature-flags.js";
 
 /** Extensible overflow actions on each terminal card (⋯ menu). */
-export type TerminalOverflowAction = "open-cursor" | "add-prompt";
+export type TerminalOverflowAction =
+  | "open-claude"
+  | "open-cursor"
+  | "add-prompt";
 
 /** Overflow actions on Claude cards. */
 export type ClaudeOverflowAction = "send-to" | "worktree";
@@ -59,6 +66,17 @@ export type BoardPaneHandlers = {
   onClosePrompt: (cardId: string) => void;
   onCloseFlow: (cardId: string) => void;
   onCloseFlowInspect: (cardId: string) => void;
+  onCloseArtifact: (cardId: string) => void;
+  /** Open the pinned file in the main editor. */
+  onArtifactOpenEditor: (cardId: string) => void;
+  /** Reload file bytes into the sticky preview. */
+  onArtifactRefresh: (cardId: string) => void;
+  onCloseJournal: (cardId: string) => void;
+  /** Debounced body/title edits from the journal card. */
+  onJournalChange: (
+    cardId: string,
+    patch: { title?: string; body?: string }
+  ) => void;
   onToggleMinimize: (cardId: string) => void;
   onPromptSend: (cardId: string) => void;
   onPromptInputKeydown: (cardId: string, e: KeyboardEvent) => void;
@@ -69,6 +87,8 @@ export type BoardPaneHandlers = {
     tabId: string,
     action: TerminalOverflowAction
   ) => void;
+  /** Live PTY cwd for soft terminal↔Claude path links. */
+  getTabCwd?: (tabId: string) => string | null | undefined;
   onClaudeOverflowAction: (
     cardId: string,
     action: ClaudeOverflowAction
@@ -340,6 +360,11 @@ const TERMINAL_OVERFLOW_ITEMS: Array<{
   labelKey: string;
   icon: (size?: number) => string;
 }> = [
+  {
+    id: "open-claude",
+    labelKey: "board.menu.openClaude",
+    icon: icons.bot,
+  },
   ...(CURSOR_API_UI_ENABLED
     ? ([
         {
@@ -410,6 +435,42 @@ export type BoardPane = {
     title: string;
     steps?: FlowCardStepState[];
   }) => FlowCard;
+  /** Pin a file as a sticky artifact card on the board. */
+  addArtifact: (input: {
+    path: string;
+    title?: string;
+    sourceCardId?: string;
+    sourceTabId?: string;
+    x?: number;
+    y?: number;
+    w?: number;
+    h?: number;
+    activate?: boolean;
+  }) => ArtifactCard;
+  setArtifactContent: (
+    cardId: string,
+    content: string,
+    opts?: { error?: string }
+  ) => void;
+  findArtifactByPath: (path: string) => ArtifactCard | undefined;
+  /** Open or focus a journal memo card on the board. */
+  addJournal: (input: {
+    noteId: string;
+    title: string;
+    date: string;
+    noteKind?: "memo" | "summary";
+    body?: string;
+    x?: number;
+    y?: number;
+    w?: number;
+    h?: number;
+    activate?: boolean;
+  }) => JournalCard;
+  setJournalContent: (
+    cardId: string,
+    content: { title?: string; body?: string; date?: string; noteKind?: "memo" | "summary" }
+  ) => void;
+  findJournalByNoteId: (noteId: string) => JournalCard | undefined;
   updateFlowCard: (
     cardId: string,
     patch: Partial<
@@ -471,6 +532,8 @@ export type BoardPane = {
   fitOpenTerminals: () => void;
   /** Sync broadcast mode + member tab ids onto card chrome. */
   syncBroadcastUi: (active: boolean, memberTabIds: Iterable<string>) => void;
+  /** Redraw soft links (e.g. after terminal cwd changes). */
+  refreshLinks: () => void;
 };
 
 function uid(prefix: string): string {
@@ -487,6 +550,10 @@ const FLOW_W = 520;
 const FLOW_H = 220;
 const FLOW_INSPECT_W = 360;
 const FLOW_INSPECT_H = 420;
+const ARTIFACT_W = 380;
+const ARTIFACT_H = 440;
+const JOURNAL_W = 420;
+const JOURNAL_H = 520;
 const CHIP_W = 200;
 const CHIP_H = 36;
 export const MAX_PROMPT_SUBS = 4;
@@ -514,6 +581,12 @@ function cardScrollSurface(target: Element): HTMLElement | null {
   if (flowOut instanceof HTMLElement) return flowOut;
   const flowInspect = target.closest(".flow-inspect-body");
   if (flowInspect instanceof HTMLElement) return flowInspect;
+  const artifactBody = target.closest(".artifact-body");
+  if (artifactBody instanceof HTMLElement) return artifactBody;
+  const journalEdit = target.closest(".journal-editor");
+  if (journalEdit instanceof HTMLElement) return journalEdit;
+  const journalPreview = target.closest(".journal-preview");
+  if (journalPreview instanceof HTMLElement) return journalPreview;
   const thread = target.closest(".board-prompt-thread");
   if (thread instanceof HTMLElement) return thread;
   // 보드 위 게임 창: 포커스된 창의 본문만 스크롤 (카드와 같은 규칙)
@@ -569,7 +642,14 @@ function isTypingTarget(el: EventTarget | null): boolean {
 }
 
 function cardTitle(card: BoardCard): string {
-  if (card.kind === "terminal" || card.kind === "claude") return card.title;
+  if (
+    card.kind === "terminal" ||
+    card.kind === "claude" ||
+    card.kind === "artifact" ||
+    card.kind === "journal"
+  ) {
+    return card.title;
+  }
   if (card.kind === "flow" || card.kind === "flowInspect") {
     return card.title || "Flow";
   }
@@ -578,12 +658,35 @@ function cardTitle(card: BoardCard): string {
 
 function cardSize(card: BoardCard): { w: number; h: number } {
   if (
-    (card.kind === "terminal" || card.kind === "claude") &&
-    card.minimized
+    ((card.kind === "terminal" || card.kind === "claude") &&
+      card.minimized) ||
+    (card.kind === "artifact" && card.minimized) ||
+    (card.kind === "journal" && card.minimized)
   ) {
     return { w: CHIP_W, h: CHIP_H };
   }
   return { w: card.w, h: card.h };
+}
+
+function isMinimizedCard(card: BoardCard): boolean {
+  return (
+    (isPtyCard(card) && Boolean(card.minimized)) ||
+    (card.kind === "artifact" && Boolean(card.minimized)) ||
+    (card.kind === "journal" && Boolean(card.minimized))
+  );
+}
+
+function normalizeCwdKey(cwd: string): string {
+  return cwd.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+}
+
+function normalizeArtifactPath(path: string): string {
+  return path.replace(/\\/g, "/");
+}
+
+function sameCwdPath(a?: string | null, b?: string | null): boolean {
+  if (!a || !b) return false;
+  return normalizeCwdKey(a) === normalizeCwdKey(b);
 }
 
 function shortPathLabel(cwd: string): string {
@@ -695,7 +798,7 @@ export function createBoardPane(
         requestAddPrompt(tabId);
         return;
       }
-      if (action === "open-cursor") {
+      if (action === "open-claude" || action === "open-cursor") {
         handlers.onTerminalOverflowAction(tabId, action);
       }
     });
@@ -933,7 +1036,7 @@ export function createBoardPane(
     x2: number,
     y2: number,
     active: boolean,
-    kind: "term" | "sub"
+    kind: "term" | "sub" | "cwd"
   ): void {
     const dx = Math.max(48, Math.abs(x2 - x1) * 0.45);
     const dy = Math.max(48, Math.abs(y2 - y1) * 0.45);
@@ -942,12 +1045,19 @@ export function createBoardPane(
     const c1y = horizontal ? y1 : y1 + Math.sign(y2 - y1 || 1) * dy;
     const c2x = horizontal ? x2 - Math.sign(x2 - x1 || 1) * dx : x2;
     const c2y = horizontal ? y2 : y2 - Math.sign(y2 - y1 || 1) * dy;
-    const base = kind === "sub" ? "board-link board-link-sub" : "board-link";
+    const base =
+      kind === "sub"
+        ? "board-link board-link-sub"
+        : kind === "cwd"
+          ? "board-link board-link-cwd"
+          : "board-link";
     const cls = active ? `${base} is-active` : base;
+    const dotExtra =
+      kind === "sub" ? " is-sub" : kind === "cwd" ? " is-cwd" : "";
     parts.push(
       `<path class="${cls}" d="M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}" />`,
-      `<circle class="board-link-dot${active ? " is-active" : ""}${kind === "sub" ? " is-sub" : ""}" cx="${x1}" cy="${y1}" r="3.5" />`,
-      `<circle class="board-link-dot${active ? " is-active" : ""}${kind === "sub" ? " is-sub" : ""}" cx="${x2}" cy="${y2}" r="3.5" />`
+      `<circle class="board-link-dot${active ? " is-active" : ""}${dotExtra}" cx="${x1}" cy="${y1}" r="3.5" />`,
+      `<circle class="board-link-dot${active ? " is-active" : ""}${dotExtra}" cx="${x2}" cy="${y2}" r="3.5" />`
     );
   }
 
@@ -956,10 +1066,124 @@ export function createBoardPane(
     from: BoardCard,
     to: BoardCard,
     active: boolean,
-    kind: "term" | "sub"
+    kind: "term" | "sub" | "cwd"
   ): void {
     const { x1, y1, x2, y2 } = linkAnchors(from, to);
     pushBezierPath(parts, x1, y1, x2, y2, active, kind);
+  }
+
+  function cwdForPtyCard(card: BoardCard): string | null {
+    if (card.kind === "terminal") {
+      return handlers.getTabCwd?.(card.tabId) || null;
+    }
+    if (card.kind === "claude") return card.cwd || null;
+    return null;
+  }
+
+  /** Soft partners for a terminal/Claude card (same cwd, opposite kind). */
+  function findCwdPartners(card: BoardCard): Array<TerminalCard | ClaudeCard> {
+    const cwd = cwdForPtyCard(card);
+    if (!cwd) return [];
+    if (card.kind === "terminal") {
+      return cards.filter(
+        (c): c is ClaudeCard =>
+          c.kind === "claude" && sameCwdPath(c.cwd, cwd)
+      );
+    }
+    if (card.kind === "claude") {
+      return cards.filter(
+        (c): c is TerminalCard =>
+          c.kind === "terminal" &&
+          sameCwdPath(handlers.getTabCwd?.(c.tabId), cwd)
+      );
+    }
+    return [];
+  }
+
+  function cwdPairIds(focusCardId: string | undefined): Set<string> {
+    const linked = new Set<string>();
+    if (!focusCardId) return linked;
+    const focused = cards.find((c) => c.id === focusCardId);
+    if (!focused) return linked;
+    for (const p of findCwdPartners(focused)) linked.add(p.id);
+    return linked;
+  }
+
+  /** Show/hide the gather button when a soft path pair exists. */
+  function syncCwdPairChrome(): void {
+    for (const card of cards) {
+      if (card.kind !== "terminal" && card.kind !== "claude") continue;
+      const el = cardEls.get(card.id);
+      if (!el) continue;
+      const hasPair = findCwdPartners(card).length > 0;
+      el.classList.toggle("has-cwd-pair", hasPair);
+      const btn = el.querySelector(
+        "[data-cwd-gather]"
+      ) as HTMLButtonElement | null;
+      if (btn) {
+        btn.disabled = !hasPair;
+        btn.title = t("board.gatherCwdPair.tip");
+        btn.setAttribute("aria-label", t("board.gatherCwdPair"));
+      }
+    }
+  }
+
+  /**
+   * Explicit gather: keep the source card, line partners to its right.
+   * Does not run on plain card click — only the gather button.
+   */
+  function gatherCwdPair(cardId: string): void {
+    const source = cards.find((c) => c.id === cardId);
+    if (!source || (source.kind !== "terminal" && source.kind !== "claude")) {
+      return;
+    }
+    const partners = findCwdPartners(source);
+    if (!partners.length) return;
+
+    const group: BoardCard[] = [source, ...partners];
+    for (const c of group) {
+      if ("minimized" in c && c.minimized) c.minimized = false;
+    }
+
+    const gap = 28;
+    const anchor = source;
+    let x = anchor.x + anchor.w + gap;
+    const y = anchor.y;
+    for (const partner of partners) {
+      partner.x = x;
+      partner.y = y;
+      clampCardInWorld(partner);
+      partner.z = nextZ();
+      layoutCard(partner);
+      x = partner.x + partner.w + gap;
+    }
+
+    clampCardInWorld(anchor);
+    layoutCard(anchor);
+    bringToFront(anchor.id);
+    for (const p of partners) bringToFront(p.id);
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const c of group) {
+      const r = cardRect(c);
+      minX = Math.min(minX, r.x);
+      minY = Math.min(minY, r.y);
+      maxX = Math.max(maxX, r.x + r.w);
+      maxY = Math.max(maxY, r.y + r.h);
+    }
+    centerCameraOnWorld((minX + maxX) / 2, (minY + maxY) / 2);
+
+    setFocus({ kind: source.kind, cardId: source.id, tabId: source.tabId });
+    syncCwdPairChrome();
+    updateLinks();
+    markMinimapDirty();
+    schedulePersist();
+    root.dispatchEvent(
+      new CustomEvent("board:refit-terminals", { bubbles: true })
+    );
   }
 
   /** World-space anchor on a flow step node (bottom-center), for inspect links. */
@@ -1066,6 +1290,37 @@ export function createBoardPane(
           )
         );
       pushFlowInspectLink(parts, flow, inspect, active);
+    }
+    // Soft path links: local terminal cwd ↔ Claude session cwd.
+    for (const term of cards) {
+      if (term.kind !== "terminal" || term.minimized) continue;
+      const cwd = handlers.getTabCwd?.(term.tabId);
+      if (!cwd) continue;
+      for (const claude of cards) {
+        if (claude.kind !== "claude" || claude.minimized) continue;
+        if (!sameCwdPath(claude.cwd, cwd)) continue;
+        const active =
+          focus?.cardId === term.id ||
+          focus?.cardId === claude.id ||
+          (focus?.tabId === term.tabId && focus.kind === "terminal") ||
+          (focus?.tabId === claude.tabId && focus.kind === "claude");
+        pushBezierLink(parts, term, claude, active, "cwd");
+      }
+    }
+    // Artifact sticky → source Claude/terminal card.
+    for (const art of cards) {
+      if (art.kind !== "artifact" || art.minimized || !art.sourceCardId) continue;
+      const source = cards.find((c) => c.id === art.sourceCardId);
+      if (!source) continue;
+      if (
+        (source.kind === "terminal" || source.kind === "claude") &&
+        source.minimized
+      ) {
+        continue;
+      }
+      const active =
+        focus?.cardId === art.id || focus?.cardId === source.id;
+      pushBezierLink(parts, source, art, active, "cwd");
     }
     linksSvg.innerHTML = parts.join("");
   }
@@ -1225,9 +1480,10 @@ export function createBoardPane(
     for (const card of cards) {
       const { w, h } = cardSize(card);
       const node = document.createElement("div");
+      const chip = isMinimizedCard(card);
       node.className = `board-minimap-card board-minimap-card-${card.kind}${
         focus?.cardId === card.id ? " is-focused" : ""
-      }${isPtyCard(card) && card.minimized ? " is-chip" : ""}`;
+      }${chip ? " is-chip" : ""}`;
       node.dataset.cardId = card.id;
       node.style.left = `${ox + (card.x - WORLD.x) * scale}px`;
       node.style.top = `${oy + (card.y - WORLD.y) * scale}px`;
@@ -1660,11 +1916,14 @@ export function createBoardPane(
     // Any focus (click, chord, minimap, chrome) must raise the card above
     // siblings — otherwise a rear window can be "focused" while still buried.
     if (next?.cardId) bringToFront(next.cardId);
+    const pairIds = cwdPairIds(next?.cardId);
     for (const [id, el] of cardEls) {
       el.classList.toggle("is-focused", Boolean(next && next.cardId === id));
+      el.classList.toggle("is-cwd-pair", pairIds.has(id));
     }
     if (broadcastActive) syncBroadcastUi(true, broadcastMembers);
     syncAddPromptEnabled();
+    syncCwdPairChrome();
     updateLinks();
     updateMinimap();
     handlers.onFocus(next);
@@ -1699,6 +1958,14 @@ export function createBoardPane(
       setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
     } else if (card.kind === "prompt") {
       setFocus({ kind: "prompt", cardId: card.id, tabId: card.tabId });
+    } else if (card.kind === "artifact") {
+      setFocus({
+        kind: "artifact",
+        cardId: card.id,
+        tabId: card.sourceTabId,
+      });
+    } else if (card.kind === "journal") {
+      setFocus({ kind: "journal", cardId: card.id });
     } else if (card.kind === "flowInspect") {
       setFocus({ kind: "flowInspect", cardId: card.id });
     } else {
@@ -1788,6 +2055,14 @@ export function createBoardPane(
       setFocus({ kind: "flow", cardId: best.id });
     } else if (best.kind === "flowInspect") {
       setFocus({ kind: "flowInspect", cardId: best.id });
+    } else if (best.kind === "artifact") {
+      setFocus({
+        kind: "artifact",
+        cardId: best.id,
+        tabId: best.sourceTabId,
+      });
+    } else if (best.kind === "journal") {
+      setFocus({ kind: "journal", cardId: best.id });
     } else {
       setFocus({ kind: best.kind, cardId: best.id, tabId: best.tabId });
     }
@@ -1807,7 +2082,7 @@ export function createBoardPane(
   function layoutCard(card: BoardCard): void {
     const el = cardEls.get(card.id);
     if (!el) return;
-    const minimized = isPtyCard(card) && Boolean(card.minimized);
+    const minimized = isMinimizedCard(card);
     const w = minimized ? CHIP_W : card.w;
     const h = minimized ? CHIP_H : card.h;
     el.style.transform = `translate(${card.x}px, ${card.y}px)`;
@@ -1815,7 +2090,11 @@ export function createBoardPane(
     el.style.height = `${h}px`;
     el.style.zIndex = String(card.z);
     el.classList.toggle("is-minimized", minimized);
-    if (isPtyCard(card)) {
+    if (
+      isPtyCard(card) ||
+      card.kind === "artifact" ||
+      card.kind === "journal"
+    ) {
       const minBtn = el.querySelector(
         ".board-card-min"
       ) as HTMLButtonElement | null;
@@ -1824,7 +2103,7 @@ export function createBoardPane(
         minBtn.title = label;
         minBtn.setAttribute("aria-label", label);
       }
-      syncAddPromptEnabled();
+      if (isPtyCard(card)) syncAddPromptEnabled();
     }
     updateLinks();
   }
@@ -1872,7 +2151,9 @@ export function createBoardPane(
     };
 
     head.addEventListener("pointerdown", (e) => {
-      if ((e.target as HTMLElement).closest("button")) return;
+      if ((e.target as HTMLElement).closest("button, input, textarea, select")) {
+        return;
+      }
       if (spaceHeld || e.button === 1) return;
       const card = cards.find((c) => c.id === cardId);
       if (!card) return;
@@ -1883,6 +2164,14 @@ export function createBoardPane(
         setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
       } else if (card.kind === "prompt") {
         setFocus({ kind: "prompt", cardId: card.id, tabId: card.tabId });
+      } else if (card.kind === "artifact") {
+        setFocus({
+          kind: "artifact",
+          cardId: card.id,
+          tabId: card.sourceTabId,
+        });
+      } else if (card.kind === "journal") {
+        setFocus({ kind: "journal", cardId: card.id });
       } else if (card.kind === "flowInspect") {
         setFocus({ kind: "flowInspect", cardId: card.id });
       } else {
@@ -1907,6 +2196,8 @@ export function createBoardPane(
     if (card.kind === "prompt") return { minW: 300, minH: 280 };
     if (card.kind === "flow") return { minW: 360, minH: 180 };
     if (card.kind === "flowInspect") return { minW: 280, minH: 220 };
+    if (card.kind === "artifact") return { minW: 260, minH: 200 };
+    if (card.kind === "journal") return { minW: 300, minH: 260 };
     return { minW: 280, minH: 200 };
   }
 
@@ -2016,7 +2307,9 @@ export function createBoardPane(
       const onMove = (e: PointerEvent) => {
         if (!resizing) return;
         const card = cards.find((c) => c.id === cardId);
-        if (!card || (isPtyCard(card) && card.minimized)) return;
+        if (!card || isMinimizedCard(card)) {
+          return;
+        }
         const { minW, minH } = cardMinSize(card);
         let dx = (e.clientX - startX) / camera.zoom;
         let dy = (e.clientY - startY) / camera.zoom;
@@ -2113,7 +2406,9 @@ export function createBoardPane(
 
       handle.addEventListener("pointerdown", (e) => {
         const card = cards.find((c) => c.id === cardId);
-        if (!card || (isPtyCard(card) && card.minimized)) return;
+        if (!card || isMinimizedCard(card)) {
+          return;
+        }
         if (e.button !== 0) return;
         resizing = true;
         startX = e.clientX;
@@ -2149,6 +2444,7 @@ export function createBoardPane(
         <span class="board-card-title"></span>
         <span class="board-card-broadcast-badge is-hidden" data-broadcast-badge aria-hidden="true"></span>
         <div class="board-card-actions">
+          <button type="button" class="icon ghost board-card-gather" data-cwd-gather data-i18n-title="board.gatherCwdPair" title="${t("board.gatherCwdPair.tip")}" aria-label="${t("board.gatherCwdPair")}">${icons.gatherPair(13)}</button>
           ${
             TERMINAL_OVERFLOW_ITEMS.length
               ? `<button type="button" class="icon ghost board-card-more" data-i18n-title="board.menu.more" title="${t("board.menu.more")}" aria-label="${t("board.menu.more")}" aria-haspopup="menu">${icons.more(13)}</button>`
@@ -2175,6 +2471,11 @@ export function createBoardPane(
       e.preventDefault();
       e.stopPropagation();
       handlers.onToggleBroadcastMember(card.tabId);
+    });
+    el.querySelector("[data-cwd-gather]")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      gatherCwdPair(card.id);
     });
     el.querySelector(".board-card-more")?.addEventListener("click", (e) => {
       e.preventDefault();
@@ -2556,6 +2857,7 @@ export function createBoardPane(
         <span class="claude-usage" data-claude-usage aria-live="polite"></span>
         <span class="board-card-status is-hidden" data-claude-status data-status="idle"></span>
         <div class="board-card-actions">
+          <button type="button" class="icon ghost board-card-gather" data-cwd-gather data-i18n-title="board.gatherCwdPair" title="${t("board.gatherCwdPair.tip")}" aria-label="${t("board.gatherCwdPair")}">${icons.gatherPair(13)}</button>
           <button type="button" class="icon ghost board-card-more" data-i18n-title="board.menu.more" title="${t("board.menu.more")}" aria-label="${t("board.menu.more")}" aria-haspopup="menu">${icons.more(13)}</button>
           <button type="button" class="icon ghost board-card-min" data-i18n-title="board.minimize" title="Minimize">${icons.chevronDown(12)}</button>
           <button type="button" class="icon ghost board-card-close" data-i18n-title="board.close" title="Close">×</button>
@@ -2666,7 +2968,7 @@ export function createBoardPane(
       // Chrome chips handle their own pointerdown (stopPropagation).
       if (
         (e.target as HTMLElement).closest(
-          "[data-claude-chrome], .board-card-more, [data-claude-project]"
+          "[data-claude-chrome], .board-card-more, [data-cwd-gather], [data-claude-project]"
         )
       ) {
         return;
@@ -2712,6 +3014,11 @@ export function createBoardPane(
           openClaudeModelMenu(btn, live)
         )
     );
+    el.querySelector("[data-cwd-gather]")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      gatherCwdPair(card.id);
+    });
     el.querySelector(".board-card-more")!.addEventListener(
       "pointerdown",
       (e) => {
@@ -3438,6 +3745,211 @@ export function createBoardPane(
     return el;
   }
 
+  function paintArtifactBody(
+    el: HTMLElement,
+    card: ArtifactCard,
+    content: string,
+    error?: string
+  ): void {
+    const body = el.querySelector(".artifact-body") as HTMLElement | null;
+    if (!body) return;
+    if (error) {
+      body.innerHTML = `<p class="artifact-error">${escapeArtifactText(error)}</p>`;
+      return;
+    }
+    body.innerHTML = renderArtifactHtml(card.path, content);
+  }
+
+  function escapeArtifactText(s: string): string {
+    return s
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+  }
+
+  function buildArtifactCard(card: ArtifactCard): HTMLElement {
+    const el = document.createElement("article");
+    el.className = "board-card board-card-artifact";
+    el.tabIndex = -1;
+    el.dataset.cardId = card.id;
+    el.dataset.artifactPath = card.path;
+    el.innerHTML = `
+      <header class="board-card-head">
+        <span class="board-card-ico" aria-hidden="true">${icons.stickyNote(13)}</span>
+        <span class="board-card-title"></span>
+        <div class="board-card-actions">
+          <button type="button" class="icon ghost board-card-refresh" data-i18n-title="board.artifactRefresh" title="${t("board.artifactRefresh")}" aria-label="${t("board.artifactRefresh")}">${icons.refresh(12)}</button>
+          <button type="button" class="icon ghost board-card-open-editor" data-i18n-title="board.artifactOpenEditor" title="${t("board.artifactOpenEditor")}" aria-label="${t("board.artifactOpenEditor")}">${icons.pencil(12)}</button>
+          <button type="button" class="icon ghost board-card-min" data-i18n-title="board.minimize" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
+          <button type="button" class="icon ghost board-card-close" data-i18n-title="board.close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
+        </div>
+      </header>
+      <div class="board-card-path artifact-path" title=""></div>
+      <div class="board-card-body artifact-body">
+        <p class="artifact-loading">${t("board.artifactLoading")}</p>
+      </div>
+      ${CARD_RESIZE_EDGES_HTML}
+    `;
+    const titleEl = el.querySelector(".board-card-title") as HTMLElement;
+    titleEl.textContent = card.title || basenamePath(card.path);
+    const pathEl = el.querySelector(".artifact-path") as HTMLElement;
+    pathEl.textContent = card.path;
+    pathEl.title = card.path;
+
+    el.addEventListener("mousedown", () => {
+      if (spaceHeld) return;
+      bringToFront(card.id);
+      setFocus({
+        kind: "artifact",
+        cardId: card.id,
+        tabId: card.sourceTabId,
+      });
+    });
+    el.querySelector(".board-card-close")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.onCloseArtifact(card.id);
+    });
+    el.querySelector(".board-card-min")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.onToggleMinimize(card.id);
+    });
+    el.querySelector(".board-card-open-editor")!.addEventListener(
+      "click",
+      (e) => {
+        e.stopPropagation();
+        handlers.onArtifactOpenEditor(card.id);
+      }
+    );
+    el.querySelector(".board-card-refresh")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.onArtifactRefresh(card.id);
+    });
+    wireDrag(el, card.id);
+    wireResize(el, card.id);
+    return el;
+  }
+
+  function syncJournalPreview(el: HTMLElement, body: string): void {
+    const preview = el.querySelector(".journal-preview") as HTMLElement | null;
+    if (!preview) return;
+    const trimmed = body.trim();
+    preview.innerHTML = trimmed
+      ? renderMarkdown(body)
+      : `<span class="journal-placeholder">${escapeArtifactText(t("journal.placeholder"))}</span>`;
+  }
+
+  function buildJournalCard(
+    card: JournalCard,
+    initialBody = ""
+  ): HTMLElement {
+    const el = document.createElement("article");
+    el.className = "board-card board-card-journal";
+    el.tabIndex = -1;
+    el.dataset.cardId = card.id;
+    el.dataset.noteId = card.noteId;
+    el.dataset.mode = "edit";
+    el.innerHTML = `
+      <header class="board-card-head">
+        <span class="board-card-ico" aria-hidden="true">${icons.notebook(13)}</span>
+        <input type="text" class="board-card-title-input journal-title" spellcheck="false" />
+        <div class="board-card-actions">
+          <button type="button" class="icon ghost journal-mode-btn" data-mode-toggle data-i18n-title="journal.preview" title="${t("journal.preview")}" aria-label="${t("journal.preview")}">${icons.eye(12)}</button>
+          <button type="button" class="icon ghost board-card-min" data-i18n-title="board.minimize" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
+          <button type="button" class="icon ghost board-card-close" data-i18n-title="board.close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
+        </div>
+      </header>
+      <div class="journal-meta">
+        <span class="journal-date"></span>
+        <span class="journal-kind"></span>
+      </div>
+      <div class="board-card-body journal-body">
+        <textarea class="journal-editor" spellcheck="true" data-i18n-placeholder="journal.placeholder" placeholder="${t("journal.placeholder")}"></textarea>
+        <div class="journal-preview hidden"></div>
+      </div>
+      ${CARD_RESIZE_EDGES_HTML}
+    `;
+    const titleInput = el.querySelector(
+      ".journal-title"
+    ) as HTMLInputElement;
+    titleInput.value = card.title;
+    const dateEl = el.querySelector(".journal-date") as HTMLElement;
+    dateEl.textContent = card.date;
+    const kindEl = el.querySelector(".journal-kind") as HTMLElement;
+    kindEl.textContent =
+      card.noteKind === "summary"
+        ? t("journal.kindSummary")
+        : t("journal.kindMemo");
+    const editor = el.querySelector(".journal-editor") as HTMLTextAreaElement;
+    editor.value = initialBody;
+    syncJournalPreview(el, initialBody);
+
+    const modeBtn = el.querySelector(
+      "[data-mode-toggle]"
+    ) as HTMLButtonElement;
+    const preview = el.querySelector(".journal-preview") as HTMLElement;
+
+    const setMode = (mode: "edit" | "preview") => {
+      el.dataset.mode = mode;
+      const previewing = mode === "preview";
+      editor.classList.toggle("hidden", previewing);
+      preview.classList.toggle("hidden", !previewing);
+      modeBtn.innerHTML = previewing ? icons.pencil(12) : icons.eye(12);
+      const label = previewing ? t("journal.edit") : t("journal.preview");
+      modeBtn.title = label;
+      modeBtn.setAttribute("aria-label", label);
+      if (previewing) syncJournalPreview(el, editor.value);
+    };
+
+    modeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setMode(el.dataset.mode === "preview" ? "edit" : "preview");
+    });
+
+    let saveTimer: number | undefined;
+    const scheduleSave = () => {
+      window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(() => {
+        handlers.onJournalChange(card.id, {
+          title: titleInput.value,
+          body: editor.value,
+        });
+      }, 400);
+    };
+    titleInput.addEventListener("input", () => {
+      const live = cards.find(
+        (c): c is JournalCard => c.kind === "journal" && c.id === card.id
+      );
+      if (live) live.title = titleInput.value;
+      scheduleSave();
+      markMinimapDirty();
+    });
+    titleInput.addEventListener("keydown", (e) => e.stopPropagation());
+    editor.addEventListener("input", () => {
+      scheduleSave();
+      if (el.dataset.mode === "preview") syncJournalPreview(el, editor.value);
+    });
+    editor.addEventListener("keydown", (e) => e.stopPropagation());
+
+    el.addEventListener("mousedown", (e) => {
+      if (spaceHeld) return;
+      if ((e.target as HTMLElement).closest("textarea, input, button")) return;
+      bringToFront(card.id);
+      setFocus({ kind: "journal", cardId: card.id });
+    });
+    el.querySelector(".board-card-close")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.onCloseJournal(card.id);
+    });
+    el.querySelector(".board-card-min")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.onToggleMinimize(card.id);
+    });
+    wireDrag(el, card.id);
+    wireResize(el, card.id);
+    return el;
+  }
+
   function mountCard(card: BoardCard): void {
     const sessionTitle =
       card.kind === "terminal" ||
@@ -3458,7 +3970,11 @@ export function createBoardPane(
             ? buildPromptCard(card, sessionTitle)
             : card.kind === "flowInspect"
               ? buildFlowInspectCard(card)
-              : buildFlowCard(card);
+              : card.kind === "artifact"
+                ? buildArtifactCard(card)
+                : card.kind === "journal"
+                  ? buildJournalCard(card)
+                  : buildFlowCard(card);
     cardEls.set(card.id, el);
     surface.append(el);
     layoutCard(card);
@@ -4130,6 +4646,213 @@ export function createBoardPane(
       schedulePersist();
       return card;
     },
+    addArtifact(input) {
+      const pathKey = normalizeArtifactPath(input.path);
+      const existing = cards.find(
+        (c): c is ArtifactCard =>
+          c.kind === "artifact" && normalizeArtifactPath(c.path) === pathKey
+      );
+      if (existing) {
+        if (existing.minimized) {
+          existing.minimized = false;
+          layoutCard(existing);
+        }
+        if (input.sourceCardId && !existing.sourceCardId) {
+          existing.sourceCardId = input.sourceCardId;
+        }
+        if (input.sourceTabId && !existing.sourceTabId) {
+          existing.sourceTabId = input.sourceTabId;
+        }
+        bringToFront(existing.id);
+        if (input.activate !== false) {
+          setFocus({
+            kind: "artifact",
+            cardId: existing.id,
+            tabId: existing.sourceTabId,
+          });
+          ensureCardVisible(existing);
+        }
+        updateLinks();
+        schedulePersist();
+        return existing;
+      }
+
+      const source = input.sourceCardId
+        ? cards.find((c) => c.id === input.sourceCardId)
+        : undefined;
+      const origin = cascadeOrigin(ARTIFACT_W, ARTIFACT_H);
+      let x = input.x ?? origin.x;
+      let y = input.y ?? origin.y;
+      if (source && input.x === undefined && input.y === undefined) {
+        x = source.x + source.w + 48;
+        y = source.y;
+      }
+      const card: ArtifactCard = {
+        id: uid("artifact"),
+        kind: "artifact",
+        path: input.path,
+        title: input.title || basenamePath(input.path),
+        sourceCardId: input.sourceCardId,
+        sourceTabId: input.sourceTabId,
+        x,
+        y,
+        w: input.w ?? ARTIFACT_W,
+        h: input.h ?? ARTIFACT_H,
+        z: nextZ(),
+      };
+      clampCardInWorld(card);
+      cards = [...cards, card];
+      mountCard(card);
+      if (input.activate !== false) {
+        setFocus({
+          kind: "artifact",
+          cardId: card.id,
+          tabId: card.sourceTabId,
+        });
+        ensureCardVisible(card);
+      }
+      syncEmpty();
+      updateLinks();
+      schedulePersist();
+      return card;
+    },
+    setArtifactContent(cardId, content, opts) {
+      const card = cards.find(
+        (c): c is ArtifactCard => c.kind === "artifact" && c.id === cardId
+      );
+      if (!card) return;
+      const el = cardEls.get(card.id);
+      if (!el) return;
+      paintArtifactBody(el, card, content, opts?.error);
+    },
+    findArtifactByPath(path) {
+      const key = normalizeArtifactPath(path);
+      return cards.find(
+        (c): c is ArtifactCard =>
+          c.kind === "artifact" && normalizeArtifactPath(c.path) === key
+      );
+    },
+    addJournal(input) {
+      const existing = cards.find(
+        (c): c is JournalCard =>
+          c.kind === "journal" && c.noteId === input.noteId
+      );
+      if (existing) {
+        if (existing.minimized) {
+          existing.minimized = false;
+          layoutCard(existing);
+        }
+        existing.title = input.title || existing.title;
+        existing.date = input.date || existing.date;
+        if (input.noteKind) existing.noteKind = input.noteKind;
+        const el = cardEls.get(existing.id);
+        if (el) {
+          const titleInput = el.querySelector(
+            ".journal-title"
+          ) as HTMLInputElement | null;
+          if (titleInput && input.title) titleInput.value = input.title;
+          const dateEl = el.querySelector(".journal-date");
+          if (dateEl) dateEl.textContent = existing.date;
+          const kindEl = el.querySelector(".journal-kind");
+          if (kindEl) {
+            kindEl.textContent =
+              existing.noteKind === "summary"
+                ? t("journal.kindSummary")
+                : t("journal.kindMemo");
+          }
+          if (input.body != null) {
+            const editor = el.querySelector(
+              ".journal-editor"
+            ) as HTMLTextAreaElement | null;
+            if (editor) {
+              editor.value = input.body;
+              syncJournalPreview(el, input.body);
+            }
+          }
+        }
+        bringToFront(existing.id);
+        if (input.activate !== false) {
+          setFocus({ kind: "journal", cardId: existing.id });
+          ensureCardVisible(existing);
+        }
+        schedulePersist();
+        return existing;
+      }
+
+      const origin = cascadeOrigin(JOURNAL_W, JOURNAL_H);
+      const card: JournalCard = {
+        id: uid("journal"),
+        kind: "journal",
+        noteId: input.noteId,
+        title: input.title,
+        date: input.date,
+        noteKind: input.noteKind || "memo",
+        x: input.x ?? origin.x,
+        y: input.y ?? origin.y,
+        w: input.w ?? JOURNAL_W,
+        h: input.h ?? JOURNAL_H,
+        z: nextZ(),
+      };
+      clampCardInWorld(card);
+      cards = [...cards, card];
+      const el = buildJournalCard(card, input.body ?? "");
+      cardEls.set(card.id, el);
+      surface.append(el);
+      layoutCard(card);
+      markMinimapDirty();
+      if (input.activate !== false) {
+        setFocus({ kind: "journal", cardId: card.id });
+        ensureCardVisible(card);
+      }
+      syncEmpty();
+      schedulePersist();
+      return card;
+    },
+    setJournalContent(cardId, content) {
+      const card = cards.find(
+        (c): c is JournalCard => c.kind === "journal" && c.id === cardId
+      );
+      if (!card) return;
+      if (content.title != null) card.title = content.title;
+      if (content.date != null) card.date = content.date;
+      if (content.noteKind != null) card.noteKind = content.noteKind;
+      const el = cardEls.get(card.id);
+      if (!el) return;
+      if (content.title != null) {
+        const titleInput = el.querySelector(
+          ".journal-title"
+        ) as HTMLInputElement | null;
+        if (titleInput) titleInput.value = content.title;
+      }
+      if (content.date != null) {
+        const dateEl = el.querySelector(".journal-date");
+        if (dateEl) dateEl.textContent = content.date;
+      }
+      if (content.noteKind != null) {
+        const kindEl = el.querySelector(".journal-kind");
+        if (kindEl) {
+          kindEl.textContent =
+            content.noteKind === "summary"
+              ? t("journal.kindSummary")
+              : t("journal.kindMemo");
+        }
+      }
+      if (content.body != null) {
+        const editor = el.querySelector(
+          ".journal-editor"
+        ) as HTMLTextAreaElement | null;
+        if (editor) {
+          editor.value = content.body;
+          syncJournalPreview(el, content.body);
+        }
+      }
+      markMinimapDirty();
+    },
+    findJournalByNoteId(noteId) {
+      return cards.find(
+        (c): c is JournalCard => c.kind === "journal" && c.noteId === noteId
+      );
+    },
     updateFlowCard(cardId, patch) {
       const card = cards.find(
         (c): c is FlowCard => c.kind === "flow" && c.id === cardId
@@ -4310,6 +5033,36 @@ export function createBoardPane(
           // Inspect panels are session-only; reopen by clicking a step.
           continue;
         }
+        if (raw.kind === "artifact") {
+          if (!raw.path?.trim()) continue;
+          const card: ArtifactCard = {
+            ...raw,
+            kind: "artifact",
+            path: raw.path,
+            title: raw.title || basenamePath(raw.path),
+            sourceCardId: raw.sourceCardId,
+            sourceTabId: raw.sourceTabId,
+            minimized: Boolean(raw.minimized),
+            z: nextZ(),
+          };
+          cards.push(card);
+          continue;
+        }
+        if (raw.kind === "journal") {
+          if (!raw.noteId?.trim()) continue;
+          const card: JournalCard = {
+            ...raw,
+            kind: "journal",
+            noteId: raw.noteId,
+            title: raw.title || t("journal.untitled"),
+            date: raw.date || "",
+            noteKind: raw.noteKind || "memo",
+            minimized: Boolean(raw.minimized),
+            z: nextZ(),
+          };
+          cards.push(card);
+          continue;
+        }
         if (raw.kind === "flow") {
           const savedStatus = raw.runStatus || "idle";
           const card: FlowCard = {
@@ -4345,6 +5098,10 @@ export function createBoardPane(
         } else if (card.kind === "flow") {
           mountCard(card);
           syncFlowCardUi(card);
+        } else if (card.kind === "artifact") {
+          mountCard(card);
+        } else if (card.kind === "journal") {
+          mountCard(card);
         }
       }
       if (state.camera) {
@@ -4430,15 +5187,21 @@ export function createBoardPane(
     focusCard,
     setMinimized(cardId, minimized) {
       const card = cards.find((c) => c.id === cardId);
-      if (!card || !isPtyCard(card)) return;
-      if (minimized && !card.minimized) {
-        snow.dump(cardId);
-        leaves.dump(cardId);
-        sakura.dump(cardId);
-        rain.dump(cardId);
-        fireflies.dump(cardId);
+      if (!card) return;
+      if (isPtyCard(card)) {
+        if (minimized && !card.minimized) {
+          snow.dump(cardId);
+          leaves.dump(cardId);
+          sakura.dump(cardId);
+          rain.dump(cardId);
+          fireflies.dump(cardId);
+        }
+        card.minimized = minimized;
+      } else if (card.kind === "artifact" || card.kind === "journal") {
+        card.minimized = minimized;
+      } else {
+        return;
       }
-      card.minimized = minimized;
       layoutCard(card);
       markMinimapDirty();
       schedulePersist();
@@ -4539,6 +5302,14 @@ export function createBoardPane(
           setFocus({ kind: "flow", cardId: next.id });
         } else if (next.kind === "flowInspect") {
           setFocus({ kind: "flowInspect", cardId: next.id });
+        } else if (next.kind === "artifact") {
+          setFocus({
+            kind: "artifact",
+            cardId: next.id,
+            tabId: next.sourceTabId,
+          });
+        } else if (next.kind === "journal") {
+          setFocus({ kind: "journal", cardId: next.id });
         } else {
           setFocus({ kind: next.kind, cardId: next.id, tabId: next.tabId });
         }
@@ -4547,6 +5318,14 @@ export function createBoardPane(
       syncAddPromptEnabled();
       updateLinks();
       schedulePersist();
+    },
+    refreshLinks() {
+      const pairIds = cwdPairIds(focus?.cardId);
+      for (const [id, el] of cardEls) {
+        el.classList.toggle("is-cwd-pair", pairIds.has(id));
+      }
+      syncCwdPairChrome();
+      updateLinks();
     },
   };
 

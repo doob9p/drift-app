@@ -163,12 +163,42 @@ export type FlowInspectCard = BoardCardBase & {
   title: string;
 };
 
+/**
+ * Sticky board card for a pinned local file (often Claude-written md/diff).
+ * Content is loaded live — not persisted in the board snapshot.
+ */
+export type ArtifactCard = BoardCardBase & {
+  kind: "artifact";
+  path: string;
+  title: string;
+  /** Claude/terminal card that pinned this, for soft link + placement. */
+  sourceCardId?: string;
+  sourceTabId?: string;
+  minimized?: boolean;
+};
+
+/**
+ * Editable markdown journal memo on the board.
+ * Body is stored in the journal file store — board snapshot keeps noteId only.
+ */
+export type JournalCard = BoardCardBase & {
+  kind: "journal";
+  noteId: string;
+  title: string;
+  /** Local YYYY-MM-DD */
+  date: string;
+  noteKind?: "memo" | "summary";
+  minimized?: boolean;
+};
+
 export type BoardCard =
   | TerminalCard
   | ClaudeCard
   | PromptCard
   | FlowCard
-  | FlowInspectCard;
+  | FlowInspectCard
+  | ArtifactCard
+  | JournalCard;
 
 export type BoardCamera = {
   x: number;
@@ -182,7 +212,14 @@ export type BoardPersistedState = {
 };
 
 export type BoardFocus = {
-  kind: "terminal" | "claude" | "prompt" | "flow" | "flowInspect";
+  kind:
+    | "terminal"
+    | "claude"
+    | "prompt"
+    | "flow"
+    | "flowInspect"
+    | "artifact"
+    | "journal";
   cardId: string;
   tabId?: string;
 } | null;

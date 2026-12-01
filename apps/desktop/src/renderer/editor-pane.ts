@@ -266,6 +266,12 @@ export function createEditorPane(opts: {
     content: string
   ) => Promise<WriteResult>;
   onVisibilityChange?: (open: boolean) => void;
+  /** Pin the active file onto the board as a sticky artifact card. */
+  onPinToBoard?: (info: {
+    path: string;
+    scope: EditorScope;
+    tabId?: string;
+  }) => void;
 }): {
   openLocal: (
     path: string,
@@ -291,6 +297,7 @@ export function createEditorPane(opts: {
     <div class="editor-toolbar">
       <div class="editor-path" id="editor-path"></div>
       <div class="editor-actions">
+        <button type="button" class="ghost" id="btn-editor-pin" data-i18n-title="editor.pinBoard" title="${t("editor.pinBoard")}" aria-label="${t("editor.pinBoard")}">${icons.pin(14)}<span data-i18n="editor.pinBoard">${t("editor.pinBoard")}</span></button>
         <button type="button" class="ghost" id="btn-editor-save" title="Save">${icons.save(14)}<span data-i18n="editor.save">${t("editor.save")}</span></button>
         <button type="button" class="ghost" id="btn-editor-close" title="Close">${icons.close(14)}</button>
       </div>
@@ -308,6 +315,7 @@ export function createEditorPane(opts: {
   const imageWrap = root.querySelector("#editor-image") as HTMLElement;
   const imageEl = root.querySelector("#editor-image-el") as HTMLImageElement;
   const statusEl = root.querySelector("#editor-status") as HTMLElement;
+  const pinBtn = root.querySelector("#btn-editor-pin") as HTMLButtonElement;
   const saveBtn = root.querySelector("#btn-editor-save") as HTMLButtonElement;
   const closeBtn = root.querySelector("#btn-editor-close") as HTMLButtonElement;
 
@@ -685,6 +693,15 @@ export function createEditorPane(opts: {
     }),
   });
 
+  pinBtn.onclick = () => {
+    const doc = activeDoc();
+    if (!doc) return;
+    opts.onPinToBoard?.({
+      path: doc.path,
+      scope: doc.scope,
+      tabId: doc.tabId,
+    });
+  };
   saveBtn.onclick = () => void saveActive();
   closeBtn.onclick = () => {
     const doc = activeDoc();

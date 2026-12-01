@@ -1,0 +1,98 @@
+import { spawn } from "node:child_process";
+import os from "node:os";
+import { detectClaudeCli } from "./claude-host";
+
+export type ClaudePrintResult =
+  | { ok: true; text: string }
+  | { ok: false; error: string };
+
+/**
+ * One-shot Claude Code CLI call (`claude -p`) for ask-style work like
+ * journal/meeting summaries. Does not use the Cursor agent SDK.
+ */
+export async function runClaudePrint(opts: {
+  prompt: string;
+  cwd?: string;
+  /** Soft timeout; default 3 minutes. */
+  timeoutMs?: number;
+}): Promise<ClaudePrintResult> {
+  const cli = detectClaudeCli();
+  if (!cli.ok) {
+    return { ok: false, error: "claude_not_found" };
+  }
+
+  const prompt = opts.prompt.trim();
+  if (!prompt) return { ok: false, error: "no_content" };
+
+  const cwd = opts.cwd || os.homedir();
+  const timeoutMs = opts.timeoutMs ?? 180_000;
+
+  return new Promise((resolve) => {
+    const child = spawn(
+      cli.path,
+      [
+        "-p",
+        "--output-format",
+        "text",
+        // Summaries should not need tools; keep the turn read-only.
+        "--allowedTools",
+        "",
+      ],
+      {
+        cwd,
+        env: process.env,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      }
+    );
+
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+
+    const finish = (result: ClaudePrintResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        /* ignore */
+      }
+      finish({ ok: false, error: "timeout" });
+    }, timeoutMs);
+
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      stdout += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderr += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    });
+    child.on("error", (err) => {
+      finish({ ok: false, error: err.message || "spawn_failed" });
+    });
+    child.on("close", (code) => {
+      const text = stdout.trim();
+      if (text) {
+        finish({ ok: true, text });
+        return;
+      }
+      const detail = stderr.trim() || `exit ${code ?? "?"}`;
+      finish({ ok: false, error: detail.slice(0, 500) || "empty" });
+    });
+
+    try {
+      child.stdin?.write(prompt, "utf8");
+      child.stdin?.end();
+    } catch (err) {
+      finish({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+}

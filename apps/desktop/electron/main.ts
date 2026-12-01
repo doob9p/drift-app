@@ -68,6 +68,18 @@ import {
   saveMeetingAudio,
   type MeetingStatus,
 } from "./meetings";
+import {
+  createJournalNote,
+  deleteJournalNote,
+  getJournalNote,
+  listJournalMemosInRange,
+  listJournalNotes,
+  localDateKey,
+  localWeekRange,
+  saveJournalNote,
+  upsertJournalSummary,
+} from "./journal";
+import { runClaudePrint } from "./claude-print";
 import { initAutoUpdater } from "./updater";
 import {
   defaultSshIdentity,
@@ -3244,10 +3256,6 @@ function registerIpc(): void {
   ipcMain.handle("meeting:summarize", async (_e, id: string) => {
     const meeting = await getMeeting(id);
     if (!meeting) return { error: "not_found" };
-    const apiKey = await loadApiKey();
-    if (!apiKey.trim()) {
-      return { error: "no_api_key" };
-    }
     const transcript = meeting.transcript.trim();
     const notes = meeting.notes.trim();
     if (!transcript && !notes) {
@@ -3258,7 +3266,7 @@ function registerIpc(): void {
       locale === "ko"
         ? [
             "아래 회의 받아쓰기와 메모를 한국어로 요약하세요.",
-            "마크다운만 출력하세요. 셸 명령은 실행하지 마세요.",
+            "마크다운만 출력하세요. 도구를 쓰지 마세요.",
             "",
             "## 받아쓰기",
             transcript || "(없음)",
@@ -3274,7 +3282,7 @@ function registerIpc(): void {
           ].join("\n")
         : [
             "Summarize the meeting transcript and notes below.",
-            "Reply with markdown only. Do not run shell commands.",
+            "Reply with markdown only. Do not use tools.",
             "",
             "## Transcript",
             transcript || "(none)",
@@ -3289,72 +3297,225 @@ function registerIpc(): void {
             "- Open questions",
           ].join("\n");
 
-    const runId = newId();
-    const abort = new AbortController();
-    activeAgentRuns.set(runId, abort);
-    const parts: string[] = [];
-    let countedUsage = false;
-    let errorDetail: string | null = null;
-
-    try {
-      for await (const event of sendAgent({
-        message: prompt,
-        target: { kind: "local", cwd: os.homedir() },
-        apiKey,
-        modelId: appSettings.modelId,
-        chatMode: "ask",
-        locale: appSettings.locale,
-        signal: abort.signal,
-        context: {
-          notes:
-            "Meeting summarization only. Do not propose or run shell commands.",
-        },
-      })) {
-        if (abort.signal.aborted) break;
-        if (event.type === "text") parts.push(event.text);
-        if (event.type === "usage" && !countedUsage) {
-          countedUsage = true;
-          const totals = addUsage(event.usage, event.cost);
-          mainWindow?.webContents.send("usage:updated", {
-            last: event,
-            session: totals,
-          });
-        }
-        if (event.type === "status" && event.status === "error") {
-          errorDetail = event.detail || "failed";
-        }
-        if (
-          event.type === "status" &&
-          event.status === "cancelled"
-        ) {
-          return { error: "cancelled", runId };
-        }
-      }
-    } catch (err) {
-      activeAgentRuns.delete(runId);
-      return {
-        error: err instanceof Error ? err.message : String(err),
-        runId,
-      };
-    } finally {
-      activeAgentRuns.delete(runId);
+    const printed = await runClaudePrint({ prompt });
+    if (!printed.ok) {
+      return { error: printed.error };
     }
-
-    if (errorDetail) {
-      // Prefer stable codes for known agent-key messages; keep detail otherwise.
-      const keyMissing =
-        /api key is not set|api key/i.test(errorDetail) &&
-        /not set|settings/i.test(errorDetail);
-      return {
-        error: keyMissing ? "no_api_key" : errorDetail,
-        runId,
-      };
-    }
-    const summary = parts.join("").trim();
-    if (!summary) return { error: "empty", runId };
+    const summary = printed.text.trim();
+    if (!summary) return { error: "empty" };
     const saved = await saveMeeting(id, { summary, status: "done" });
-    return { ok: true as const, summary, meeting: saved, runId };
+    return { ok: true as const, summary, meeting: saved };
   });
+
+  ipcMain.handle("journal:list", async () => listJournalNotes());
+
+  ipcMain.handle(
+    "journal:create",
+    async (
+      _e,
+      input?: {
+        title?: string;
+        date?: string;
+        kind?: "memo" | "summary";
+        range?: "day" | "week";
+        body?: string;
+      }
+    ) => createJournalNote(input)
+  );
+
+  ipcMain.handle("journal:get", async (_e, id: string) => getJournalNote(id));
+
+  ipcMain.handle(
+    "journal:save",
+    async (
+      _e,
+      input: { id: string; title?: string; date?: string; body?: string }
+    ) => {
+      const { id, ...patch } = input;
+      return saveJournalNote(id, patch);
+    }
+  );
+
+  ipcMain.handle("journal:delete", async (_e, id: string) =>
+    deleteJournalNote(id)
+  );
+
+  ipcMain.handle(
+    "journal:summarize",
+    async (
+      _e,
+      input:
+        | { mode: "note"; id: string }
+        | { mode: "day"; date?: string }
+        | { mode: "week"; date?: string }
+    ) => {
+      const locale = appSettings.locale;
+      let prompt = "";
+      let summaryDate = localDateKey();
+      let summaryRange: "day" | "week" = "day";
+      let summaryTitle = "";
+
+      if (input.mode === "note") {
+        const note = await getJournalNote(input.id);
+        if (!note) return { error: "not_found" };
+        const body = note.body.trim();
+        if (!body) return { error: "no_content" };
+        summaryDate = note.meta.date;
+        summaryRange = "day";
+        summaryTitle =
+          locale === "ko"
+            ? `요약 · ${note.meta.title}`
+            : `Summary · ${note.meta.title}`;
+        prompt =
+          locale === "ko"
+            ? [
+                "아래 업무 메모(마크다운)를 한국어로 요약하세요.",
+                "마크다운만 출력하세요. 도구를 쓰지 마세요.",
+                "",
+                `# ${note.meta.title}`,
+                `날짜: ${note.meta.date}`,
+                "",
+                body,
+                "",
+                "포함할 내용:",
+                "- 한 줄 개요",
+                "- 핵심 포인트",
+                "- 할 일 / 후속",
+                "- 미결 사항",
+              ].join("\n")
+            : [
+                "Summarize the work memo (markdown) below.",
+                "Reply with markdown only. Do not use tools.",
+                "",
+                `# ${note.meta.title}`,
+                `Date: ${note.meta.date}`,
+                "",
+                body,
+                "",
+                "Include:",
+                "- One-line overview",
+                "- Key points",
+                "- Follow-ups / todos",
+                "- Open questions",
+              ].join("\n");
+      } else if (input.mode === "day") {
+        summaryDate = (input.date || localDateKey()).trim() || localDateKey();
+        summaryRange = "day";
+        const memos = await listJournalMemosInRange(summaryDate, summaryDate);
+        const withBody = memos.filter((n) => n.body.trim());
+        if (!withBody.length) return { error: "no_content" };
+        summaryTitle =
+          locale === "ko"
+            ? `일일 요약 · ${summaryDate}`
+            : `Daily summary · ${summaryDate}`;
+        const bundle = withBody
+          .map((n) => `## ${n.meta.title}\n\n${n.body.trim()}`)
+          .join("\n\n---\n\n");
+        prompt =
+          locale === "ko"
+            ? [
+                `${summaryDate} 하루치 업무 메모들을 한국어로 요약하세요.`,
+                "마크다운만 출력하세요. 도구를 쓰지 마세요.",
+                "",
+                bundle,
+                "",
+                "포함할 내용:",
+                "- 하루 한 줄 개요",
+                "- 한 일 / 진행",
+                "- 결정·블로커",
+                "- 내일로 넘길 일",
+              ].join("\n")
+            : [
+                `Summarize the work memos for ${summaryDate}.`,
+                "Reply with markdown only. Do not use tools.",
+                "",
+                bundle,
+                "",
+                "Include:",
+                "- One-line day overview",
+                "- Done / in progress",
+                "- Decisions & blockers",
+                "- Carry-over for tomorrow",
+              ].join("\n");
+      } else {
+        const anchor = (input.date || localDateKey()).trim() || localDateKey();
+        const parts = anchor.split("-").map(Number);
+        const y = parts[0] || new Date().getFullYear();
+        const m = (parts[1] || 1) - 1;
+        const d = parts[2] || 1;
+        const { from, to } = localWeekRange(new Date(y, m, d));
+        summaryDate = from;
+        summaryRange = "week";
+        const memos = await listJournalMemosInRange(from, to);
+        const withBody = memos.filter((n) => n.body.trim());
+        if (!withBody.length) return { error: "no_content" };
+        summaryTitle =
+          locale === "ko"
+            ? `주간 요약 · ${from} ~ ${to}`
+            : `Weekly summary · ${from} ~ ${to}`;
+        const bundle = withBody
+          .map(
+            (n) => `## ${n.meta.date} · ${n.meta.title}\n\n${n.body.trim()}`
+          )
+          .join("\n\n---\n\n");
+        prompt =
+          locale === "ko"
+            ? [
+                `${from} ~ ${to} 주간 업무 메모들을 한국어로 요약하세요.`,
+                "마크다운만 출력하세요. 도구를 쓰지 마세요.",
+                "",
+                bundle,
+                "",
+                "포함할 내용:",
+                "- 주간 한 줄 개요",
+                "- 요일/테마별 하이라이트",
+                "- 완료·진행·블로커",
+                "- 다음 주 우선순위",
+              ].join("\n")
+            : [
+                `Summarize the work memos for the week ${from} ~ ${to}.`,
+                "Reply with markdown only. Do not use tools.",
+                "",
+                bundle,
+                "",
+                "Include:",
+                "- One-line week overview",
+                "- Highlights by day/theme",
+                "- Done / in progress / blockers",
+                "- Next-week priorities",
+              ].join("\n");
+      }
+
+      const printed = await runClaudePrint({ prompt });
+      if (!printed.ok) {
+        return { error: printed.error };
+      }
+      const summary = printed.text.trim();
+      if (!summary) return { error: "empty" };
+
+      if (input.mode === "note") {
+        // Single-memo summary becomes its own summary note (openable on board).
+        const note = await getJournalNote(input.id);
+        const date = note?.meta.date || summaryDate;
+        const saved = await createJournalNote({
+          title: summaryTitle,
+          date,
+          kind: "summary",
+          range: "day",
+          body: summary,
+        });
+        return { ok: true as const, note: saved };
+      }
+
+      const saved = await upsertJournalSummary({
+        date: summaryDate,
+        range: summaryRange,
+        title: summaryTitle,
+        body: summary,
+      });
+      return { ok: true as const, note: saved };
+    }
+  );
 }
 
 function requestApproval(

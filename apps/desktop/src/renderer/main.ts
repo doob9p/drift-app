@@ -253,6 +253,7 @@ type NavId =
   | "files"
   | "flows"
   | "meetings"
+  | "journal"
   | "potomon"
   | "settings";
 const tabCwds = new Map<string, string>();
@@ -334,6 +335,7 @@ app.innerHTML = `
           </div>
         </div>
         <div class="rail-group rail-group-bottom">
+          <button type="button" class="rail-btn" data-nav="journal" data-i18n-title="nav.journal" title="Journal" aria-label="Journal">${icons.notebook(17)}</button>
           <button type="button" class="rail-btn" data-nav="meetings" data-i18n-title="nav.meetings" title="Meetings" aria-label="Meetings">${icons.mic(17)}</button>
           <button type="button" class="rail-btn" data-nav="settings" data-i18n-title="nav.settings" title="Settings" aria-label="Settings">${icons.settings(17)}</button>
         </div>
@@ -480,6 +482,28 @@ app.innerHTML = `
           </div>
           <div class="flow-list-empty" id="flow-list-empty" data-i18n="sidebar.flowsEmpty">No saved flows yet</div>
           <ul class="flow-list" id="flow-list"></ul>
+        </section>
+
+        <section class="nav-view hidden" data-view="journal">
+          <div class="sidebar-tools journal-tools">
+            <button class="primary" id="btn-new-journal">
+              ${icons.notebook(14)}
+              <span data-i18n="sidebar.journalNew">New memo</span>
+            </button>
+            <div class="journal-tool-row">
+              <button type="button" class="ghost" id="btn-journal-day" data-i18n-title="journal.summarizeDay" title="Summarize today">
+                ${icons.sparkles(13)}
+                <span data-i18n="journal.summarizeDay">Today</span>
+              </button>
+              <button type="button" class="ghost" id="btn-journal-week" data-i18n-title="journal.summarizeWeek" title="Summarize this week">
+                ${icons.sparkles(13)}
+                <span data-i18n="journal.summarizeWeek">Week</span>
+              </button>
+            </div>
+          </div>
+          <div class="section-label"><span data-i18n="journal.list">Memos</span></div>
+          <div class="journal-list-empty" id="journal-list-empty" data-i18n="journal.listEmpty">No memos yet</div>
+          <div class="journal-list" id="journal-list"></div>
         </section>
 
         <section class="nav-view hidden" data-view="meetings">
@@ -986,6 +1010,8 @@ const els = {
   meetingStageEmpty: document.getElementById("meeting-stage-empty")!,
   meetingList: document.getElementById("meeting-list")!,
   meetingListEmpty: document.getElementById("meeting-list-empty")!,
+  journalList: document.getElementById("journal-list")!,
+  journalListEmpty: document.getElementById("journal-list-empty")!,
   flowList: document.getElementById("flow-list")!,
   flowListEmpty: document.getElementById("flow-list-empty")!,
   mentionMenu: document.getElementById("mention-menu")!,
@@ -1238,7 +1264,15 @@ const noopChat: ChatController = {
 
 function getPromptTabId(cardId: string): string {
   const card = board.findCard(cardId);
-  if (!card || card.kind === "flow" || card.kind === "flowInspect") return "";
+  if (
+    !card ||
+    card.kind === "flow" ||
+    card.kind === "flowInspect" ||
+    card.kind === "artifact" ||
+    card.kind === "journal"
+  ) {
+    return "";
+  }
   return card.tabId;
 }
 
@@ -3455,6 +3489,14 @@ function restoreSavedPrompts(saved: BoardPersistedState): void {
     if (card.kind !== "prompt") continue;
     attachPromptCard(card);
   }
+  for (const card of board.getCards()) {
+    if (card.kind !== "artifact") continue;
+    void refreshArtifactCard(card.id);
+  }
+  for (const card of board.getCards()) {
+    if (card.kind !== "journal") continue;
+    void hydrateJournalCard(card.id);
+  }
 }
 
 function attachPromptCard(card: PromptCard): void {
@@ -3590,7 +3632,11 @@ board = createBoardPane(els.boardStage, {
       filesFollowTabId = null;
       void syncFilesPanel();
     }
-    if (focus.kind === "flow") {
+    if (
+      focus.kind === "flow" ||
+      focus.kind === "artifact" ||
+      focus.kind === "journal"
+    ) {
       filesFollowTabId = null;
       void syncFilesPanel();
     }
@@ -3617,7 +3663,12 @@ board = createBoardPane(els.boardStage, {
   },
   onToggleMinimize(cardId) {
     const card = board.findCard(cardId);
-    if (!card || (card.kind !== "terminal" && card.kind !== "claude")) return;
+    if (!card) return;
+    if (card.kind === "artifact" || card.kind === "journal") {
+      board.setMinimized(cardId, !card.minimized);
+      return;
+    }
+    if (card.kind !== "terminal" && card.kind !== "claude") return;
     const minimized = !card.minimized;
     board.setMinimized(cardId, minimized);
     if (minimized) removeBroadcastMember(card.tabId);
@@ -3635,11 +3686,29 @@ board = createBoardPane(els.boardStage, {
   onCloseFlowInspect(cardId) {
     board.removeCard(cardId);
   },
+  onCloseArtifact(cardId) {
+    board.removeCard(cardId);
+  },
+  onArtifactOpenEditor(cardId) {
+    void openArtifactInEditor(cardId);
+  },
+  onArtifactRefresh(cardId) {
+    void refreshArtifactCard(cardId);
+  },
+  onCloseJournal(cardId) {
+    board.removeCard(cardId);
+  },
+  onJournalChange(cardId, patch) {
+    void persistJournalCard(cardId, patch);
+  },
   onAddSub(parentCardId) {
     void addManualSubPrompt(parentCardId);
   },
   onTerminalOverflowAction(tabId, action) {
     void handleTerminalOverflowAction(tabId, action);
+  },
+  getTabCwd(tabId) {
+    return tabCwds.get(tabId) || null;
   },
   onClaudeOverflowAction(cardId, action) {
     void handleClaudeOverflowAction(cardId, action);
@@ -5137,6 +5206,7 @@ function setNav(id: NavId): void {
   if (id === "files") void syncFilesPanel(true);
   if (id === "flows") void refreshFlowList();
   if (id === "projects") void projectsRail?.refresh();
+  if (id === "journal") void refreshJournalList();
   if (meetings) {
     void refreshMeetingList();
     syncMeetingStageEmpty();
@@ -6032,6 +6102,218 @@ function mountTabView(
   return view;
 }
 
+type JournalMetaItem = {
+  id: string;
+  title: string;
+  date: string;
+  kind: "memo" | "summary";
+  range?: "day" | "week";
+  createdAt: string;
+  updatedAt: string;
+};
+
+const journalState = {
+  list: [] as JournalMetaItem[],
+  activeId: null as string | null,
+  summarizing: false,
+};
+
+function localJournalDateKey(d = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function formatJournalDateLabel(date: string): string {
+  const parts = date.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return date;
+  const d = new Date(parts[0]!, parts[1]! - 1, parts[2]!);
+  try {
+    return d.toLocaleDateString(state.locale === "ko" ? "ko-KR" : "en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+    });
+  } catch {
+    return date;
+  }
+}
+
+async function hydrateJournalCard(cardId: string): Promise<void> {
+  const card = board.findCard(cardId);
+  if (!card || card.kind !== "journal") return;
+  const note = await api.getJournalNote(card.noteId);
+  if (!note) {
+    board.setJournalContent(cardId, {
+      body: "",
+      title: card.title,
+    });
+    return;
+  }
+  board.setJournalContent(cardId, {
+    title: note.meta.title,
+    date: note.meta.date,
+    noteKind: note.meta.kind,
+    body: note.body,
+  });
+}
+
+async function persistJournalCard(
+  cardId: string,
+  patch: { title?: string; body?: string }
+): Promise<void> {
+  const card = board.findCard(cardId);
+  if (!card || card.kind !== "journal") return;
+  if (patch.title != null) card.title = patch.title;
+  const saved = await api.saveJournalNote({
+    id: card.noteId,
+    title: patch.title,
+    body: patch.body,
+  });
+  if (saved) {
+    const hit = journalState.list.find((n) => n.id === saved.meta.id);
+    if (hit) {
+      hit.title = saved.meta.title;
+      hit.updatedAt = saved.meta.updatedAt;
+      hit.date = saved.meta.date;
+    }
+    if (activeNav === "journal") renderJournalList();
+  }
+}
+
+async function openJournalOnBoard(noteId: string): Promise<void> {
+  const note = await api.getJournalNote(noteId);
+  if (!note) {
+    showToast(t("journal.notFound"), "error");
+    await refreshJournalList();
+    return;
+  }
+  journalState.activeId = note.meta.id;
+  board.addJournal({
+    noteId: note.meta.id,
+    title: note.meta.title,
+    date: note.meta.date,
+    noteKind: note.meta.kind,
+    body: note.body,
+  });
+  renderJournalList();
+}
+
+async function createAndOpenJournalMemo(): Promise<void> {
+  try {
+    const note = await api.createJournalNote({
+      date: localJournalDateKey(),
+      title: t("journal.newTitle", { date: localJournalDateKey() }),
+    });
+    await refreshJournalList();
+    await openJournalOnBoard(note.meta.id);
+  } catch (err) {
+    showToast(t("journal.createFail"), "error", {
+      detail: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+function renderJournalList(): void {
+  els.journalList.innerHTML = "";
+  const empty = journalState.list.length === 0;
+  els.journalListEmpty.classList.toggle("hidden", !empty);
+  if (empty) return;
+
+  const groups = new Map<string, JournalMetaItem[]>();
+  for (const item of journalState.list) {
+    const list = groups.get(item.date) || [];
+    list.push(item);
+    groups.set(item.date, list);
+  }
+  const dates = [...groups.keys()].sort((a, b) => b.localeCompare(a));
+  for (const date of dates) {
+    const section = document.createElement("section");
+    section.className = "journal-day";
+    section.innerHTML = `
+      <header class="journal-day-head">
+        <span class="journal-day-label">${escapeHtml(formatJournalDateLabel(date))}</span>
+        <span class="journal-day-key">${escapeHtml(date)}</span>
+      </header>
+      <ul class="journal-day-list"></ul>
+    `;
+    const ul = section.querySelector(".journal-day-list")!;
+    for (const item of groups.get(date) || []) {
+      const li = document.createElement("li");
+      li.className = `journal-list-item${item.id === journalState.activeId ? " active" : ""}`;
+      const kind =
+        item.kind === "summary"
+          ? `<span class="journal-list-badge">${escapeHtml(t("journal.kindSummary"))}</span>`
+          : "";
+      li.innerHTML = `
+        <button type="button" class="journal-list-main" data-id="${escapeHtml(item.id)}">
+          <span class="journal-list-title">${escapeHtml(item.title)}</span>
+          ${kind}
+        </button>
+        <button type="button" class="journal-list-sum icon" data-sum="${escapeHtml(item.id)}" data-i18n-title="journal.summarizeNote" title="${escapeHtml(t("journal.summarizeNote"))}" aria-label="${escapeHtml(t("journal.summarizeNote"))}">${icons.sparkles(13)}</button>
+        <button type="button" class="journal-list-del icon" data-del="${escapeHtml(item.id)}" data-i18n-title="journal.delete" title="${escapeHtml(t("journal.delete"))}" aria-label="${escapeHtml(t("journal.delete"))}">${icons.trash(13)}</button>
+      `;
+      ul.append(li);
+    }
+    els.journalList.append(section);
+  }
+}
+
+async function refreshJournalList(): Promise<void> {
+  try {
+    journalState.list = await api.listJournalNotes();
+  } catch {
+    journalState.list = [];
+  }
+  renderJournalList();
+}
+
+async function deleteJournalNoteById(id: string): Promise<void> {
+  const item = journalState.list.find((n) => n.id === id);
+  const ok = window.confirm(
+    t("journal.deleteConfirm", { title: item?.title || id })
+  );
+  if (!ok) return;
+  await api.deleteJournalNote(id);
+  const open = board.findJournalByNoteId(id);
+  if (open) board.removeCard(open.id);
+  if (journalState.activeId === id) journalState.activeId = null;
+  await refreshJournalList();
+}
+
+async function runJournalSummarize(
+  input:
+    | { mode: "note"; id: string }
+    | { mode: "day"; date?: string }
+    | { mode: "week"; date?: string }
+): Promise<void> {
+  if (journalState.summarizing) return;
+  journalState.summarizing = true;
+  try {
+    const res = await api.summarizeJournal(input);
+    if ("error" in res) {
+      if (res.error === "claude_not_found") {
+        showToast(t("journal.err.claudeMissing"), "error");
+        return;
+      }
+      if (res.error === "no_content") {
+        showToast(t("journal.err.noContent"), "error");
+        return;
+      }
+      showToast(t("journal.summarizeFail"), "error", { detail: res.error });
+      return;
+    }
+    await refreshJournalList();
+    await openJournalOnBoard(res.note.meta.id);
+    showToast(t("journal.summaryReady"), "ok");
+  } catch (err) {
+    showToast(t("journal.summarizeFail"), "error", {
+      detail: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    journalState.summarizing = false;
+  }
+}
+
 function formatMeetingWhen(iso: string): string {
   try {
     const d = new Date(iso);
@@ -6329,7 +6611,7 @@ async function openClaudeSession(input: {
   sessionId?: string;
   cardId?: string;
   title?: string;
-  layout?: Pick<ClaudeCard, "x" | "y" | "w" | "h" | "minimized" | "z">;
+  layout?: Partial<Pick<ClaudeCard, "x" | "y" | "w" | "h" | "minimized" | "z">>;
   activate?: boolean;
 }): Promise<ClaudeCard | null> {
   try {
@@ -6403,6 +6685,7 @@ async function openClaudeSession(input: {
     refreshClaudeStripUsage();
     projectsRail?.setActiveCwd(opened.cwd);
     projectsRail?.scheduleRefresh();
+    board.refreshLinks();
     scheduleBoardSave();
     return card;
   } catch (err) {
@@ -6952,10 +7235,74 @@ async function addManualSubPrompt(parentCardId: string): Promise<void> {
   scheduleBoardSave();
 }
 
+function sameBoardCwd(a?: string | null, b?: string | null): boolean {
+  if (!a || !b) return false;
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  return norm(a) === norm(b);
+}
+
+function layoutBesideTerminal(
+  tabId: string
+): Partial<Pick<ClaudeCard, "x" | "y" | "w" | "h" | "minimized" | "z">> | undefined {
+  const term = board
+    .getCards()
+    .find(
+      (c): c is TerminalCard => c.kind === "terminal" && c.tabId === tabId
+    );
+  if (!term) return undefined;
+  const gap = 28;
+  let x = term.x + term.w + gap;
+  let y = term.y;
+  // Prefer right; if that leaves little room, stack below.
+  if (x + term.w > 4800) {
+    x = term.x;
+    y = term.y + term.h + gap;
+  }
+  return { x, y, w: term.w, h: term.h };
+}
+
+async function openClaudeFromTerminal(tabId: string): Promise<void> {
+  const tab = state.tabs.get(tabId);
+  if (!tab) return;
+  if (tab.kind !== "local") {
+    showToast(t("board.menu.openClaude.ssh"), "info");
+    return;
+  }
+  const cwd = (await cwdForTab(tabId)) || tabCwds.get(tabId);
+  if (!cwd) {
+    showToast(t("board.menu.openClaude.noCwd"), "error");
+    return;
+  }
+  tabCwds.set(tabId, cwd);
+
+  const existing = board
+    .getCards()
+    .filter(
+      (c): c is ClaudeCard => c.kind === "claude" && sameBoardCwd(c.cwd, cwd)
+    )
+    .sort((a, b) => b.z - a.z);
+  if (existing[0]) {
+    board.expandTerminal(existing[0].tabId);
+    board.focusCard(existing[0].id);
+    board.refreshLinks();
+    return;
+  }
+
+  await openClaudeSession({
+    cwd,
+    layout: layoutBesideTerminal(tabId),
+  });
+  board.refreshLinks();
+}
+
 async function handleTerminalOverflowAction(
   tabId: string,
   action: TerminalOverflowAction
 ): Promise<void> {
+  if (action === "open-claude") {
+    await openClaudeFromTerminal(tabId);
+    return;
+  }
   if (!CURSOR_API_UI_ENABLED) return;
   if (action === "open-cursor") {
     const tab = state.tabs.get(tabId);
@@ -7061,6 +7408,12 @@ const editorPane = createEditorPane({
   writeRemote: (tabId, filePath, content) =>
     api.writeTabFile(tabId, filePath, content),
   onVisibilityChange: setEditorVisible,
+  onPinToBoard({ path, tabId }) {
+    void pinArtifact({
+      path,
+      sourceTabId: tabId || state.activeTabId || undefined,
+    });
+  },
 });
 {
   let dragging = false;
@@ -7327,9 +7680,95 @@ async function resolveTerminalPath(
   return joinFsPath(cwd, path);
 }
 
+async function refreshArtifactCard(cardId: string): Promise<void> {
+  const card = board.findCard(cardId);
+  if (!card || card.kind !== "artifact") return;
+  const sourceTabId = card.sourceTabId;
+  const sourceTab = sourceTabId ? state.tabs.get(sourceTabId) : undefined;
+  const result =
+    sourceTab?.kind === "ssh"
+      ? await api.readTabFile(sourceTabId!, card.path)
+      : await api.readFile(card.path);
+  if ("error" in result && result.error) {
+    board.setArtifactContent(cardId, "", {
+      error: result.error || t("board.artifactLoadFail"),
+    });
+    return;
+  }
+  if ("kind" in result && result.kind === "image") {
+    board.setArtifactContent(cardId, "", {
+      error: t("editor.imagePreview"),
+    });
+    return;
+  }
+  const content =
+    "content" in result && typeof result.content === "string"
+      ? result.content
+      : "";
+  board.setArtifactContent(cardId, content);
+}
+
+async function openArtifactInEditor(cardId: string): Promise<void> {
+  const card = board.findCard(cardId);
+  if (!card || card.kind !== "artifact") return;
+  const sourceTabId = card.sourceTabId;
+  const sourceTab = sourceTabId ? state.tabs.get(sourceTabId) : undefined;
+  if (sourceTab?.kind === "ssh") {
+    const result = await editorPane.openRemote(sourceTabId!, card.path);
+    if (!result.ok && result.error === "too_large") {
+      await openLargeFileInPager("remote", card.path, sourceTabId!);
+    }
+    return;
+  }
+  const result = await editorPane.openLocal(card.path);
+  if (!result.ok && result.error === "too_large") {
+    await openLargeFileInPager("local", card.path);
+  }
+}
+
+/**
+ * Pin a local/remote file path as a sticky artifact card near its source.
+ * Re-pinning the same path focuses the existing card.
+ */
+async function pinArtifact(opts: {
+  path: string;
+  sourceTabId?: string;
+  sourceCardId?: string;
+  toast?: boolean;
+}): Promise<void> {
+  const path = opts.path.trim();
+  if (!path) {
+    showToast(t("board.artifactPinFail"), "error");
+    return;
+  }
+  const sourceCard =
+    opts.sourceCardId
+      ? board.findCard(opts.sourceCardId)
+      : opts.sourceTabId
+        ? ptyCardForTab(opts.sourceTabId)
+        : undefined;
+  const card = board.addArtifact({
+    path,
+    sourceCardId:
+      sourceCard &&
+      (sourceCard.kind === "terminal" || sourceCard.kind === "claude")
+        ? sourceCard.id
+        : opts.sourceCardId,
+    sourceTabId:
+      sourceCard &&
+      (sourceCard.kind === "terminal" || sourceCard.kind === "claude")
+        ? sourceCard.tabId
+        : opts.sourceTabId,
+  });
+  await refreshArtifactCard(card.id);
+  if (opts.toast !== false) {
+    showToast(t("board.artifactPinned", { name: card.title }), "ok");
+  }
+}
+
 /**
  * Terminal / Claude path & file:// links → editor above the board.
- * ⌘/Ctrl-click opens in the OS file manager instead.
+ * ⌥/Alt-click pins a sticky artifact. ⌘/Ctrl-click opens in the OS file manager.
  */
 async function handleTerminalPathLink(
   tabId: string,
@@ -7350,6 +7789,23 @@ async function handleTerminalPathLink(
     if (!res.ok) {
       showToast(t("files.openFolderFail"), "error", { detail: res.error });
     }
+    return;
+  }
+
+  if (event.altKey) {
+    // Directories are not sticky previews — only pin files.
+    const tab = state.tabs.get(tabId);
+    const listed =
+      tab?.kind === "ssh"
+        ? await api.listTabDir(tabId, abs)
+        : await api.listDir(abs);
+    if (!listed.error) {
+      showToast(t("board.artifactPinFail"), "error", {
+        detail: t("files.kindDir"),
+      });
+      return;
+    }
+    await pinArtifact({ path: abs, sourceTabId: tabId });
     return;
   }
 
@@ -7428,6 +7884,8 @@ async function applyCwdToFiles(tabId: string, cwd: string): Promise<void> {
   tabCwds.set(tabId, cwd);
   invalidateMentionCache();
   if (state.activeTabId === tabId) updateStripPath();
+  // Soft terminal↔Claude path links follow live cwd.
+  board.refreshLinks();
   // Only the board-selected terminal drives the files panel.
   if (filesFollowTabId !== tabId) return;
   if (!ptyCardForTab(tabId)) {
@@ -7545,6 +8003,41 @@ els.flowList.addEventListener("click", (e) => {
   ) as HTMLElement | null;
   if (open?.dataset.flowOpen) void placeFlowOnBoard(open.dataset.flowOpen);
 });
+document.getElementById("btn-new-journal")!.onclick = () => {
+  setNav("journal");
+  void createAndOpenJournalMemo();
+};
+document.getElementById("btn-journal-day")!.onclick = () => {
+  void runJournalSummarize({ mode: "day", date: localJournalDateKey() });
+};
+document.getElementById("btn-journal-week")!.onclick = () => {
+  void runJournalSummarize({ mode: "week", date: localJournalDateKey() });
+};
+els.journalList.addEventListener("click", (e) => {
+  const del = (e.target as HTMLElement).closest(
+    "[data-del]"
+  ) as HTMLElement | null;
+  if (del?.dataset.del) {
+    e.preventDefault();
+    void deleteJournalNoteById(del.dataset.del);
+    return;
+  }
+  const sum = (e.target as HTMLElement).closest(
+    "[data-sum]"
+  ) as HTMLElement | null;
+  if (sum?.dataset.sum) {
+    e.preventDefault();
+    void runJournalSummarize({ mode: "note", id: sum.dataset.sum });
+    return;
+  }
+  const open = (e.target as HTMLElement).closest(
+    "[data-id]"
+  ) as HTMLElement | null;
+  if (open?.dataset.id) {
+    void openJournalOnBoard(open.dataset.id);
+  }
+});
+
 document.getElementById("btn-new-meeting")!.onclick = () => {
   setNav("meetings");
   void createAndOpenMeeting();

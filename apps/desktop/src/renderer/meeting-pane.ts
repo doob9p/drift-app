@@ -1,8 +1,5 @@
 import type { DesktopApi } from "../../electron/preload";
-import {
-  isApiKeyError,
-  showNeedApiKeyToast,
-} from "./cursor-api-key.js";
+import { isApiKeyError } from "./cursor-api-key.js";
 import { icons } from "./icons.js";
 import { getLocale, t } from "./i18n.js";
 import { renderMarkdown } from "./markdown.js";
@@ -626,12 +623,9 @@ export function createMeetingPane(opts: {
     try {
       const res = await opts.api.summarizeMeeting(opts.meetingId);
       if ("error" in res) {
+        showToast(localizeMeetingError(res.error), "error");
         if (isApiKeyError(res.error)) {
-          showNeedApiKeyToast(opts.api, {
-            openSettings: opts.onNeedApiKey,
-          });
-        } else {
-          showToast(localizeMeetingError(res.error), "error");
+          opts.onNeedApiKey?.();
         }
         renderSummary();
         return;
@@ -748,6 +742,8 @@ function localizeMeetingError(codeOrMessage: string): string {
   switch (codeOrMessage) {
     case "no_api_key":
       return t("meeting.err.noApiKey");
+    case "claude_not_found":
+      return t("meeting.err.claudeMissing");
     case "no_content":
       return t("meeting.err.noContent");
     case "not_found":

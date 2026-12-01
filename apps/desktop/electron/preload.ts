@@ -666,6 +666,89 @@ export type DesktopApi = {
       }
     | { error: string; runId?: string }
   >;
+  listJournalNotes: () => Promise<
+    Array<{
+      id: string;
+      title: string;
+      date: string;
+      kind: "memo" | "summary";
+      range?: "day" | "week";
+      createdAt: string;
+      updatedAt: string;
+    }>
+  >;
+  createJournalNote: (input?: {
+    title?: string;
+    date?: string;
+    kind?: "memo" | "summary";
+    range?: "day" | "week";
+    body?: string;
+  }) => Promise<{
+    meta: {
+      id: string;
+      title: string;
+      date: string;
+      kind: "memo" | "summary";
+      range?: "day" | "week";
+      createdAt: string;
+      updatedAt: string;
+    };
+    body: string;
+  }>;
+  getJournalNote: (id: string) => Promise<{
+    meta: {
+      id: string;
+      title: string;
+      date: string;
+      kind: "memo" | "summary";
+      range?: "day" | "week";
+      createdAt: string;
+      updatedAt: string;
+    };
+    body: string;
+  } | null>;
+  saveJournalNote: (input: {
+    id: string;
+    title?: string;
+    date?: string;
+    body?: string;
+  }) => Promise<{
+    meta: {
+      id: string;
+      title: string;
+      date: string;
+      kind: "memo" | "summary";
+      range?: "day" | "week";
+      createdAt: string;
+      updatedAt: string;
+    };
+    body: string;
+  } | null>;
+  deleteJournalNote: (id: string) => Promise<{ ok: true }>;
+  summarizeJournal: (
+    input:
+      | { mode: "note"; id: string }
+      | { mode: "day"; date?: string }
+      | { mode: "week"; date?: string }
+  ) => Promise<
+    | {
+        ok: true;
+        note: {
+          meta: {
+            id: string;
+            title: string;
+            date: string;
+            kind: "memo" | "summary";
+            range?: "day" | "week";
+            createdAt: string;
+            updatedAt: string;
+          };
+          body: string;
+        };
+        runId: string;
+      }
+    | { error: string; runId?: string }
+  >;
   potomon: PotomonBridge;
 };
 
@@ -1018,6 +1101,12 @@ const api: DesktopApi = {
   deleteMeeting: (id) => ipcRenderer.invoke("meeting:delete", id),
   exportMeeting: (id) => ipcRenderer.invoke("meeting:export", id),
   summarizeMeeting: (id) => ipcRenderer.invoke("meeting:summarize", id),
+  listJournalNotes: () => ipcRenderer.invoke("journal:list"),
+  createJournalNote: (input) => ipcRenderer.invoke("journal:create", input),
+  getJournalNote: (id) => ipcRenderer.invoke("journal:get", id),
+  saveJournalNote: (input) => ipcRenderer.invoke("journal:save", input),
+  deleteJournalNote: (id) => ipcRenderer.invoke("journal:delete", id),
+  summarizeJournal: (input) => ipcRenderer.invoke("journal:summarize", input),
   potomon: {
     state: () => ipcRenderer.invoke("potomon:state"),
     connect: (name) => ipcRenderer.invoke("potomon:connect", name),

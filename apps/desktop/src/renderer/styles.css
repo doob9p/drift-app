@@ -3554,6 +3554,21 @@ body.is-resizing-col {
   opacity: 1;
 }
 
+/* Soft same-cwd link between a terminal and Claude — dashed, quieter than prompt links. */
+.board-link-cwd {
+  stroke: color-mix(in srgb, var(--accent) 35%, var(--text-3));
+  stroke-dasharray: 3 5;
+  stroke-width: 1.25;
+  opacity: 0.55;
+}
+
+.board-link-cwd.is-active {
+  stroke: color-mix(in srgb, var(--accent) 80%, var(--text-2));
+  stroke-dasharray: 4 4;
+  stroke-width: 1.75;
+  opacity: 0.95;
+}
+
 .board-link-dot {
   fill: color-mix(in srgb, var(--accent) 55%, var(--panel));
   stroke: color-mix(in srgb, var(--accent) 40%, transparent);
@@ -3568,6 +3583,30 @@ body.is-resizing-col {
 
 .board-link-dot.is-sub {
   fill: color-mix(in srgb, var(--text-2) 40%, var(--panel));
+}
+
+.board-link-dot.is-cwd {
+  fill: color-mix(in srgb, var(--accent) 30%, var(--panel));
+  opacity: 0.85;
+}
+
+.board-card.is-cwd-pair:not(.is-focused) {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent),
+    0 10px 28px rgba(0, 0, 0, 0.22);
+}
+
+.board-card-gather {
+  display: none;
+  color: color-mix(in srgb, var(--accent) 85%, var(--text-2));
+}
+
+.board-card.has-cwd-pair .board-card-gather {
+  display: inline-grid;
+}
+
+.board-card.is-minimized .board-card-gather {
+  display: none;
 }
 
 .board-card-prompt.is-sub {
@@ -3780,6 +3819,16 @@ body.is-resizing-col {
 .board-minimap-card-prompt {
   border-color: color-mix(in srgb, var(--text-2) 35%, transparent);
   background: color-mix(in srgb, var(--panel-2) 65%, #222);
+}
+
+.board-minimap-card-artifact {
+  border-color: color-mix(in srgb, #c9a227 45%, transparent);
+  background: color-mix(in srgb, #c9a227 18%, #1a2230);
+}
+
+.board-minimap-card-journal {
+  border-color: color-mix(in srgb, #6aa9ff 45%, transparent);
+  background: color-mix(in srgb, #6aa9ff 16%, #1a2230);
 }
 
 .board-minimap-card.is-focused {
@@ -7334,6 +7383,151 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   background: rgba(217, 120, 132, 0.12);
 }
 
+.journal-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.journal-tool-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.35rem;
+}
+
+.journal-tool-row .ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  height: 30px;
+  font-size: 0.72rem;
+}
+
+.journal-list-empty {
+  padding: 0.85rem 1rem;
+  font-size: 0.78rem;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+.journal-list-empty.hidden {
+  display: none;
+}
+
+.journal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0 0.55rem 1rem;
+  overflow: auto;
+  min-height: 0;
+}
+
+.journal-day-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0 0.35rem 0.35rem;
+}
+
+.journal-day-label {
+  font-size: 0.72rem;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.journal-day-key {
+  font-size: 0.65rem;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-day-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.journal-list-item {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: stretch;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
+}
+
+.journal-list-item.active {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel-2));
+}
+
+.journal-list-item:hover {
+  border-color: color-mix(in srgb, var(--text) 14%, transparent);
+}
+
+.journal-list-main {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  min-width: 0;
+  padding: 0.45rem 0.55rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 9px 0 0 9px;
+}
+
+.journal-list-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.journal-list-badge {
+  font-size: 0.62rem;
+  font-weight: 650;
+  color: color-mix(in srgb, #7eb8ff 90%, var(--text));
+}
+
+.journal-list-sum,
+.journal-list-del {
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  opacity: 0;
+  width: 28px;
+}
+
+.journal-list-item:hover .journal-list-sum,
+.journal-list-item:hover .journal-list-del,
+.journal-list-item.active .journal-list-sum,
+.journal-list-item.active .journal-list-del {
+  opacity: 1;
+}
+
+.journal-list-sum:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.journal-list-del:hover {
+  color: #f0a0a8;
+  background: rgba(217, 120, 132, 0.12);
+}
+
 .meeting-pane {
   display: flex;
   flex-direction: column;
@@ -8366,6 +8560,214 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   flex: 1;
   overflow: hidden;
   padding: 0.55rem 0.6rem 0.65rem;
+}
+
+.board-card-artifact {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: color-mix(in srgb, var(--panel) 92%, #c9a227 8%);
+  border-color: color-mix(in srgb, #c9a227 28%, var(--border));
+}
+
+.board-card-artifact.is-focused {
+  border-color: color-mix(in srgb, #c9a227 55%, var(--accent));
+}
+
+.board-card-artifact .artifact-path {
+  padding: 0.2rem 0.7rem 0.35rem;
+  font-size: 0.68rem;
+  line-height: 1.25;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  user-select: text;
+}
+
+.board-card-artifact .artifact-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.65rem 0.75rem 0.8rem;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.board-card-artifact.is-minimized .artifact-path,
+.board-card-artifact.is-minimized .artifact-body,
+.board-card-artifact.is-minimized .board-card-refresh,
+.board-card-artifact.is-minimized .board-card-open-editor {
+  display: none;
+}
+
+.artifact-loading,
+.artifact-error {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 0.78rem;
+}
+
+.artifact-error {
+  color: color-mix(in srgb, #e57373 85%, var(--text));
+}
+
+.artifact-md {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.artifact-md h1,
+.artifact-md h2,
+.artifact-md h3 {
+  margin: 0.35rem 0 0.1rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text);
+}
+
+.artifact-md h1 {
+  font-size: 1.05rem;
+}
+
+.artifact-md h2 {
+  font-size: 0.95rem;
+}
+
+.artifact-md h3 {
+  font-size: 0.86rem;
+}
+
+.artifact-md p {
+  margin: 0;
+}
+
+.artifact-md ul {
+  margin: 0.15rem 0;
+  padding-left: 1.15rem;
+}
+
+.artifact-md li {
+  margin: 0.1rem 0;
+}
+
+.artifact-md code,
+.artifact-pre code,
+.artifact-code code {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.78em;
+}
+
+.artifact-md code {
+  padding: 0.05em 0.3em;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--panel-2) 80%, transparent);
+}
+
+.artifact-md a {
+  color: var(--accent);
+}
+
+.artifact-pre,
+.artifact-code {
+  margin: 0.25rem 0;
+  padding: 0.55rem 0.65rem;
+  overflow: auto;
+  border-radius: 8px;
+  background: color-mix(in srgb, #0d1117 70%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
+.board-card-journal {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: color-mix(in srgb, var(--panel) 92%, #6aa9ff 8%);
+  border-color: color-mix(in srgb, #6aa9ff 28%, var(--border));
+}
+
+.board-card-journal.is-focused {
+  border-color: color-mix(in srgb, #6aa9ff 55%, var(--accent));
+}
+
+.board-card-journal .journal-title {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 650;
+  font-size: 0.82rem;
+  padding: 0;
+  outline: none;
+}
+
+.board-card-journal .journal-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.15rem 0.7rem 0.35rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  font-size: 0.68rem;
+  color: var(--text-2);
+}
+
+.board-card-journal .journal-kind {
+  padding: 0.05rem 0.35rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, #6aa9ff 16%, transparent);
+  color: color-mix(in srgb, #9cc7ff 90%, var(--text));
+  font-weight: 650;
+}
+
+.board-card-journal .journal-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.board-card-journal .journal-editor,
+.board-card-journal .journal-preview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.7rem 0.8rem 0.85rem;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  resize: none;
+  outline: none;
+}
+
+.board-card-journal .journal-editor {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.78rem;
+}
+
+.board-card-journal .journal-placeholder {
+  color: var(--text-3);
+  font-size: 0.78rem;
+}
+
+.board-card-journal.is-minimized .journal-meta,
+.board-card-journal.is-minimized .journal-body,
+.board-card-journal.is-minimized .journal-mode-btn {
+  display: none;
 }
 
 .flow-inspect-body .flow-detail-console {
