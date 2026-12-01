@@ -490,6 +490,9 @@ export function createPotomonService(opts: {
       moves: f.profile.moves.map((m: any) => m.name),
       customized: f.profile.movesCustomized === true,
       isActive: !!f.isActive,
+      ivs: f.profile.ivs ? { ...f.profile.ivs } : null,
+      natureId: f.nature ?? null,
+      statOverride: f.profile.statOverride ? { ...f.profile.statOverride } : null,
     };
   }
   function companionView() {
@@ -521,7 +524,7 @@ export function createPotomonService(opts: {
       })),
       party: companion.party.filter((p: any) => p.fighter).map((p: any) => ({
         key: p.key, ...fighterView(p.fighter), main: p.key === "main",
-        battle: companion.isShown(p.key, "battle"), widget: companion.isShown(p.key, "widget"),
+        battle: companion.isShown(p.key, "battle"),
       })),
       partners: companion.partnerCandidates.map((f: any) => ({ id: f.id, name: nameOf(f.megaID ?? f.speciesID), level: f.profile.level })),
       storedCount: companion.storedFighters.length,
@@ -574,7 +577,22 @@ export function createPotomonService(opts: {
       companion.setShown(String(key), "battle", on === true);
       return { ok: true };
     },
-    setInWidget: (key: string, on: boolean) => { companion.setShown(String(key), "widget", on === true); return { ok: true }; },
+    cheatSetSpecies: async (speciesID: number) => {
+      const ok = await companion.cheatSetSpecies(speciesID);
+      return ok ? { ok: true } : { error: "그 번호의 포켓몬을 불러오지 못했어요 (1~1025)" };
+    },
+    cheatAdd: async (speciesID: number) => {
+      const ok = await companion.cheatAdd(speciesID);
+      return ok ? { ok: true } : { error: "그 번호의 포켓몬을 추가하지 못했어요 (1~1025)" };
+    },
+    cheatRelease: (fighterID: string) => {
+      const ok = companion.cheatRelease(String(fighterID || "main"));
+      return ok ? { ok: true } : { error: "놓아줄 포켓몬을 찾지 못했어요" };
+    },
+    cheatEdit: (fighterID: string, patch: any) => {
+      const ok = companion.cheatEdit(String(fighterID || "main"), patch && typeof patch === "object" ? patch : {});
+      return ok ? { ok: true } : { error: "대상을 찾지 못했어요" };
+    },
     buyEgg: (tier: string | null) => (EGG_TIERS.includes(tier as any) && companion.buyEgg(tier) ? { ok: true } : { error: "토큰이 부족하거나 지금은 살 수 없습니다" }),
     buyItem: (kind: string, count = 1) => {
       if (!ITEM_INFO[kind] || NOT_SOLD.has(kind) || !Number.isInteger(count) || count < 1) return { error: "살 수 없는 물건입니다" };

@@ -56,7 +56,6 @@ import {
   type ProjectsRailController,
 } from "./claude-projects-rail.js";
 import { mountPotomonTab, type PotomonTab } from "./potomon-tab.js";
-import { mountPotomonWidget } from "./potomon-widget.js";
 import { createPotomonWindow } from "./potomon-float.js";
 import { createPotomonBattleWindow } from "./potomon-battle-float.js";
 import type {
@@ -4970,11 +4969,6 @@ window.cursorTerm.potomon.onEvent((ev, data) => {
   setPotomonInviteBadge(!!data);
   // 메뉴 버튼이 없으니 도전 신청이 오면 게임 창을 열어 수락·거절할 수 있게 한다
   if (data && isPotomonUnlocked() && !potomonPcHidden) gameWindow.open();
-});
-
-mountPotomonWidget({
-  // 보드 위젯은 보여 주기만 한다(누르면 게임을 열지 않는다). 게임 창이 열려 있으면 위젯은 숨긴다.
-  canShow: () => isPotomonUnlocked() && !potomonPcHidden && !gameWindow.isOpen(),
 });
 
 function setNav(id: NavId): void {

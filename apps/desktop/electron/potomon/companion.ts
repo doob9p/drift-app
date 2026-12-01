@@ -118,6 +118,14 @@ function decodeProfile(p) {
     moves: (Array.isArray(p.moves) ? p.moves : []).filter((m) => m && typeof m.name === 'string').map((m) => ({ name: m.name, learnedAtLevel: num(m.learnedAtLevel) })),
   };
   if (p.movesCustomized === true) out.movesCustomized = true;
+  if (isPlainObj(p.statOverride)) {
+    const ov = {};
+    for (const k of keys) {
+      const v = Math.floor(Number(p.statOverride[k]));
+      if (Number.isFinite(v)) ov[k] = Math.min(999, Math.max(1, v));
+    }
+    if (Object.keys(ov).length) out.statOverride = ov;
+  }
   return P.sanitize(out);
 }
 
@@ -963,6 +971,211 @@ class Companion extends EventEmitter {
     if (e) { body(e.profile); applied = true; }
     if (!applied) return false;
     this.state.inventory[kind] = this.itemCount(kind) - 1;
+    this._commit();
+    return true;
+  }
+
+  // ── 치트: 원하는 종으로 바꾸기 · 레벨/개체값/실전 능력치 임의 수정 ──
+  _pathToSpecies(node, target, acc = []) {
+    const next = acc.concat(node.speciesID);
+    if (node.speciesID === target) return next;
+    for (const c of node.children || []) {
+      const hit = this._pathToSpecies(c, target, next);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  /** 보유 개체를 놓아준다(도감에 놓아줌 기록). 메인이면 알 상태로 돌아간다. */
+  cheatRelease(fighterID) {
+    const id = String(fighterID || '');
+    const s = this.state;
+    const a = s.active;
+    const dropParty = (key) => {
+      s.partyIDs = s.partyIDs.filter((x) => x !== key);
+      s.hiddenInBattle = s.hiddenInBattle.filter((x) => x !== key);
+      s.hiddenInWidget = s.hiddenInWidget.filter((x) => x !== key);
+    };
+    if (a?.profile && (id === 'main' || id === a.profile.instanceID)) {
+      const instanceID = a.profile.instanceID;
+      const existing = s.dex.find((x) => x.profile?.instanceID === instanceID && x.releasedAt === undefined);
+      if (existing) {
+        existing.releasedAt = this._swiftNow();
+        delete existing.storedMon;
+      } else {
+        const chain = a.pathIDs.slice(0, Math.max(1, a.stageIndex + 1));
+        const e = this._dexEntryFrom(a, chain);
+        e.releasedAt = this._swiftNow();
+        s.dex.push(e);
+      }
+      dropParty(instanceID);
+      dropParty('main');
+      s.active = null;
+      this._gen += 1;
+      this._line = null;
+      if (s.eggSuspended) s.eggSuspended = false;
+      else {
+        s.eggUsage = 0;
+        s.eggTier = null;
+        s.eggPrayers = null;
+        s.pendingHatchID = null;
+        s.pendingForm = null;
+      }
+      this._commit();
+      this.tick();
+      return true;
+    }
+    const e = s.dex.find((x) => x.profile?.instanceID === id && x.releasedAt === undefined);
+    if (!e) return false;
+    e.releasedAt = this._swiftNow();
+    delete e.storedMon;
+    dropParty(id);
+    this._commit();
+    return true;
+  }
+  /** 도감 번호로 새 동료를 보관 추가. 파티에 자리가 있으면 넣는다. */
+  async cheatAdd(speciesID) {
+    const id = Math.floor(Number(speciesID));
+    if (!Number.isInteger(id) || id < 1 || id > 1025) return false;
+    let line;
+    try { line = await this.provider.line(id); } catch { return false; }
+    const path = this._pathToSpecies(line.tree, id) || [id];
+    const profile = P.generate(this._next64());
+    let details = this._details.get(id);
+    if (!details) {
+      try { details = await this.provider.pokemonDetails(id); this._details.set(id, details); } catch { /* enrich later */ }
+    }
+    if (details) P.enrich(profile, details);
+    const mon = {
+      baseID: line.baseID,
+      pathIDs: path,
+      plannedPathIDs: path,
+      stageIndex: path.length - 1,
+      usedAtStage: 0,
+      rarity: line.rarity,
+      totalForms: Math.max(1, path.length),
+      isShiny: false,
+      nature: 'hardy',
+      profile,
+      hasGrowthBoost: false,
+      graduated: false,
+    };
+    this.state.dex.push(this._dexEntryFrom(mon, path, { storedMon: JSON.parse(JSON.stringify(mon)) }));
+    this.addToParty(profile.instanceID);
+    this._commit();
+    return true;
+  }
+  /** 메인(또는 알)을 도감 번호 speciesID 로 바꿈. 레벨·개체값·이로치는 유지 가능. */
+  async cheatSetSpecies(speciesID, { keepProfile = true } = {}) {
+    const id = Math.floor(Number(speciesID));
+    if (!Number.isInteger(id) || id < 1 || id > 1025) return false;
+    let line;
+    try { line = await this.provider.line(id); } catch { return false; }
+    const path = this._pathToSpecies(line.tree, id) || [id];
+    const s = this.state;
+    const prev = s.active;
+    let profile;
+    if (keepProfile && prev?.profile) {
+      profile = JSON.parse(JSON.stringify(prev.profile));
+      profile.moves = [];
+      delete profile.movesCustomized;
+      profile.abilitySlot = null;
+      profile.abilityName = null;
+      profile.abilityIsHidden = false;
+      profile.gender = null;
+    } else {
+      profile = P.generate(this._next64());
+    }
+    let details = this._details.get(id);
+    if (!details) {
+      try { details = await this.provider.pokemonDetails(id); this._details.set(id, details); } catch { /* enrich later */ }
+    }
+    if (details) P.enrich(profile, details);
+    s.eggUsage = 0;
+    s.eggTier = null;
+    s.eggPrayers = null;
+    s.pendingHatchID = null;
+    s.pendingForm = null;
+    s.eggSuspended = false;
+    s.active = {
+      baseID: line.baseID,
+      pathIDs: path,
+      plannedPathIDs: path,
+      stageIndex: path.length - 1,
+      usedAtStage: 0,
+      rarity: line.rarity,
+      totalForms: Math.max(1, path.length),
+      isShiny: prev?.isShiny === true,
+      nature: prev?.nature && P.NATURES.includes(prev.nature) ? prev.nature : 'hardy',
+      profile,
+      hasGrowthBoost: false,
+      graduated: false,
+    };
+    this._gen += 1;
+    this._line = null;
+    this._commit();
+    await this.tick();
+    return true;
+  }
+  /** 보유 개체(메인·도감)의 레벨·개체값·이로치·성격·실전 능력치 보정 */
+  cheatEdit(fighterID, patch = {}) {
+    const id = String(fighterID || '');
+    const a = this.state.active;
+    let mon = null;
+    let profile = null;
+    if (a?.profile && (id === 'main' || id === a.profile.instanceID)) {
+      mon = a;
+      profile = a.profile;
+    } else {
+      const e = this.state.dex.find((x) => x.profile?.instanceID === id && x.releasedAt === undefined);
+      if (!e) return false;
+      mon = e.storedMon || e;
+      profile = e.profile;
+      if (e.storedMon) e.storedMon.profile = profile;
+    }
+    if (!profile) return false;
+    if (patch.level != null) {
+      const lv = Math.floor(Number(patch.level));
+      if (Number.isFinite(lv)) profile.level = Math.min(100, Math.max(1, lv));
+    }
+    if (patch.ivs && typeof patch.ivs === 'object') {
+      for (const k of ['hp', 'attack', 'defense', 'specialAttack', 'specialDefense', 'speed']) {
+        if (patch.ivs[k] == null) continue;
+        const v = Math.floor(Number(patch.ivs[k]));
+        if (Number.isFinite(v)) profile.ivs[k] = Math.min(31, Math.max(0, v));
+      }
+    }
+    if (typeof patch.shiny === 'boolean') {
+      if (mon === a) a.isShiny = patch.shiny;
+      else if (mon && mon.isShiny !== undefined) mon.isShiny = patch.shiny;
+      const e = this.state.dex.find((x) => x.profile?.instanceID === profile.instanceID);
+      if (e) e.isShiny = patch.shiny;
+    }
+    if (typeof patch.nature === 'string' && P.NATURES.includes(patch.nature)) {
+      if (mon === a) a.nature = patch.nature;
+      else if (mon && mon.nature !== undefined) mon.nature = patch.nature;
+      const e = this.state.dex.find((x) => x.profile?.instanceID === profile.instanceID);
+      if (e) e.nature = patch.nature;
+    }
+    if (patch.statOverride === null) {
+      delete profile.statOverride;
+    } else if (patch.statOverride && typeof patch.statOverride === 'object') {
+      const out = { ...(profile.statOverride || {}) };
+      for (const k of ['hp', 'attack', 'defense', 'specialAttack', 'specialDefense', 'speed']) {
+        if (patch.statOverride[k] == null || patch.statOverride[k] === '') {
+          delete out[k];
+          continue;
+        }
+        const v = Math.floor(Number(patch.statOverride[k]));
+        if (Number.isFinite(v)) out[k] = Math.min(999, Math.max(1, v));
+      }
+      if (Object.keys(out).length) profile.statOverride = out;
+      else delete profile.statOverride;
+    }
+    P.sanitize(profile);
+    if (patch.level != null) {
+      const lv = Math.floor(Number(patch.level));
+      if (Number.isFinite(lv)) profile.level = Math.min(100, Math.max(1, lv));
+    }
     this._commit();
     return true;
   }

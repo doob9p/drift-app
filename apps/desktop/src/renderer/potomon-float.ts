@@ -15,9 +15,12 @@ export type GameWindow = {
 };
 
 type Rect = { x: number; y: number; w: number; h: number };
-const KEY = "potomon.window.board.v1";
-const MIN_W = 340;
-const MIN_H = 380;
+/** v9: v8보다 조금만 더 */
+const KEY = "potomon.window.board.v9";
+const MIN_W = 420;
+const MIN_H = 480;
+const DEF_W = 1000;
+const DEF_H = 620;
 const GRIPS = ["n", "s", "e", "w", "ne", "nw", "se", "sw"] as const;
 
 function readRect(): Rect | null {
@@ -89,11 +92,12 @@ export function createPotomonWindow(opts: {
     const vr = (surface.parentElement ?? surface).getBoundingClientRect();
     return { x: (vr.left - sr.left) / s, y: (vr.top - sr.top) / s, w: vr.width / s, h: vr.height / s };
   };
+  // 보드 좌표라 화면보다 커도 된다. 예전엔 v.w/v.h 로 잘라서 DEF 를 올려도 안 커졌다.
   const defaults = (): Rect => {
     const v = visibleWorld();
-    const w = Math.min(440, Math.max(MIN_W, v.w - 48));
-    const h = Math.min(660, Math.max(MIN_H, v.h - 48));
-    return { x: v.x + Math.max(16, v.w - w - 24), y: v.y + 24, w, h };
+    const w = DEF_W;
+    const h = DEF_H;
+    return { x: v.x + 24, y: v.y + 24, w, h };
   };
   const clampRect = (r: Rect): Rect => {
     const w = Math.max(r.w, MIN_W);
@@ -106,7 +110,7 @@ export function createPotomonWindow(opts: {
     return { x: Math.min(Math.max(8, r.x), vw - cw - 8), y: Math.min(Math.max(8, r.y), vh - 40), w: cw, h: ch };
   };
 
-  let rect = clampRect(readRect() ?? (hosted ? defaults() : { x: 8, y: 64, w: 440, h: 620 }));
+  let rect = clampRect(readRect() ?? (hosted ? defaults() : { x: 8, y: 64, w: DEF_W, h: DEF_H }));
   let open = false;
   let mounted = false;
   const layoutListeners = new Set<() => void>();
@@ -245,7 +249,12 @@ export function createPotomonWindow(opts: {
     open() {
       if (open) return;
       if (!mounted) { mounted = true; opts.mountBody(body); }
-      if (hosted && !readRect()) { rect = clampRect(defaults()); applyRect(); }
+      // 저장값이 없으면(또는 키 버전 변경 후) DEF 크기로 연다. 열 때 한 번 저장해 다음에도 유지.
+      if (!readRect()) {
+        rect = clampRect(defaults());
+        saveRect(rect);
+        applyRect();
+      }
       setOpen(true);
       applyRect();
       raise();

@@ -1,4 +1,4 @@
-/* 포켓몬 탭 스테이지 루트와 보드 위젯(potomon-widget.ts)용 규칙만 남긴다. 나머지 레이아웃은 potomon-ui.css. */
+/* 포켓몬 탭 스테이지 루트. 나머지 레이아웃은 potomon-ui.css. */
 .potomon-stage {
   display: none;
   flex: 1;
@@ -17,73 +17,4 @@
 }
 .potomon-stage.hidden {
   display: none !important;
-}
-
-/* 보드 위젯: 파티 포켓몬이 아래쪽 띠 위를 걸어 다닌다 (Patchbay #potomon-widget 과 같은 위치·폭) */
-.pt-float {
-  /* 상자 없이 보드 바닥 위에 바로 선다: 배경·테두리 없음, 클릭은 포켓몬에만 */
-  position: fixed;
-  left: 16px;
-  bottom: 12px;
-  width: min(320px, calc(50% - 300px));
-  min-width: 160px;
-  height: 56px;
-  z-index: 30;
-  pointer-events: none;
-  background: none;
-  border: 0;
-  box-shadow: none;
-  overflow: visible;
-}
-.pt-float.hidden { display: none; }
-.pt-walker {
-  /* Hover/click glow only — no navigation (Patchbay-style). */
-  pointer-events: auto;
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  width: 48px;
-  height: 48px;
-  padding: 0;
-  border: 0;
-  background: none;
-  cursor: default;
-  will-change: transform;
-}
-.pt-walker-sprite {
-  display: block;
-  width: 48px;
-  height: 48px;
-  image-rendering: pixelated;
-  transform: scaleX(-1);
-  filter: drop-shadow(0 3px 3px #0009);
-  -webkit-user-drag: none;
-  user-select: none;
-  transition: filter 0.15s ease;
-}
-.pt-walker.left .pt-walker-sprite { transform: none; }
-.pt-walker.walking .pt-walker-sprite { animation: pt-bob 0.36s ease-in-out infinite alternate; }
-.pt-walker.walking.left .pt-walker-sprite { animation-name: pt-bob-left; }
-.pt-walker.hop .pt-walker-sprite { animation: pt-hop 0.5s ease-out; }
-.pt-walker.hop.left .pt-walker-sprite { animation-name: pt-hop-left; }
-.pt-walker:hover .pt-walker-sprite,
-.pt-walker:focus-visible .pt-walker-sprite {
-  filter:
-    drop-shadow(0 0 5px #fff9)
-    drop-shadow(0 0 10px #fff6)
-    drop-shadow(0 3px 3px #0009);
-}
-.pt-walker:active .pt-walker-sprite,
-.pt-walker.is-press .pt-walker-sprite {
-  filter:
-    drop-shadow(0 0 6px #fffc)
-    drop-shadow(0 0 14px #fff8)
-    drop-shadow(0 3px 3px #0009);
-}
-@keyframes pt-bob { from { transform: scaleX(-1) translateY(0); } to { transform: scaleX(-1) translateY(-4px); } }
-@keyframes pt-bob-left { from { transform: translateY(0); } to { transform: translateY(-4px); } }
-@keyframes pt-hop { 40% { transform: scaleX(-1) translateY(-16px); } }
-@keyframes pt-hop-left { 40% { transform: translateY(-16px); } }
-@media (prefers-reduced-motion: reduce) {
-  .pt-walker-sprite { animation: none !important; transition: none; }
 }

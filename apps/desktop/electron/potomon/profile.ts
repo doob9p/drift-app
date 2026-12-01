@@ -188,7 +188,16 @@ function battleCard(details, profile, moveData, { megaID = null, megaDetails = n
   const names = cardMoveNames(details, profile);
   const moves = Array.isArray(moveData) ? moveData.slice(0, 4) : names.map((n) => moveData[n]).filter(Boolean);
   const stats = Object.fromEntries(computeStats(src, profile, nature).map((s) => [s.name, s.value]));
-  const stat = (k) => Math.min(999, Math.max(1, stats[k] ?? 1));
+  const override = profile.statOverride && typeof profile.statOverride === 'object' ? profile.statOverride : null;
+  const ovKey = {
+    hp: 'hp', attack: 'attack', defense: 'defense',
+    'special-attack': 'specialAttack', 'special-defense': 'specialDefense', speed: 'speed',
+  };
+  const stat = (k) => {
+    const o = override?.[ovKey[k]];
+    if (Number.isFinite(o)) return Math.min(999, Math.max(1, Math.floor(o)));
+    return Math.min(999, Math.max(1, stats[k] ?? 1));
+  };
   return {
     speciesID: details.speciesID, spriteID: megaID ?? details.speciesID, shiny: !!shiny, level: profile.level,
     types: [...src.types], hp: stat('hp'), attack: stat('attack'), defense: stat('defense'),

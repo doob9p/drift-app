@@ -33,6 +33,17 @@ const STATUS_LABEL: Record<string, string> = {
 const AUTH_LABEL: Record<string, string> = {
   pending: "기기 승인 대기", approved: "승인됨", revoked: "승인 취소됨", error: "인증 오류",
 };
+const NATURE_OPTS: [string, string][] = [
+  ["hardy", "노력"], ["lonely", "외로움"], ["brave", "용감"], ["adamant", "고집"], ["naughty", "개구쟁이"],
+  ["bold", "대담"], ["docile", "온순"], ["relaxed", "무사태평"], ["impish", "장난꾸러기"], ["lax", "촐랑"],
+  ["timid", "겁쟁이"], ["hasty", "성급"], ["serious", "성실"], ["jolly", "명랑"], ["naive", "천진난만"],
+  ["modest", "조심"], ["mild", "의젓"], ["quiet", "냉정"], ["bashful", "수줍음"], ["rash", "덜렁"],
+  ["calm", "차분"], ["gentle", "얌전"], ["sassy", "건방"], ["careful", "신중"], ["quirky", "변덕"],
+];
+const IV_KEYS: [string, string][] = [
+  ["hp", "HP"], ["attack", "공격"], ["defense", "방어"],
+  ["specialAttack", "특공"], ["specialDefense", "특방"], ["speed", "스피드"],
+];
 
 // ── DOM 도우미 (텍스트는 항상 textContent) ──
 type Child = Node | string | null | false | undefined;
@@ -118,12 +129,14 @@ const st: {
   tab: Tab;
   peek: any | null;
   learn: { id: string; name: string; moves: string[] } | null;
+  /** 능력치 치트 대상: "main" | fighter instance id */
+  cheatTarget: string | null;
   devices: any[] | null;
   moveKo: Record<string, string>;
 } = {
   conn: { status: "offline", error: null }, auth: { id: "", status: "offline", admin: false, name: "" }, canSpray: false, silent: false,
   configured: false, server: { source: "none", url: null, tokenSaved: false, version: null, effectiveVersion: "" }, presence: [], lives: [], battle: null, companion: null, sprayPlans: [], invite: null, outgoing: null,
-  tab: "battle", peek: null, learn: null, devices: null, moveKo: {},
+  tab: "battle", peek: null, learn: null, cheatTarget: null, devices: null, moveKo: {},
 };
 
 export type PotomonTab = {
@@ -148,7 +161,6 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
   const connectBtn = h("button", { cls: "primary pt-btn-block", text: "접속" });
   const silentBox = h("input", { attrs: { type: "checkbox", id: "pt-silent", role: "switch" } }) as HTMLInputElement;
   const notice = h("div", { cls: "pt-notice hidden" });
-  const widgetList = h("div", { cls: "pt-widget-list hidden" });
   const peopleBody = h("div", { cls: "pt-side-list" });
   const peopleCount = h("span", { cls: "pt-count", text: "0" });
   const livesBody = h("div", { cls: "pt-side-list" });
@@ -221,7 +233,6 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
         silentBox,
       ]),
     ]),
-    widgetList,
     h("div", { cls: "pt-side-block" }, [section("접속자", peopleCount), peopleBody]),
     h("div", { cls: "pt-side-block" }, [section("진행 중인 대전"), livesBody]),
   ]);
@@ -299,17 +310,6 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
     );
     notice.classList.toggle("hidden", !st.conn.error);
     notice.textContent = `서버 오류: ${st.conn.error ?? ""}`;
-
-    // 위젯에 넣은 포켓몬
-    const widgetMons = (st.companion?.party ?? []).filter((p: any) => p.widget);
-    widgetList.replaceChildren(
-      section("보드 위젯"),
-      h("div", { cls: "pt-widget-row" }, widgetMons.map((p: any) => h("div", { cls: "pt-widget-chip" }, [
-        spriteEl(p.spriteID, p.shiny, false, "sm"),
-        h("span", { text: `${p.name} Lv.${p.level}` }),
-      ]))),
-    );
-    widgetList.classList.toggle("hidden", widgetMons.length === 0);
 
     // 접속자
     const busy = (st.battle && !st.battle.over && !st.battle.watch) || !!st.outgoing || !!st.invite;
@@ -544,11 +544,6 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
       h("div", { cls: "pt-mon-actions" }, [
         h("button", { cls: p.battle ? "primary pt-btn-sm" : "ghost pt-btn-sm", text: p.battle ? "팀에서 빼기" : "팀에 넣기", on: { click: () => run(bridge.act("setInTeam", p.key, !p.battle)) } }),
         h("button", {
-          cls: "ghost pt-btn-sm", text: p.widget ? "위젯 끄기" : "위젯에 넣기",
-          attrs: { "aria-pressed": String(!!p.widget) },
-          on: { click: () => run(bridge.act("setInWidget", p.key, !p.widget)) },
-        }),
-        h("button", {
           cls: "ghost pt-btn-sm", text: "더보기",
           attrs: { "aria-expanded": String(open) },
           on: { click: () => { openMenuKey = open ? null : key; render(); } },
@@ -556,7 +551,22 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
       ]),
       open ? h("div", { cls: "pt-mon-menu" }, [
         h("button", { cls: "ghost pt-btn-sm", text: "기술 배우기", on: { click: () => { openMenuKey = null; openLearn(p); } } }),
+        h("button", { cls: "ghost pt-btn-sm", text: "능력치 수정", on: { click: () => { openMenuKey = null; st.cheatTarget = p.main ? "main" : p.id; render(); } } }),
         !p.main ? h("button", { cls: "ghost pt-btn-sm", text: "메인 지정", on: { click: () => { openMenuKey = null; run(bridge.act("makeMain", p.id)); } } }) : null,
+        h("button", {
+          cls: "ghost pt-btn-sm pt-text-danger", text: "놓아주기",
+          on: {
+            click: async () => {
+              openMenuKey = null;
+              if (!confirm(`${p.name}을(를) 놓아줄까요? 되돌릴 수 없어요.`)) return;
+              const r = await run(bridge.act("cheatRelease", p.main ? "main" : p.id));
+              if (r?.ok) {
+                if (st.cheatTarget === (p.main ? "main" : p.id)) st.cheatTarget = null;
+                flash("놓아주었어요");
+              }
+            },
+          },
+        }),
       ]) : null,
     ]);
   }
@@ -579,10 +589,16 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
           ]),
           h("div", { cls: "pt-progress" }, [h("div", { cls: "pt-progress-bar", attrs: { style: `width:${pct(act.progress)}` } })]),
           h("div", { cls: "pt-muted", text: `다음 단계까지 ${pct(act.progress)}` }),
-          act.graduated ? null : h("button", {
-            cls: "ghost pt-btn-sm", text: "알로 돌아가기",
-            on: { click: async () => { if (confirm("지금 포켓몬을 도감에 보관하고 알을 품을까요?")) await run(bridge.act("returnToEgg")); } },
-          }),
+          h("div", { cls: "pt-row-inline" }, [
+            h("button", {
+              cls: "ghost pt-btn-sm", text: "능력치 수정",
+              on: { click: () => { st.cheatTarget = "main"; render(); } },
+            }),
+            act.graduated ? null : h("button", {
+              cls: "ghost pt-btn-sm", text: "알로 돌아가기",
+              on: { click: async () => { if (confirm("지금 포켓몬을 도감에 보관하고 알을 품을까요?")) await run(bridge.act("returnToEgg")); } },
+            }),
+          ]),
         ]),
       ])
       : h("div", { cls: "pt-card pt-hero" }, [
@@ -639,9 +655,140 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
 
     return [
       h("div", { cls: "pt-two-col" }, [hero, eggShop]),
+      renderCheatSpecies(c),
       party,
+      renderCheatStats(c),
       renderLearn(c),
     ].filter(Boolean) as Node[];
+  }
+
+  /** 도감 번호로 새로 추가하거나 메인만 바꾸기 */
+  function renderCheatSpecies(c: any): HTMLElement {
+    const speciesInput = h("input", {
+      cls: "pt-input",
+      attrs: { type: "number", min: "1", max: "1025", placeholder: "도감 번호 (예: 25, 384)", value: String(c.active?.speciesID ?? "") },
+    }) as HTMLInputElement;
+    return h("div", { cls: "pt-card pt-cheat" }, [
+      section("포켓몬 추가 · 바꾸기"),
+      h("div", { cls: "pt-muted small", text: "새로 추가하면 보관 동료로 생기고 파티에 자리가 있으면 들어갑니다. 메인 바꾸기는 지금 메인만 그 종으로 바꿉니다. 놓아주기는 파티 카드 더보기에 있어요." }),
+      h("div", { cls: "pt-row-inline" }, [
+        speciesInput,
+        h("button", {
+          cls: "primary pt-btn-sm", text: "새로 추가",
+          on: {
+            click: async () => {
+              const id = Number(speciesInput.value);
+              const r = await run(bridge.act("cheatAdd", id));
+              if (r?.ok) flash("포켓몬을 추가했어요");
+            },
+          },
+        }),
+        h("button", {
+          cls: "ghost pt-btn-sm", text: "메인 바꾸기",
+          on: {
+            click: async () => {
+              const id = Number(speciesInput.value);
+              const r = await run(bridge.act("cheatSetSpecies", id));
+              if (r?.ok) flash("메인을 바꿨어요");
+            },
+          },
+        }),
+      ]),
+    ]);
+  }
+
+  /** 레벨·개체값·실전 능력치 보정 */
+  function renderCheatStats(c: any): HTMLElement | null {
+    if (!st.cheatTarget) return null;
+    const p = c.party.find((x: any) => (st.cheatTarget === "main" ? x.main : x.id === st.cheatTarget));
+    if (!p) return h("div", { cls: "pt-card pt-cheat" }, [
+      section("능력치 수정"),
+      h("div", { cls: "pt-muted", text: "대상을 찾지 못했어요." }),
+      h("button", { cls: "ghost pt-btn-sm", text: "닫기", on: { click: () => { st.cheatTarget = null; render(); } } }),
+    ]);
+    const levelInput = h("input", { cls: "pt-input", attrs: { type: "number", min: "1", max: "100", value: String(p.level ?? 5) } }) as HTMLInputElement;
+    const shinyBox = h("input", { attrs: { type: "checkbox" } }) as HTMLInputElement;
+    shinyBox.checked = !!p.shiny;
+    const natureSel = h("select", { cls: "pt-input pt-select" }, NATURE_OPTS.map(([id, ko]) =>
+      h("option", { text: ko, attrs: { value: id, ...(p.natureId === id ? { selected: "selected" } : {}) } }),
+    )) as HTMLSelectElement;
+    const ivInputs: Record<string, HTMLInputElement> = {};
+    for (const [k] of IV_KEYS) {
+      ivInputs[k] = h("input", {
+        cls: "pt-input pt-input-sm",
+        attrs: { type: "number", min: "0", max: "31", value: String(p.ivs?.[k] ?? 0) },
+      }) as HTMLInputElement;
+    }
+    const ovInputs: Record<string, HTMLInputElement> = {};
+    for (const [k] of IV_KEYS) {
+      ovInputs[k] = h("input", {
+        cls: "pt-input pt-input-sm",
+        attrs: {
+          type: "number", min: "1", max: "999",
+          placeholder: "자동",
+          value: p.statOverride?.[k] != null ? String(p.statOverride[k]) : "",
+        },
+      }) as HTMLInputElement;
+    }
+    const close = h("button", { cls: "ghost pt-btn-sm", text: "닫기", on: { click: () => { st.cheatTarget = null; render(); } } });
+    return h("div", { cls: "pt-card pt-cheat" }, [
+      section(`${p.name} · 능력치 수정`, close),
+      h("div", { cls: "pt-cheat-grid" }, [
+        h("label", { cls: "pt-cheat-field" }, [h("span", { text: "레벨 (1–100)" }), levelInput]),
+        h("label", { cls: "pt-cheat-field" }, [h("span", { text: "성격" }), natureSel]),
+        h("label", { cls: "pt-switch-row pt-cheat-field" }, [h("span", { text: "이로치" }), shinyBox]),
+      ]),
+      h("div", { cls: "pt-muted small", text: "개체값 (0–31)" }),
+      h("div", { cls: "pt-cheat-grid" }, IV_KEYS.map(([k, label]) =>
+        h("label", { cls: "pt-cheat-field" }, [h("span", { text: label }), ivInputs[k]]),
+      )),
+      h("div", { cls: "pt-muted small", text: "실전 능력치 보정 (비우면 계산값 사용, 1–999)" }),
+      h("div", { cls: "pt-cheat-grid" }, IV_KEYS.map(([k, label]) =>
+        h("label", { cls: "pt-cheat-field" }, [h("span", { text: label }), ovInputs[k]]),
+      )),
+      h("div", { cls: "pt-row-inline" }, [
+        h("button", {
+          cls: "primary pt-btn-sm", text: "적용",
+          on: {
+            click: async () => {
+              const ivs: Record<string, number> = {};
+              const statOverride: Record<string, number | ""> = {};
+              for (const [k] of IV_KEYS) {
+                ivs[k] = Number(ivInputs[k].value);
+                const raw = ovInputs[k].value.trim();
+                statOverride[k] = raw === "" ? "" : Number(raw);
+              }
+              const r = await run(bridge.act("cheatEdit", st.cheatTarget === "main" ? "main" : p.id, {
+                level: Number(levelInput.value),
+                ivs,
+                shiny: shinyBox.checked,
+                nature: natureSel.value,
+                statOverride,
+              }));
+              if (r?.ok) flash("능력치를 저장했어요");
+            },
+          },
+        }),
+        h("button", {
+          cls: "ghost pt-btn-sm", text: "보정 지우기",
+          on: {
+            click: async () => {
+              const r = await run(bridge.act("cheatEdit", st.cheatTarget === "main" ? "main" : p.id, { statOverride: null }));
+              if (r?.ok) flash("실전 보정을 지웠어요");
+            },
+          },
+        }),
+        h("button", {
+          cls: "ghost pt-btn-sm", text: "개체값 올맥스",
+          on: {
+            click: () => {
+              for (const [k] of IV_KEYS) ivInputs[k].value = "31";
+              levelInput.value = "100";
+            },
+          },
+        }),
+      ]),
+    ]);
   }
 
   // 기술 가르치기 패널 (기술 목록은 openLearn 에서 받아 둔다)
