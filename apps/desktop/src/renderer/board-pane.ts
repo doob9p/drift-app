@@ -587,6 +587,16 @@ function cardScrollSurface(target: Element): HTMLElement | null {
   if (journalEdit instanceof HTMLElement) return journalEdit;
   const journalPreview = target.closest(".journal-preview");
   if (journalPreview instanceof HTMLElement) return journalPreview;
+  // Click/wheel landed on the body chrome — prefer the visible editor pane.
+  const journalBody = target.closest(".journal-body");
+  if (journalBody instanceof HTMLElement) {
+    const editor = journalBody.querySelector(
+      ".journal-editor:not(.hidden)"
+    );
+    if (editor instanceof HTMLElement) return editor;
+    const preview = journalBody.querySelector(".journal-preview");
+    if (preview instanceof HTMLElement) return preview;
+  }
   const thread = target.closest(".board-prompt-thread");
   if (thread instanceof HTMLElement) return thread;
   // 보드 위 게임 창: 포커스된 창의 본문만 스크롤 (카드와 같은 규칙)
@@ -602,9 +612,13 @@ function cardScrollSurface(target: Element): HTMLElement | null {
 function canScrollVertically(el: HTMLElement, dy: number): boolean {
   const oy = getComputedStyle(el).overflowY;
   // xterm-viewport may report overflow as "hidden" while still scrolling.
+  // Textareas sometimes report overflowY as "" / "visible" in Chromium
+  // even with overflow:auto in CSS — still treat them as scroll surfaces.
   const isXtermViewport = el.classList.contains("xterm-viewport");
+  const isTextarea = el instanceof HTMLTextAreaElement;
   if (
     !isXtermViewport &&
+    !isTextarea &&
     oy !== "auto" &&
     oy !== "scroll" &&
     oy !== "overlay"
@@ -3839,6 +3853,23 @@ export function createBoardPane(
       : `<span class="journal-placeholder">${escapeArtifactText(t("journal.placeholder"))}</span>`;
   }
 
+  function focusJournalEditor(cardId: string): void {
+    const el = cardEls.get(cardId);
+    const editor = el?.querySelector(
+      ".journal-editor"
+    ) as HTMLTextAreaElement | null;
+    if (!editor || editor.classList.contains("hidden")) return;
+    requestAnimationFrame(() => {
+      editor.focus({ preventScroll: true });
+      const len = editor.value.length;
+      try {
+        editor.setSelectionRange(len, len);
+      } catch {
+        /* ignore */
+      }
+    });
+  }
+
   function buildJournalCard(
     card: JournalCard,
     initialBody = ""
@@ -3848,13 +3879,13 @@ export function createBoardPane(
     el.tabIndex = -1;
     el.dataset.cardId = card.id;
     el.dataset.noteId = card.noteId;
-    el.dataset.mode = "edit";
+    el.dataset.mode = "split";
     el.innerHTML = `
       <header class="board-card-head">
         <span class="board-card-ico" aria-hidden="true">${icons.notebook(13)}</span>
         <input type="text" class="board-card-title-input journal-title" spellcheck="false" />
         <div class="board-card-actions">
-          <button type="button" class="icon ghost journal-mode-btn" data-mode-toggle data-i18n-title="journal.preview" title="${t("journal.preview")}" aria-label="${t("journal.preview")}">${icons.eye(12)}</button>
+          <button type="button" class="icon ghost journal-mode-btn" data-mode-toggle data-i18n-title="journal.previewOnly" title="${t("journal.previewOnly")}" aria-label="${t("journal.previewOnly")}">${icons.eye(12)}</button>
           <button type="button" class="icon ghost board-card-min" data-i18n-title="board.minimize" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
           <button type="button" class="icon ghost board-card-close" data-i18n-title="board.close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
         </div>
@@ -3865,7 +3896,7 @@ export function createBoardPane(
       </div>
       <div class="board-card-body journal-body">
         <textarea class="journal-editor" spellcheck="true" data-i18n-placeholder="journal.placeholder" placeholder="${t("journal.placeholder")}"></textarea>
-        <div class="journal-preview hidden"></div>
+        <div class="journal-preview"></div>
       </div>
       ${CARD_RESIZE_EDGES_HTML}
     `;
@@ -3889,21 +3920,24 @@ export function createBoardPane(
     ) as HTMLButtonElement;
     const preview = el.querySelector(".journal-preview") as HTMLElement;
 
-    const setMode = (mode: "edit" | "preview") => {
+    const setMode = (mode: "split" | "preview") => {
       el.dataset.mode = mode;
-      const previewing = mode === "preview";
-      editor.classList.toggle("hidden", previewing);
-      preview.classList.toggle("hidden", !previewing);
-      modeBtn.innerHTML = previewing ? icons.pencil(12) : icons.eye(12);
-      const label = previewing ? t("journal.edit") : t("journal.preview");
+      const previewOnly = mode === "preview";
+      editor.classList.toggle("hidden", previewOnly);
+      preview.classList.toggle("is-solo", previewOnly);
+      modeBtn.innerHTML = previewOnly ? icons.pencil(12) : icons.eye(12);
+      const label = previewOnly
+        ? t("journal.edit")
+        : t("journal.previewOnly");
       modeBtn.title = label;
       modeBtn.setAttribute("aria-label", label);
-      if (previewing) syncJournalPreview(el, editor.value);
+      syncJournalPreview(el, editor.value);
+      if (!previewOnly) focusJournalEditor(card.id);
     };
 
     modeBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      setMode(el.dataset.mode === "preview" ? "edit" : "preview");
+      setMode(el.dataset.mode === "preview" ? "split" : "preview");
     });
 
     let saveTimer: number | undefined;
@@ -3927,15 +3961,35 @@ export function createBoardPane(
     titleInput.addEventListener("keydown", (e) => e.stopPropagation());
     editor.addEventListener("input", () => {
       scheduleSave();
-      if (el.dataset.mode === "preview") syncJournalPreview(el, editor.value);
+      syncJournalPreview(el, editor.value);
     });
-    editor.addEventListener("keydown", (e) => e.stopPropagation());
+    editor.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      // Markdown indent — don't let Tab leave the editor for board chrome.
+      if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        const start = editor.selectionStart;
+        const end = editor.selectionEnd;
+        const insert = "  ";
+        editor.setRangeText(insert, start, end, "end");
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    // Keep IME / composition keys from bubbling to board Space/zoom handlers.
+    editor.addEventListener("keyup", (e) => e.stopPropagation());
 
     el.addEventListener("mousedown", (e) => {
       if (spaceHeld) return;
-      if ((e.target as HTMLElement).closest("textarea, input, button")) return;
+      const target = e.target as HTMLElement;
+      if (target.closest("button")) return;
       bringToFront(card.id);
       setFocus({ kind: "journal", cardId: card.id });
+      if (
+        target.closest(".journal-body, .journal-preview") &&
+        !target.closest("textarea, input, a")
+      ) {
+        focusJournalEditor(card.id);
+      }
     });
     el.querySelector(".board-card-close")!.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -4098,6 +4152,17 @@ export function createBoardPane(
             return;
           }
           if (canScrollVertically(scrollSurface, dy)) {
+            // Drive scroll ourselves for journal panes — capture-phase board
+            // wheel + flex-clipped textarea often never gets a native scroll.
+            if (
+              scrollSurface.classList.contains("journal-editor") ||
+              scrollSurface.classList.contains("journal-preview")
+            ) {
+              e.preventDefault();
+              e.stopPropagation();
+              scrollSurface.scrollTop += dy;
+              return;
+            }
             return;
           }
           // xterm may still consume wheel with no DOM overflow: alt buffer and
@@ -4774,6 +4839,7 @@ export function createBoardPane(
         if (input.activate !== false) {
           setFocus({ kind: "journal", cardId: existing.id });
           ensureCardVisible(existing);
+          focusJournalEditor(existing.id);
         }
         schedulePersist();
         return existing;
@@ -4803,6 +4869,7 @@ export function createBoardPane(
       if (input.activate !== false) {
         setFocus({ kind: "journal", cardId: card.id });
         ensureCardVisible(card);
+        focusJournalEditor(card.id);
       }
       syncEmpty();
       schedulePersist();

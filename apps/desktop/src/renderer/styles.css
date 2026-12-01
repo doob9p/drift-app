@@ -8740,9 +8740,13 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 
 .board-card-journal .journal-editor,
 .board-card-journal .journal-preview {
-  flex: 1;
+  flex: 1 1 50%;
+  /* height:0 + flex-grow: force a bounded box so overflow scrolls
+     (textarea otherwise grows with content and the board steals wheel). */
   min-height: 0;
+  height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 0.7rem 0.8rem 0.85rem;
   border: 0;
   background: transparent;
@@ -8752,11 +8756,23 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   line-height: 1.5;
   resize: none;
   outline: none;
+  box-sizing: border-box;
 }
 
 .board-card-journal .journal-editor {
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 0.78rem;
+  tab-size: 2;
+  field-sizing: fixed;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.board-card-journal .journal-preview {
+  background: color-mix(in srgb, var(--term) 88%, #6aa9ff 4%);
+}
+
+.board-card-journal .journal-preview.is-solo {
+  flex: 1 1 auto;
 }
 
 .board-card-journal .journal-placeholder {
