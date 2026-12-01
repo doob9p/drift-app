@@ -6401,10 +6401,13 @@ function showClaudeMissingCliToast(opts?: {
 }
 
 async function continueClaudeWithFolderPick(): Promise<void> {
-  const active = projectsRail?.getActiveCwd();
-  const cwd =
-    active ||
-    (await api.pickDirectory({ title: t("claude.pickCwd") }));
+  // 새 세션은 항상 폴더 선택. active cwd 는 대화상자의 시작 위치만 잡는다
+  // (예전처럼 active 가 있으면 피커를 건너뛰면, 이미 연 폴더 세션이 또 생긴다).
+  const active = projectsRail?.getActiveCwd() || undefined;
+  const cwd = await api.pickDirectory({
+    title: t("claude.pickCwd"),
+    defaultPath: active,
+  });
   if (!cwd) return;
   projectsRail?.setActiveCwd(cwd);
   await openClaudeSession({ cwd });
