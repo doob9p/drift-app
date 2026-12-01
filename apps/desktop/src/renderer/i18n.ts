@@ -259,6 +259,8 @@ const en: Dict = {
   "journal.summarizeDay": "Summarize today",
   "journal.summarizeWeek": "Summarize this week",
   "journal.summarizeFail": "Could not summarize",
+  "journal.summarizing": "Summarizing with Claude…",
+  "journal.summarizeBusy": "Already summarizing — hang tight",
   "journal.summaryReady": "Summary ready on the board",
   "journal.err.noContent": "Add some memo text before summarizing",
   "journal.err.claudeMissing":
@@ -988,6 +990,8 @@ const ko: Dict = {
   "journal.summarizeDay": "오늘 요약",
   "journal.summarizeWeek": "이번 주 요약",
   "journal.summarizeFail": "요약하지 못했습니다",
+  "journal.summarizing": "Claude로 요약 중…",
+  "journal.summarizeBusy": "이미 요약 중입니다 — 잠시만 기다려 주세요",
   "journal.summaryReady": "요약을 보드에 열었습니다",
   "journal.err.noContent": "요약하려면 먼저 메모 내용을 적어 주세요",
   "journal.err.claudeMissing":

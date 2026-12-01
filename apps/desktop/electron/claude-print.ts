@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
+import { localShellEnv } from "@drift/host-local";
 import { detectClaudeCli } from "./claude-host";
 
 export type ClaudePrintResult =
@@ -26,6 +27,9 @@ export async function runClaudePrint(opts: {
 
   const cwd = opts.cwd || os.homedir();
   const timeoutMs = opts.timeoutMs ?? 180_000;
+  // Dock-launched Electron has a thin PATH; match Terminal so `claude`
+  // finds node + auth helpers the same way interactive sessions do.
+  const env = { ...localShellEnv(), ...process.env };
 
   return new Promise((resolve) => {
     const child = spawn(
@@ -34,13 +38,17 @@ export async function runClaudePrint(opts: {
         "-p",
         "--output-format",
         "text",
-        // Summaries should not need tools; keep the turn read-only.
-        "--allowedTools",
+        // Disable tools + auto-deny prompts so -p cannot hang waiting for TTY.
+        "--tools",
         "",
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
       ],
       {
         cwd,
-        env: process.env,
+        env,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       }

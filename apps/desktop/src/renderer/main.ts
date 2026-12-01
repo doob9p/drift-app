@@ -6249,7 +6249,7 @@ function renderJournalList(): void {
           <span class="journal-list-title">${escapeHtml(item.title)}</span>
           ${kind}
         </button>
-        <button type="button" class="journal-list-sum icon" data-sum="${escapeHtml(item.id)}" data-i18n-title="journal.summarizeNote" title="${escapeHtml(t("journal.summarizeNote"))}" aria-label="${escapeHtml(t("journal.summarizeNote"))}">${icons.sparkles(13)}</button>
+        <button type="button" class="journal-list-sum icon"${journalState.summarizing ? " disabled" : ""} data-sum="${escapeHtml(item.id)}" data-i18n-title="journal.summarizeNote" title="${escapeHtml(t("journal.summarizeNote"))}" aria-label="${escapeHtml(t("journal.summarizeNote"))}">${icons.sparkles(13)}</button>
         <button type="button" class="journal-list-del icon" data-del="${escapeHtml(item.id)}" data-i18n-title="journal.delete" title="${escapeHtml(t("journal.delete"))}" aria-label="${escapeHtml(t("journal.delete"))}">${icons.trash(13)}</button>
       `;
       ul.append(li);
@@ -6280,14 +6280,34 @@ async function deleteJournalNoteById(id: string): Promise<void> {
   await refreshJournalList();
 }
 
+function setJournalSummarizeBusy(busy: boolean): void {
+  journalState.summarizing = busy;
+  for (const id of ["btn-journal-day", "btn-journal-week"] as const) {
+    const btn = document.getElementById(id) as HTMLButtonElement | null;
+    if (!btn) continue;
+    btn.disabled = busy;
+    btn.classList.toggle("is-busy", busy);
+  }
+  els.journalList
+    .querySelectorAll<HTMLButtonElement>(".journal-list-sum")
+    .forEach((btn) => {
+      btn.disabled = busy;
+      btn.classList.toggle("is-busy", busy);
+    });
+}
+
 async function runJournalSummarize(
   input:
     | { mode: "note"; id: string }
     | { mode: "day"; date?: string }
     | { mode: "week"; date?: string }
 ): Promise<void> {
-  if (journalState.summarizing) return;
-  journalState.summarizing = true;
+  if (journalState.summarizing) {
+    showToast(t("journal.summarizeBusy"), "info");
+    return;
+  }
+  setJournalSummarizeBusy(true);
+  showToast(t("journal.summarizing"), "info", { ms: 90_000 });
   try {
     const res = await api.summarizeJournal(input);
     if ("error" in res) {
@@ -6310,7 +6330,7 @@ async function runJournalSummarize(
       detail: err instanceof Error ? err.message : String(err),
     });
   } finally {
-    journalState.summarizing = false;
+    setJournalSummarizeBusy(false);
   }
 }
 
