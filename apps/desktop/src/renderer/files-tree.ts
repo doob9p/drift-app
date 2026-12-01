@@ -365,6 +365,8 @@ type PaneApi = {
   setRoot: (rootPath: string) => Promise<void>;
   refresh: () => Promise<void>;
   rootPath: () => string;
+  /** Expand ancestors and highlight a file/dir under the pane root. */
+  revealPath: (filePath: string) => Promise<void>;
   /** Collapse open/closed is remembered per terminal session. */
   setSessionKey: (sessionKey: string | null) => void;
 };
@@ -1383,6 +1385,47 @@ function createPane(
       await render();
     },
     rootPath: () => rootPath,
+    async revealPath(filePath) {
+      if (!enabled || !filePath) return;
+      const target = normalizePath(filePath).replace(/\/+$/, "") || "/";
+      const parent = pathDirname(target);
+      const rootNorm = rootPath
+        ? normalizePath(rootPath).replace(/\/+$/, "") || "/"
+        : "";
+      const underRoot =
+        !!rootNorm &&
+        (target === rootNorm ||
+          target.startsWith(`${rootNorm}/`) ||
+          parent === rootNorm ||
+          parent.startsWith(`${rootNorm}/`));
+      if (!underRoot) {
+        await api.setRoot(parent);
+      }
+      const rootN = normalizePath(rootPath).replace(/\/+$/, "") || "/";
+      const toExpand: string[] = [];
+      let cur = pathDirname(target);
+      while (cur) {
+        const n = normalizePath(cur).replace(/\/+$/, "") || "/";
+        if (n === rootN) break;
+        if (!(n === rootN || n.startsWith(`${rootN}/`))) break;
+        toExpand.push(cur);
+        const next = pathDirname(cur);
+        if (next === cur) break;
+        cur = next;
+      }
+      for (const p of toExpand.reverse()) expanded.add(p);
+      expanded.add(rootPath);
+      applyCollapsed(false, true);
+      await render(target);
+      requestAnimationFrame(() => {
+        for (const el of treeEl.querySelectorAll(".fs-row")) {
+          if (el instanceof HTMLElement && el.dataset.path === target) {
+            el.scrollIntoView({ block: "nearest" });
+            break;
+          }
+        }
+      });
+    },
   };
 
   return api;
@@ -1403,6 +1446,9 @@ export type FilesBrowser = {
     rootPath?: string;
     message?: string;
   }) => Promise<void>;
+  /** Highlight a path in the local or server files pane. */
+  revealLocal: (filePath: string) => Promise<void>;
+  revealServer: (filePath: string) => Promise<void>;
   /** No terminal selected — hide both panes and show an idle hint. */
   setIdle: (message: string) => void;
   /** Bind pane collapse/expand memory to a terminal tab id. */
@@ -1545,6 +1591,8 @@ export function createFilesBrowser(opts: {
       else await local.refresh();
     },
     localRootPath: () => local.rootPath(),
+    revealLocal: (filePath) => local.revealPath(filePath),
+    revealServer: (filePath) => server.revealPath(filePath),
     setServer: async ({ enabled, label, rootPath, message }) => {
       if (label != null) server.setMeta(label);
       if (!enabled) {

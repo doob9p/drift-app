@@ -268,11 +268,13 @@ export function createEditorPane(opts: {
   onVisibilityChange?: (open: boolean) => void;
 }): {
   openLocal: (
-    path: string
+    path: string,
+    loc?: { line?: number; column?: number }
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
   openRemote: (
     tabId: string,
-    path: string
+    path: string,
+    loc?: { line?: number; column?: number }
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
   isOpen: () => boolean;
   isFocused: () => boolean;
@@ -522,10 +524,30 @@ export function createEditorPane(opts: {
     return openSearchPanel(view);
   }
 
+  function jumpToLocation(line?: number, column?: number): void {
+    if (line == null || line < 1) return;
+    const doc = view.state.doc;
+    if (doc.lines < 1) return;
+    const ln = Math.min(line, doc.lines);
+    const lineObj = doc.line(ln);
+    const col =
+      column != null && column > 0
+        ? Math.min(column, lineObj.length + 1)
+        : 1;
+    const pos = lineObj.from + (col - 1);
+    view.dispatch({
+      selection: { anchor: pos, head: pos },
+      scrollIntoView: true,
+    });
+    view.focus();
+  }
+
   async function openDoc(input: {
     scope: EditorScope;
     tabId?: string;
     path: string;
+    line?: number;
+    column?: number;
   }): Promise<{ ok: true } | { ok: false; error: string }> {
     if (activeId) persistActiveFromView();
     const existing = docs.find(
@@ -536,6 +558,7 @@ export function createEditorPane(opts: {
     );
     if (existing) {
       await activate(existing.id);
+      jumpToLocation(input.line, input.column);
       return { ok: true };
     }
     const result =
@@ -579,6 +602,7 @@ export function createEditorPane(opts: {
         };
     docs.push(doc);
     await activate(doc.id);
+    jumpToLocation(input.line, input.column);
     return { ok: true };
   }
 
@@ -683,8 +707,28 @@ export function createEditorPane(opts: {
   setOpen(false);
 
   return {
-    openLocal: (path) => openDoc({ scope: "local", path }),
-    openRemote: (tabId, path) => openDoc({ scope: "remote", tabId, path }),
+    openLocal: (
+      path: string,
+      loc?: { line?: number; column?: number }
+    ) =>
+      openDoc({
+        scope: "local",
+        path,
+        line: loc?.line,
+        column: loc?.column,
+      }),
+    openRemote: (
+      tabId: string,
+      path: string,
+      loc?: { line?: number; column?: number }
+    ) =>
+      openDoc({
+        scope: "remote",
+        tabId,
+        path,
+        line: loc?.line,
+        column: loc?.column,
+      }),
     isOpen: () => !root.classList.contains("hidden") && docs.length > 0,
     isFocused: () => {
       if (root.classList.contains("hidden") || docs.length === 0) return false;

@@ -3,8 +3,12 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
-import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
+import {
+  attachTerminalLinkHandlers,
+  joinFsPath,
+  parseTerminalLinkText,
+} from "./terminal-links.js";
 import type { DesktopApi, SessionUsageView } from "../../electron/preload";
 import type {
   ChatMode,
@@ -101,6 +105,9 @@ type TabView = {
   findInput: HTMLInputElement;
   lastCols: number;
   lastRows: number;
+  /** Last mount box used for fit — skip redundant fit/redraw when unchanged. */
+  lastHostW?: number;
+  lastHostH?: number;
   fitTimer?: number;
   /** Watches the board term host so cols/rows track card resize / tile / arrange. */
   hostRo?: ResizeObserver;
@@ -3599,8 +3606,10 @@ board = createBoardPane(els.boardStage, {
       void syncFilesPanel();
       const tab = state.tabs.get(focus.tabId);
       if (tab) {
+        // Focus only — forced refit here was redrawing Claude mid-prompt
+        // (glyphs jam then reflow; Ink rewrites the input line on SIGWINCH).
+        // Real size changes still come from the host ResizeObserver.
         requestAnimationFrame(() => {
-          syncTerminalSize(tab, { force: true });
           tab.term.focus();
         });
       }
@@ -4608,22 +4617,49 @@ board.root.addEventListener("board:refit-terminals", () => {
 });
 
 /**
- * FitAddon floors parent/cell sizes; at some card widths the canvas ends up
- * 1–2px wider than the viewport (Meslo NF / subpixel), which shows a horizontal
- * scrollbar. Shrink cols until scrollWidth fits — never touch rows (scrollback).
+ * FitAddon floors parent/cell sizes; with Meslo NF / DPR the screen canvas can
+ * still be 1–2px wider than the mount. We use overflow-x:hidden, so that shows
+ * up as the last column clipped mid-glyph — not a scrollbar.
+ *
+ * Important: `.xterm-viewport` often grows with the screen, so scrollWidth ===
+ * clientWidth even while the parent clips. Measure screen vs mount parent.
+ * Never touch rows (scrollback).
  */
 function fitTerminalWithoutHScroll(tab: TabView): void {
   tab.fit.fit();
-  const viewport = tab.term.element?.querySelector(
-    ".xterm-viewport"
-  ) as HTMLElement | null;
-  if (!viewport) return;
+  const termEl = tab.term.element;
+  const parent = termEl?.parentElement;
+  if (!termEl || !parent) return;
+
+  const core = (
+    tab.term as unknown as {
+      _core?: {
+        _renderService?: { dimensions?: { css?: { cell?: { width?: number } } } };
+      };
+    }
+  )._core;
+  const cellW = core?._renderService?.dimensions?.css?.cell?.width ?? 0;
+  // 2px slack covers subpixel/canvas rounding after FitAddon Math.floor.
+  if (cellW > 0) {
+    const maxCols = Math.max(
+      2,
+      Math.floor((parent.clientWidth - 2) / cellW)
+    );
+    if (tab.term.cols > maxCols) {
+      tab.term.resize(maxCols, tab.term.rows);
+    }
+  }
+
   let guard = 0;
-  while (
-    viewport.scrollWidth > viewport.clientWidth + 1 &&
-    tab.term.cols > 2 &&
-    guard++ < 4
-  ) {
+  while (tab.term.cols > 2 && guard++ < 8) {
+    const screen = termEl.querySelector(".xterm-screen") as HTMLElement | null;
+    const used = Math.max(
+      screen?.offsetWidth ?? 0,
+      termEl.scrollWidth,
+      termEl.offsetWidth
+    );
+    // Layout sizes only (offset/client) — getBoundingClientRect breaks under board zoom.
+    if (used <= parent.clientWidth) break;
     tab.term.resize(tab.term.cols - 1, tab.term.rows);
   }
 }
@@ -4638,8 +4674,23 @@ function syncTerminalSize(tab: TabView, opts?: { force?: boolean }): void {
   ) {
     return;
   }
+  // FitAddon measures term.element.parent (= tab.el). If the box did not
+  // change, skip fit entirely — mid-keystroke redraw makes glyphs look
+  // jammed then "pop" apart, and SIGWINCH makes Claude rewrite the line.
+  const boxW = tab.el.clientWidth;
+  const boxH = tab.el.clientHeight;
+  if (
+    !opts?.force &&
+    tab.lastHostW === boxW &&
+    tab.lastHostH === boxH &&
+    tab.lastCols > 0
+  ) {
+    return;
+  }
   // Measure after layout; FitAddon can under-report mid CSS transition.
   fitTerminalWithoutHScroll(tab);
+  tab.lastHostW = tab.el.clientWidth;
+  tab.lastHostH = tab.el.clientHeight;
   const cols = tab.term.cols;
   const rows = tab.term.rows;
   if (tab.lastCols === cols && tab.lastRows === rows) return;
@@ -4679,7 +4730,9 @@ function activateTab(tabId: string): void {
   const active = state.tabs.get(tabId);
   if (active) {
     requestAnimationFrame(() => {
-      syncTerminalSize(active, { force: true });
+      // Soft sync (skips if mount box unchanged). Never force on activate —
+      // Claude Ink rewrites the prompt on unnecessary SIGWINCH.
+      syncTerminalSize(active);
       active.term.focus();
     });
   }
@@ -5868,8 +5921,11 @@ function mountTabView(
   term.loadAddon(fit);
   term.loadAddon(search);
   term.loadAddon(unicode11);
-  term.loadAddon(new WebLinksAddon());
   term.open(el);
+  attachTerminalLinkHandlers(term, {
+    onWebUrl: (href, ev) => void handleTerminalWebLink(href, ev),
+    onPath: (text, ev) => void handleTerminalPathLink(tabId, text, ev),
+  });
   patchXtermMouseForCssTransform(term);
   try {
     // Hangul etc. must be width 2 like macOS zsh wcwidth, or wraps corrupt the prompt.
@@ -6171,8 +6227,11 @@ function mountClaudeTabView(
   term.loadAddon(fit);
   term.loadAddon(search);
   term.loadAddon(unicode11);
-  term.loadAddon(new WebLinksAddon());
   term.open(el);
+  attachTerminalLinkHandlers(term, {
+    onWebUrl: (href, ev) => void handleTerminalWebLink(href, ev),
+    onPath: (text, ev) => void handleTerminalPathLink(tabId, text, ev),
+  });
   patchXtermMouseForCssTransform(term);
   try {
     term.unicode.activeVersion = "11";
@@ -6249,13 +6308,12 @@ function mountClaudeTabView(
     lastCols: 0,
     lastRows: 0,
   };
-  // Fit on every host size change (card resize / tile / window).
+  // Same as local/SSH terminals: debounce host-only resize. Observing `el`
+  // + force-fit caused mid-typing glyph jam and Claude prompt rewrites.
   view.hostRo = new ResizeObserver(() => {
-    scheduleTerminalFit(view, true);
-    window.setTimeout(() => syncTerminalSize(view, { force: true }), 100);
+    scheduleTerminalFit(view);
   });
   view.hostRo.observe(host);
-  view.hostRo.observe(el);
   state.tabs.set(tabId, view);
   if (opts?.activate !== false) {
     activateTab(tabId);
@@ -7230,6 +7288,131 @@ const filesBrowser = createFilesBrowser({
   },
   onTransferProgress: (cb) => api.onTransferProgress(cb),
 });
+
+async function handleTerminalWebLink(
+  href: string,
+  _event: MouseEvent
+): Promise<void> {
+  const res = await api.openExternal(href);
+  if (!res.ok) {
+    showToast(t("files.openFolderFail"), "error");
+  }
+}
+
+async function resolveTerminalPath(
+  tabId: string,
+  parsed: {
+    path: string;
+    relative: boolean;
+  }
+): Promise<string> {
+  let path = parsed.path;
+  if (path.startsWith("~/")) {
+    const home = homeDirCache || (await api.getHomeDir());
+    path = joinFsPath(home, path.slice(2));
+    return path;
+  }
+  if (!parsed.relative && (path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path))) {
+    return path;
+  }
+  const cwd =
+    (await cwdForTab(tabId)) ||
+    tabCwds.get(tabId) ||
+    (() => {
+      const card = ptyCardForTab(tabId);
+      return card?.kind === "claude" ? card.cwd : undefined;
+    })() ||
+    homeDirCache ||
+    (await api.getHomeDir());
+  return joinFsPath(cwd, path);
+}
+
+/**
+ * Terminal / Claude path & file:// links → editor above the board.
+ * ⌘/Ctrl-click opens in the OS file manager instead.
+ */
+async function handleTerminalPathLink(
+  tabId: string,
+  text: string,
+  event: MouseEvent
+): Promise<void> {
+  const parsed = parseTerminalLinkText(text);
+  if (!parsed) return;
+  if (parsed.kind === "url") {
+    await handleTerminalWebLink(parsed.href, event);
+    return;
+  }
+
+  const abs = await resolveTerminalPath(tabId, parsed);
+  const external = event.metaKey || event.ctrlKey;
+  if (external) {
+    const res = await api.openPath(abs);
+    if (!res.ok) {
+      showToast(t("files.openFolderFail"), "error", { detail: res.error });
+    }
+    return;
+  }
+
+  const tab = state.tabs.get(tabId);
+  const card = ptyCardForTab(tabId);
+  if (card) {
+    board.expandTerminal(tabId);
+    filesFollowTabId = tabId;
+  }
+
+  // Prefer directory navigation when the path is listable as a folder.
+  const listed =
+    tab?.kind === "ssh"
+      ? await api.listTabDir(tabId, abs)
+      : await api.listDir(abs);
+  if (!listed.error) {
+    if (tab?.kind === "ssh") {
+      filesServerTabId = tabId;
+      await filesBrowser.setLocal({ enabled: false });
+      await filesBrowser.setServer({
+        enabled: true,
+        label: tab.title,
+        rootPath: listed.path || abs,
+      });
+      await filesBrowser.revealServer(listed.path || abs);
+    } else {
+      filesServerTabId = null;
+      await filesBrowser.setServer({ enabled: false });
+      await filesBrowser.setLocal({
+        enabled: true,
+        rootPath: listed.path || abs,
+      });
+      await filesBrowser.revealLocal(listed.path || abs);
+    }
+    void syncFilesPanel();
+    return;
+  }
+
+  const loc = { line: parsed.line, column: parsed.column };
+  if (tab?.kind === "ssh") {
+    filesServerTabId = tabId;
+    const result = await editorPane.openRemote(tabId, abs, loc);
+    if (!result.ok && result.error === "too_large") {
+      await openLargeFileInPager("remote", abs, tabId);
+      return;
+    }
+    if (result.ok) {
+      await syncFilesPanel();
+      await filesBrowser.revealServer(abs);
+    }
+    return;
+  }
+
+  const result = await editorPane.openLocal(abs, loc);
+  if (!result.ok && result.error === "too_large") {
+    await openLargeFileInPager("local", abs);
+    return;
+  }
+  if (result.ok) {
+    await syncFilesPanel();
+    await filesBrowser.revealLocal(abs);
+  }
+}
 
 async function cwdForTab(tabId: string): Promise<string | null> {
   const cached = tabCwds.get(tabId);
