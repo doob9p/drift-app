@@ -193,9 +193,11 @@ function battleCard(details, profile, moveData, { megaID = null, megaDetails = n
     hp: 'hp', attack: 'attack', defense: 'defense',
     'special-attack': 'specialAttack', 'special-defense': 'specialDefense', speed: 'speed',
   };
+  // 치트 보정은 STAT_CAP 까지, 일반 계산값은 원래 상한(999)만 쓴다.
+  const STAT_CAP = 99_999;
   const stat = (k) => {
     const o = override?.[ovKey[k]];
-    if (Number.isFinite(o)) return Math.min(999, Math.max(1, Math.floor(o)));
+    if (Number.isFinite(o)) return Math.min(STAT_CAP, Math.max(1, Math.floor(o)));
     return Math.min(999, Math.max(1, stats[k] ?? 1));
   };
   return {

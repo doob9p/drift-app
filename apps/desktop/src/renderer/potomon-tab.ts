@@ -724,7 +724,7 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
       ovInputs[k] = h("input", {
         cls: "pt-input pt-input-sm",
         attrs: {
-          type: "number", min: "1", max: "999",
+          type: "number", min: "1", max: "99999",
           placeholder: "자동",
           value: p.statOverride?.[k] != null ? String(p.statOverride[k]) : "",
         },
@@ -742,7 +742,7 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
       h("div", { cls: "pt-cheat-grid" }, IV_KEYS.map(([k, label]) =>
         h("label", { cls: "pt-cheat-field" }, [h("span", { text: label }), ivInputs[k]]),
       )),
-      h("div", { cls: "pt-muted small", text: "실전 능력치 보정 (비우면 계산값 사용, 1–999)" }),
+      h("div", { cls: "pt-muted small", text: "실전 능력치 보정 (비우면 계산값 사용, 1–99999)" }),
       h("div", { cls: "pt-cheat-grid" }, IV_KEYS.map(([k, label]) =>
         h("label", { cls: "pt-cheat-field" }, [h("span", { text: label }), ovInputs[k]]),
       )),

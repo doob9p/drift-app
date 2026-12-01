@@ -122,7 +122,7 @@ function decodeProfile(p) {
     const ov = {};
     for (const k of keys) {
       const v = Math.floor(Number(p.statOverride[k]));
-      if (Number.isFinite(v)) ov[k] = Math.min(999, Math.max(1, v));
+      if (Number.isFinite(v)) ov[k] = Math.min(99_999, Math.max(1, v));
     }
     if (Object.keys(ov).length) out.statOverride = ov;
   }
@@ -1166,7 +1166,7 @@ class Companion extends EventEmitter {
           continue;
         }
         const v = Math.floor(Number(patch.statOverride[k]));
-        if (Number.isFinite(v)) out[k] = Math.min(999, Math.max(1, v));
+        if (Number.isFinite(v)) out[k] = Math.min(99_999, Math.max(1, v));
       }
       if (Object.keys(out).length) profile.statOverride = out;
       else delete profile.statOverride;

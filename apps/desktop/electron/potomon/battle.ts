@@ -108,7 +108,7 @@ function isValidCard(c) {
     && typeof c.shiny === 'boolean'
     && inRange(c.level, 1, 100)
     && Array.isArray(c.types) && c.types.length >= 1 && c.types.length <= 2 && c.types.every((t) => TYPES.has(t))
-    && [c.hp, c.attack, c.defense, c.specialAttack, c.specialDefense, c.speed].every((v) => inRange(v, 1, 999))
+    && [c.hp, c.attack, c.defense, c.specialAttack, c.specialDefense, c.speed].every((v) => inRange(v, 1, 99_999))
     && Array.isArray(c.moves) && c.moves.length <= 4 && c.moves.every(isValidMove);
 }
 
