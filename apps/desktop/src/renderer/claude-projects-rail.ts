@@ -142,9 +142,19 @@ export function createProjectsRail(
   let refreshTimer = 0;
 
   function setActiveCwd(cwd: string | null): void {
+    if (cwd == null && activeCwd == null) return;
+    if (cwd && activeCwd && samePath(cwd, activeCwd)) return;
     activeCwd = cwd;
     handlers.onActiveCwdChange?.(cwd);
     render();
+    if (!cwd || !railEl) return;
+    for (const row of railEl.querySelectorAll(".claude-proj-row")) {
+      const el = row as HTMLElement;
+      if (el.dataset.path && samePath(el.dataset.path, cwd)) {
+        el.scrollIntoView({ block: "nearest" });
+        break;
+      }
+    }
   }
 
   function getActiveCwd(): string | null {

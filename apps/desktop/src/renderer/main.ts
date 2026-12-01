@@ -3660,6 +3660,16 @@ board = createBoardPane(els.boardStage, {
         });
       }
     }
+    // Claude projects rail highlight follows the focused card cwd.
+    if (focus.kind === "claude") {
+      const card = board.findCard(focus.cardId);
+      if (card?.kind === "claude" && card.cwd) {
+        projectsRail?.setActiveCwd(card.cwd);
+      }
+    } else if (focus.kind === "terminal" && focus.tabId) {
+      const cwd = tabCwds.get(focus.tabId);
+      if (cwd) projectsRail?.setActiveCwd(cwd);
+    }
   },
   onToggleMinimize(cardId) {
     const card = board.findCard(cardId);
