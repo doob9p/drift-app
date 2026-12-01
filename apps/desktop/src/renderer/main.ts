@@ -4841,7 +4841,7 @@ function ensurePotomonBattleLinkSvg(): SVGSVGElement | null {
 function updatePotomonBattleLink(): void {
   const svg = ensurePotomonBattleLinkSvg();
   if (!svg) return;
-  const show = gameWindow.isOpen() && battleWindow.isOpen();
+  const show = gameWindow.isOpen() && battleWindow.isOpen() && !battleWindow.isMinimized();
   svg.classList.toggle("hidden", !show);
   if (!show) {
     svg.replaceChildren();
@@ -4916,7 +4916,7 @@ const battleWindow = createPotomonBattleWindow({
 gameWindow = createPotomonWindow({
   mountBody: (el) => {
     potomonTab = mountPotomonTab(el);
-    potomonTab.mountArena(battleWindow.body());
+    potomonTab.mountArena(battleWindow);
     potomonTab.onArenaDismiss(() => {
       battleWindow.close();
       updatePotomonBattleLink();

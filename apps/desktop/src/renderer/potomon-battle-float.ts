@@ -1,22 +1,30 @@
 // 대전 전용 플로트 창 — 허브(pt-win)와 따로 보드 위에 뜬다.
-// 제목 줄 드래그·가장자리 리사이즈·포커스 규칙은 허브 창과 같다.
+// Patchbay ptm-float 와 같이 main + side(채팅) · [—] 숨김 알약.
 
 export type BattleWindow = {
   open(): void;
   close(): void;
   isOpen(): boolean;
+  isMinimized(): boolean;
   setTitle(text: string): void;
   el(): HTMLElement;
   getRect(): { x: number; y: number; w: number; h: number };
   /** 위치·크기 변경 후 (연결선 갱신용) */
   onLayout(cb: () => void): () => void;
+  /** @deprecated main() 사용 — 호환용으로 main 을 반환 */
   body(): HTMLElement;
+  main(): HTMLElement;
+  side(): HTMLElement;
+  setHasChat(on: boolean): void;
+  setMinimized(on: boolean): void;
+  setPill(text: string, mine: boolean): void;
 };
 
 type Rect = { x: number; y: number; w: number; h: number };
 const KEY = "potomon.battle.window.board.v1";
 const MIN_W = 380;
 const MIN_H = 320;
+const CHAT_W = 580;
 const GRIPS = ["n", "s", "e", "w", "ne", "nw", "se", "sw"] as const;
 
 function readRect(): Rect | null {
@@ -53,15 +61,25 @@ export function createPotomonBattleWindow(opts: {
   const title = document.createElement("strong");
   title.className = "pt-win-title";
   title.textContent = "대전";
+  const minBtn = document.createElement("button");
+  minBtn.type = "button";
+  minBtn.className = "pt-win-close ptm-float-min";
+  minBtn.setAttribute("aria-label", "대전 창 숨기기");
+  minBtn.textContent = "—";
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "pt-win-close";
   closeBtn.setAttribute("aria-label", "대전 창 닫기");
   closeBtn.textContent = "닫기";
-  head.append(title, closeBtn);
+  head.append(title, minBtn, closeBtn);
 
   const body = document.createElement("div");
-  body.className = "pt-win-body pt-battle-body";
+  body.className = "pt-win-body pt-battle-body ptm-float-body";
+  const main = document.createElement("div");
+  main.className = "ptm-float-main";
+  const side = document.createElement("div");
+  side.className = "ptm-float-side";
+  body.append(main, side);
   win.append(head, body);
   for (const dir of GRIPS) {
     const g = document.createElement("div");
@@ -69,7 +87,16 @@ export function createPotomonBattleWindow(opts: {
     g.dataset.dir = dir;
     win.append(g);
   }
-  (surface ?? document.body).append(win);
+
+  const pill = document.createElement("button");
+  pill.type = "button";
+  pill.className = "ptm-float-pill";
+  pill.hidden = true;
+  pill.textContent = "⚔️ 대전 중";
+  pill.setAttribute("aria-label", "대전 창 다시 열기");
+
+  const mountParent = surface ?? document.body;
+  mountParent.append(win, pill);
 
   const layoutListeners = new Set<() => void>();
   const notifyLayout = () => { for (const cb of layoutListeners) cb(); };
@@ -119,6 +146,8 @@ export function createPotomonBattleWindow(opts: {
 
   let rect = clampRect(readRect() ?? defaults());
   let open = false;
+  let minimized = false;
+  let hasChat = false;
 
   const applyRect = () => {
     const c = clampRect(rect);
@@ -137,8 +166,39 @@ export function createPotomonBattleWindow(opts: {
 
   function setOpen(on: boolean) {
     open = on;
-    win.classList.toggle("hidden", !on);
-    if (!on) notifyLayout();
+    if (!on) {
+      minimized = false;
+      pill.hidden = true;
+      win.classList.add("hidden");
+    } else if (!minimized) {
+      win.classList.remove("hidden");
+      pill.hidden = true;
+    }
+    notifyLayout();
+  }
+
+  function setMinimized(on: boolean) {
+    if (!open && on) return;
+    minimized = on;
+    win.classList.toggle("hidden", on || !open);
+    pill.hidden = !on || !open;
+    if (!on && open) {
+      raise();
+      win.classList.add("is-focused");
+      opts.onFocus?.();
+    }
+    notifyLayout();
+  }
+
+  function setHasChat(on: boolean) {
+    if (hasChat === on) return;
+    hasChat = on;
+    win.classList.toggle("has-chat", on);
+    if (on && rect.w < CHAT_W) {
+      rect = clampRect({ ...rect, w: CHAT_W });
+      applyRect();
+      saveRect(rect);
+    }
   }
 
   let drag: { sx: number; sy: number; rx: number; ry: number; s: number } | null = null;
@@ -216,11 +276,13 @@ export function createPotomonBattleWindow(opts: {
 
   win.addEventListener("pointerdown", () => raise(), true);
   document.addEventListener("pointerdown", (e) => {
-    const inside = win.contains(e.target as Node);
-    win.classList.toggle("is-focused", inside);
+    const inside = win.contains(e.target as Node) || pill.contains(e.target as Node);
+    win.classList.toggle("is-focused", inside && open && !minimized);
     if (inside) opts.onFocus?.();
   }, true);
 
+  minBtn.addEventListener("click", () => setMinimized(true));
+  pill.addEventListener("click", () => setMinimized(false));
   closeBtn.addEventListener("click", () => {
     setOpen(false);
     opts.onClose?.();
@@ -229,7 +291,7 @@ export function createPotomonBattleWindow(opts: {
 
   return {
     open() {
-      if (open) {
+      if (open && !minimized) {
         raise();
         win.classList.add("is-focused");
         opts.onFocus?.();
@@ -238,14 +300,17 @@ export function createPotomonBattleWindow(opts: {
       if (!readRect()) {
         rect = clampRect(defaults());
       }
+      minimized = false;
+      pill.hidden = true;
       setOpen(true);
       applyRect();
       raise();
       win.classList.add("is-focused");
       opts.onFocus?.();
     },
-    close() { if (open) setOpen(false); },
+    close() { if (open || !pill.hidden) setOpen(false); },
     isOpen: () => open,
+    isMinimized: () => minimized,
     setTitle(text: string) { title.textContent = text || "대전"; },
     el: () => win,
     getRect: () => ({ ...rect }),
@@ -253,6 +318,14 @@ export function createPotomonBattleWindow(opts: {
       layoutListeners.add(cb);
       return () => { layoutListeners.delete(cb); };
     },
-    body: () => body,
+    body: () => main,
+    main: () => main,
+    side: () => side,
+    setHasChat,
+    setMinimized,
+    setPill(text: string, mine: boolean) {
+      pill.textContent = text || "⚔️ 대전 중";
+      pill.classList.toggle("mine", !!mine);
+    },
   };
 }

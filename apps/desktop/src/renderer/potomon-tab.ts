@@ -3,6 +3,8 @@
 // 사용자가 쓴 글(이름·채팅·포켓몬 이름)은 innerHTML 에 넣지 않고 textContent 로만 넣는다.
 import "./potomon-tab.css";
 import "./potomon-ui.css";
+import { mountBattleView, type BattleViewHost, type MountedBattleView } from "./potomon-battle-view";
+import type { BattleWindow } from "./potomon-battle-float";
 
 type Bridge = {
   state(): Promise<any>;
@@ -22,11 +24,6 @@ type Bridge = {
 
 const bridge = (window as unknown as { cursorTerm: { potomon: Bridge } }).cursorTerm.potomon;
 
-const TYPE_KO: Record<string, string> = {
-  normal: "노말", fire: "불꽃", water: "물", electric: "전기", grass: "풀", ice: "얼음", fighting: "격투", poison: "독",
-  ground: "땅", flying: "비행", psychic: "에스퍼", bug: "벌레", rock: "바위", ghost: "고스트", dragon: "드래곤",
-  dark: "악", steel: "강철", fairy: "페어리",
-};
 const STATUS_LABEL: Record<string, string> = {
   offline: "연결 안 됨", connecting: "연결 중", checking: "인증 중", online: "온라인", error: "오류",
 };
@@ -142,8 +139,8 @@ const st: {
 export type PotomonTab = {
   show(): void;
   hide(): void;
-  /** 대전 플로트 body 에 아레나 DOM 을 붙인다 */
-  mountArena(el: HTMLElement): void;
+  /** 대전 플로트(main/side/has-chat/pill)에 배틀 뷰를 붙인다 */
+  mountArena(host: BattleWindow | BattleViewHost): void;
   /** 아레나에서 닫기/나가기 눌렀을 때 (플로트 닫기용) */
   onArenaDismiss(cb: () => void): void;
 };
@@ -151,6 +148,8 @@ export type PotomonTab = {
 export function mountPotomonTab(root: HTMLElement): PotomonTab {
   root.classList.add("potomon-stage");
   let arenaDismiss: (() => void) | null = null;
+  let battleView: MountedBattleView | null = null;
+  let battleHost: BattleViewHost | null = null;
 
   // ── 왼쪽: 연결 카드 · 위젯 줄 · 접속자 · 진행 중 대전 ──
   const statusDot = h("span", { cls: "pt-dot" });
@@ -241,23 +240,10 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
   const tabBar = h("nav", { cls: "pt-tabs", attrs: { role: "tablist" } });
   const banner = h("div", { cls: "pt-banner hidden" });
   const contentBody = h("div", { cls: "pt-content" });
-  const arenaBody = h("div", { cls: "pt-arena-body" });
-  const chatInput = h("input", { cls: "pt-input", attrs: { placeholder: "채팅 입력 후 Enter" } }) as HTMLInputElement;
-  const chatForm = h("form", { cls: "pt-chat-form hidden" }, [chatInput, h("button", { cls: "ghost", text: "보내기", attrs: { type: "submit" } })]);
-  // 아레나는 허브가 아니라 대전 플로트에 붙인다 (mountArena)
-  const arenaWrap = h("section", { cls: "pt-card pt-arena" }, [arenaBody, chatForm]);
   const tokenEl = h("div", { cls: "pt-tokens hidden" });
   const toolbar = h("div", { cls: "pt-toolbar" }, [brand, tabBar, tokenEl]);
   const main = h("main", { cls: "pt-main" }, [banner, contentBody]);
   const body = h("div", { cls: "pt-body" }, [side, main]);
-
-  chatForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const text = chatInput.value.trim();
-    if (!text) return;
-    bridge.chat(text);
-    chatInput.value = "";
-  });
 
   const toastEl = h("div", { cls: "pt-toast hidden" });
   const candyLayer = h("div", { cls: "pt-candy-layer" });
@@ -951,106 +937,16 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
     contentBody.replaceChildren(...nodes);
   }
 
-  // 전투 기록 한 줄 설명 (battle 이벤트 이름 기준)
-  function describe(e: any, names: { a: string; b: string }, mySide: string): string | null {
-    const who = (side: string) => (side === mySide ? "내" : "상대") + ` ${names[side as "a" | "b"] ?? ""}`.trimEnd();
-    switch (e.type) {
-      case "send": return `${who(e.side)} 포켓몬 등장!`;
-      case "use": return `${who(e.side)}의 ${e.move}!`;
-      case "damage": {
-        const extra = e.critical ? " 급소에 맞았다!" : "";
-        const eff = e.effectiveness >= 2 ? " 효과가 굉장했다!" : e.effectiveness > 0 && e.effectiveness < 1 ? " 효과가 별로인 듯하다…" : "";
-        return `${who(e.side)}에게 ${e.amount} 피해.${extra}${eff}`;
-      }
-      case "miss": return `${who(e.side)}의 공격이 빗나갔다!`;
-      case "noEffect": return "효과가 없는 것 같다…";
-      case "faint": return `${who(e.side)} 쓰러졌다!`;
-      case "ailment": return `${who(e.side)} 상태이상: ${e.ailment}`;
-      case "cantMove": return `${who(e.side)}은(는) 움직이지 못했다 (${e.reason})`;
-      case "heal": return `${who(e.side)} 회복 +${e.amount}`;
-      default: return null;
-    }
-  }
-
-  function renderHud(frame: any, side: "a" | "b", mySide: string, name: string) {
-    const f = frame?.[side];
-    const mine = side === mySide;
-    if (!f) return h("div", { cls: "pt-hud" }, [h("div", { cls: "pt-muted", text: "대기 중" })]);
-    const p = Math.max(0, Math.min(100, Math.round((f.hp / Math.max(1, f.maxHp)) * 100)));
-    return h("div", { cls: `pt-hud${mine ? " mine" : ""}` }, [
-      spriteEl(f.spriteID, f.shiny, mine, "md"),
-      h("div", { cls: "pt-hud-info" }, [
-        h("div", { cls: "pt-hud-top" }, [
-          h("strong", { text: name || (mine ? "나" : "상대") }),
-          nameSlot(f.speciesID, "pt-muted small"),
-          f.status ? h("span", { cls: "pt-badge", text: f.status }) : null,
-        ]),
-        h("div", { cls: "pt-hp" }, [h("div", { cls: `pt-hp-bar${p < 25 ? " low" : p < 50 ? " mid" : ""}`, attrs: { style: `width:${p}%` } })]),
-        h("div", { cls: "pt-muted small", text: `HP ${f.hp} / ${f.maxHp} · 남은 ${f.left}/${f.size}` }),
-      ]),
-    ]);
-  }
-
-  // 대전 화면 (전투 기록·HUD·기술 버튼)
+  // 대전 화면 — Patchbay arena 뷰에 상태를 넘긴다
   function renderArena() {
-    const b = st.battle;
-    chatForm.classList.toggle("hidden", !b || !!b.local);
-    if (!b) { arenaBody.replaceChildren(); return; }
-    const names = { a: b.names?.a ?? "a", b: b.names?.b ?? "b" };
-    const frames = b.frames ?? [];
-    const last = frames[frames.length - 1];
-    const mySide: string = b.side ?? "a";
-    const foeSide = mySide === "a" ? "b" : "a";
-    const myName = names[mySide as "a" | "b"];
-    const foeName = b.foeName ?? names[foeSide as "a" | "b"];
-
-    let resultText = "";
-    if (b.over) {
-      if (b.dropped) resultText = "연결이 끊겨 경기가 끝났어요";
-      else if (b.winner == null) resultText = "무승부";
-      else resultText = b.winner === mySide ? "승리!" : "패배…";
-      if (b.watch) resultText = "관전 종료";
+    if (!battleView) return;
+    if (!Object.keys(st.moveKo).length) {
+      void bridge.act("moveNames").then((m: any) => {
+        if (m && typeof m === "object") st.moveKo = m;
+        battleView?.setBattle(st.battle);
+      });
     }
-    const myTurn = !b.watch && !b.over && !b.waiting && b.toMove === mySide;
-    const moves: any[] = b.moves ?? [];
-    const moveButtons = b.watch || b.local ? [] : moves.map((m: any, i: number) => h("button", {
-      cls: "pt-move", disabled: !myTurn, on: { click: () => bridge.choose(i) },
-    }, [
-      h("span", { cls: `pt-type pt-type-${m.type}`, text: TYPE_KO[m.type] ?? m.type }),
-      h("strong", { text: m.name }),
-      h("span", { cls: "pt-muted small", text: m.power ? `위력 ${m.power}` : "변화" }),
-    ]));
-    const logLines = frames.map((f: any) => describe(f.event, names, mySide)).filter(Boolean).slice(-40);
-    const log = h("div", { cls: "pt-log" }, logLines.map((t: string) => h("div", { text: t })));
-    queueMicrotask(() => { log.scrollTop = log.scrollHeight; });
-    const turnText = b.over ? "" : b.watch ? "관전 중" : myTurn ? "내 차례 — 기술을 고르세요" : "상대 차례를 기다리는 중…";
-
-    arenaBody.replaceChildren(
-      h("div", { cls: "pt-versus" }, [h("span", { text: myName }), h("span", { cls: "pt-vs", text: "VS" }), h("span", { text: foeName })]),
-      h("div", { cls: "pt-huds" }, [renderHud(last, mySide as "a" | "b", mySide, myName), renderHud(last, foeSide as "a" | "b", mySide, foeName)]),
-      resultText ? h("div", { cls: "pt-result", text: resultText }) : h("div", { cls: "pt-turn", text: turnText }),
-      ...(b.note ? [h("div", { cls: "pt-note", text: b.note })] : []),
-      ...(moveButtons.length ? [h("div", { cls: "pt-moves" }, moveButtons)] : []),
-      h("div", { cls: "pt-actions" }, [
-        !b.over && !b.watch && !b.local ? h("button", { cls: "ghost pt-text-danger", text: "항복", on: { click: () => bridge.surrender() } }) : null,
-        h("button", {
-          cls: "ghost", text: b.over || b.watch || b.local ? "닫기" : "나가기",
-          on: {
-            click: () => {
-              if (!b.local) bridge.leave();
-              st.battle = null;
-              render();
-              arenaDismiss?.();
-            },
-          },
-        }),
-      ]),
-      section("전투 기록"),
-      log,
-      ...(b.chat?.length ? [h("div", { cls: "pt-chat" }, b.chat.map((c: any) => h("div", { cls: `pt-chat-line${c.mine ? " mine" : ""}` }, [
-        h("strong", { text: `${c.name}: ` }), h("span", { text: c.text }),
-      ])))] : []),
-    );
+    battleView.setBattle(st.battle);
   }
 
   // 대전 중 알림 배너 (초대·도전 대기)
@@ -1168,8 +1064,35 @@ export function mountPotomonTab(root: HTMLElement): PotomonTab {
       else render();
     },
     hide() {},
-    mountArena(el: HTMLElement) {
-      el.replaceChildren(arenaWrap);
+    mountArena(host: BattleWindow | BattleViewHost) {
+      const asWin = host as BattleWindow;
+      battleHost = {
+        main: "main" in host && typeof asWin.main === "function" ? asWin.main() : (host as BattleViewHost).main,
+        side: "side" in host && typeof asWin.side === "function" ? asWin.side() : (host as BattleViewHost).side,
+        setHasChat: typeof asWin.setHasChat === "function"
+          ? (on) => asWin.setHasChat(on)
+          : (host as BattleViewHost).setHasChat,
+        setPill: typeof asWin.setPill === "function"
+          ? (text, mine) => asWin.setPill(text, mine)
+          : (host as BattleViewHost).setPill,
+      };
+      battleView?.destroy();
+      battleView = mountBattleView(battleHost, {
+        sprite: (id, shiny, back) => sprite(id, shiny, back),
+        speciesNames: (ids) => bridge.act("speciesNames", ids),
+        moveKo: () => st.moveKo,
+        choose: (i) => bridge.choose(i),
+        surrender: () => bridge.surrender(),
+        leave: () => bridge.leave(),
+        chat: (text) => bridge.chat(text),
+        onDismiss: () => {
+          st.battle = null;
+          battleView?.setBattle(null);
+          render();
+          arenaDismiss?.();
+        },
+      });
+      if (st.battle) battleView.setBattle(st.battle);
     },
     onArenaDismiss(cb: () => void) {
       arenaDismiss = cb;
