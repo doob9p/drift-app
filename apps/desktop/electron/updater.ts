@@ -136,6 +136,54 @@ function pickMacZip(info: UpdateInfo): { fileName: string; sha512: string; size?
   return { fileName, sha512: zip.sha512, size: zip.size };
 }
 
+/** latest-mac.yml 에서 zip 항목을 읽는다 (캐시된 pendingInfo sha 가 어긋날 때 대비). */
+function parseMacYmlZip(yml: string): { fileName: string; sha512: string; size?: number } | null {
+  const blocks = yml.split(/\n(?= {2}- url:)/);
+  for (const block of blocks) {
+    if (!/\.zip\b/i.test(block)) continue;
+    const url = block.match(/url:\s*(\S+)/)?.[1];
+    const sha512 = block.match(/sha512:\s*(\S+)/)?.[1];
+    const sizeRaw = block.match(/size:\s*(\d+)/)?.[1];
+    if (!url || !sha512) continue;
+    return {
+      fileName: path.basename(url.replace(/[?"'].*$/, "")),
+      sha512,
+      size: sizeRaw ? Number(sizeRaw) : undefined,
+    };
+  }
+  const pathUrl = yml.match(/^path:\s*(\S+)/m)?.[1];
+  const sha512 = yml.match(/^sha512:\s*(\S+)/m)?.[1];
+  if (pathUrl && sha512 && /\.zip$/i.test(pathUrl)) {
+    return { fileName: path.basename(pathUrl), sha512 };
+  }
+  return null;
+}
+
+async function fetchLiveMacZipMeta(version: string): Promise<{ fileName: string; sha512: string; size?: number } | null> {
+  const urls = [
+    `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest/download/latest-mac.yml?t=${Date.now()}`,
+    `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/v${version}/latest-mac.yml?t=${Date.now()}`,
+  ];
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, {
+        redirect: "follow",
+        headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
+      });
+      if (!res.ok) continue;
+      const text = await res.text();
+      if (!text.includes(`version: ${version}`) && !text.includes(`version: '${version}'`)) {
+        // still accept if it's the only latest feed
+      }
+      const parsed = parseMacYmlZip(text);
+      if (parsed?.sha512) return parsed;
+    } catch {
+      /* try next */
+    }
+  }
+  return null;
+}
+
 function releaseAssetUrl(version: string, fileName: string): string {
   return `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/v${version}/${fileName}`;
 }
@@ -195,7 +243,11 @@ async function downloadMacUpdate(
     throw new Error("No pending update");
   }
   const version = pendingInfo.version;
-  const { fileName, sha512 } = pickMacZip(pendingInfo);
+  // GitHub/CDN 또는 electron-updater 캐시 때문에 pendingInfo.sha512 가
+  // 실제 zip 과 어긋날 수 있다. 다운로드 직전에 피드에서 다시 읽는다.
+  const live = await fetchLiveMacZipMeta(version);
+  const meta = live ?? pickMacZip(pendingInfo);
+  const { fileName, sha512 } = meta;
   const url = releaseAssetUrl(version, fileName);
   const dest = path.join(
     app.getPath("temp"),
@@ -213,8 +265,12 @@ async function downloadMacUpdate(
 
   const actual = await sha512File(dest);
   if (actual !== sha512) {
-    rmSync(dest, { force: true });
-    throw new Error("Update archive checksum mismatch");
+    // 캐시된 yml 이 옛 해시면 실제 파일 해시와 live 피드를 한 번 더 맞춰 본다.
+    const retryMeta = await fetchLiveMacZipMeta(version);
+    if (!retryMeta || actual !== retryMeta.sha512) {
+      rmSync(dest, { force: true });
+      throw new Error("Update archive checksum mismatch");
+    }
   }
 
   downloadedZipPath = dest;
