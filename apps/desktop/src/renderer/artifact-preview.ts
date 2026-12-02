@@ -1,6 +1,10 @@
-/** Tiny escape + markdown-ish preview for board artifact sticky cards. */
+/** Markdown / plain preview for board artifact sticky cards. */
+
+import { marked } from "marked";
 
 const PREVIEW_MAX_CHARS = 80_000;
+
+marked.setOptions({ gfm: true, breaks: true });
 
 export function basenamePath(p: string): string {
   const parts = p.replace(/\\/g, "/").split("/");
@@ -24,8 +28,8 @@ function escapeHtml(s: string): string {
 }
 
 /**
- * Very small markdown subset → safe HTML. Not a full parser; good enough
- * for sticky-note previews of Claude-written docs.
+ * Render sticky-note file contents. Markdown paths use GFM (same engine as
+ * the journal) so #### / --- / ~~strike~~ match Cursor preview.
  */
 export function renderArtifactHtml(path: string, raw: string): string {
   const text =
@@ -37,87 +41,6 @@ export function renderArtifactHtml(path: string, raw: string): string {
     return `<pre class="artifact-pre">${escapeHtml(text)}</pre>`;
   }
 
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const out: string[] = [];
-  let inCode = false;
-  let codeLang = "";
-  let codeBuf: string[] = [];
-  let listOpen = false;
-
-  const closeList = () => {
-    if (listOpen) {
-      out.push("</ul>");
-      listOpen = false;
-    }
-  };
-
-  const flushCode = () => {
-    out.push(
-      `<pre class="artifact-code" data-lang="${escapeHtml(codeLang)}"><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`
-    );
-    codeBuf = [];
-    codeLang = "";
-  };
-
-  const inline = (s: string): string => {
-    let t = escapeHtml(s);
-    t = t.replace(/`([^`]+)`/g, "<code>$1</code>");
-    t = t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    t = t.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<em>$2</em>");
-    t = t.replace(
-      /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
-      '<a href="$2" rel="noreferrer" target="_blank">$1</a>'
-    );
-    return t;
-  };
-
-  for (const line of lines) {
-    const fence = line.match(/^```\s*([\w-]*)\s*$/);
-    if (fence) {
-      if (inCode) {
-        flushCode();
-        inCode = false;
-      } else {
-        closeList();
-        inCode = true;
-        codeLang = fence[1] || "";
-      }
-      continue;
-    }
-    if (inCode) {
-      codeBuf.push(line);
-      continue;
-    }
-
-    const heading = line.match(/^(#{1,3})\s+(.+)$/);
-    if (heading) {
-      closeList();
-      const level = heading[1]!.length;
-      out.push(`<h${level}>${inline(heading[2]!)}</h${level}>`);
-      continue;
-    }
-
-    const li = line.match(/^\s*[-*]\s+(.+)$/);
-    if (li) {
-      if (!listOpen) {
-        out.push("<ul>");
-        listOpen = true;
-      }
-      out.push(`<li>${inline(li[1]!)}</li>`);
-      continue;
-    }
-
-    if (!line.trim()) {
-      closeList();
-      out.push("");
-      continue;
-    }
-
-    closeList();
-    out.push(`<p>${inline(line)}</p>`);
-  }
-
-  if (inCode) flushCode();
-  closeList();
-  return `<div class="artifact-md">${out.join("\n")}</div>`;
+  const html = marked.parse(text, { async: false }) as string;
+  return `<div class="artifact-md">${html}</div>`;
 }

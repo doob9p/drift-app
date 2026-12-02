@@ -8979,41 +8979,90 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 .artifact-md {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 0.4rem;
+  word-break: break-word;
+}
+
+.artifact-md > :first-child {
+  margin-top: 0;
 }
 
 .artifact-md h1,
 .artifact-md h2,
-.artifact-md h3 {
-  margin: 0.35rem 0 0.1rem;
+.artifact-md h3,
+.artifact-md h4,
+.artifact-md h5,
+.artifact-md h6 {
+  margin: 0.55rem 0 0.15rem;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.3;
   color: var(--text);
+  letter-spacing: -0.01em;
 }
 
 .artifact-md h1 {
-  font-size: 1.05rem;
+  font-size: 1.35rem;
 }
 
 .artifact-md h2 {
-  font-size: 0.95rem;
+  font-size: 1.15rem;
 }
 
 .artifact-md h3 {
-  font-size: 0.86rem;
+  font-size: 1rem;
+}
+
+.artifact-md h4 {
+  font-size: 0.92rem;
+  font-weight: 650;
+}
+
+.artifact-md h5,
+.artifact-md h6 {
+  font-size: 0.84rem;
+  font-weight: 650;
+  color: var(--text-2);
 }
 
 .artifact-md p {
   margin: 0;
 }
 
-.artifact-md ul {
+.artifact-md ul,
+.artifact-md ol {
   margin: 0.15rem 0;
-  padding-left: 1.15rem;
+  padding-left: 1.25rem;
 }
 
 .artifact-md li {
-  margin: 0.1rem 0;
+  margin: 0.15rem 0;
+}
+
+.artifact-md li > p {
+  margin: 0;
+}
+
+.artifact-md hr {
+  border: 0;
+  height: 1px;
+  margin: 0.7rem 0;
+  background: color-mix(in srgb, var(--border) 85%, var(--text-3));
+}
+
+.artifact-md blockquote {
+  margin: 0.2rem 0;
+  padding: 0.15rem 0.65rem;
+  border-left: 3px solid color-mix(in srgb, #c9a227 55%, var(--border));
+  color: var(--text-2);
+}
+
+.artifact-md s,
+.artifact-md del {
+  color: var(--text-2);
+}
+
+.artifact-md strong {
+  font-weight: 700;
 }
 
 .artifact-md code,
@@ -9029,8 +9078,46 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   background: color-mix(in srgb, var(--panel-2) 80%, transparent);
 }
 
+.artifact-md pre {
+  margin: 0.25rem 0;
+  padding: 0.55rem 0.65rem;
+  overflow: auto;
+  border-radius: 8px;
+  background: color-mix(in srgb, #0d1117 70%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
+.artifact-md pre code {
+  padding: 0;
+  background: transparent;
+  font-size: inherit;
+  border-radius: 0;
+}
+
 .artifact-md a {
   color: var(--accent);
+}
+
+.artifact-md table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.78rem;
+  margin: 0.25rem 0;
+}
+
+.artifact-md th,
+.artifact-md td {
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  padding: 0.28rem 0.45rem;
+  text-align: left;
+}
+
+.artifact-md th {
+  background: color-mix(in srgb, var(--panel-2) 70%, transparent);
+  font-weight: 650;
 }
 
 .artifact-pre,
