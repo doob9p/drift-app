@@ -9437,14 +9437,44 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 }
 
 .board-card-journal .journal-prose pre {
-  margin: 0.35em 0;
-  padding: 0.6rem 0.7rem;
+  margin: 0.45em 0;
+  padding: 0.7rem 0.85rem;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--term) 88%, #000 8%);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: color-mix(in srgb, var(--panel) 62%, #000 30%);
+  color: var(--text);
   overflow: auto;
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 0.78rem;
+  line-height: 1.55;
+  tab-size: 2;
 }
+
+/* Syntax colors for lowlight (highlight.js class names). Dark-first palette. */
+.board-card-journal .journal-prose pre .hljs-keyword,
+.board-card-journal .journal-prose pre .hljs-selector-tag,
+.board-card-journal .journal-prose pre .hljs-literal { color: #c678dd; }
+.board-card-journal .journal-prose pre .hljs-string,
+.board-card-journal .journal-prose pre .hljs-regexp { color: #98c379; }
+.board-card-journal .journal-prose pre .hljs-number { color: #d19a66; }
+.board-card-journal .journal-prose pre .hljs-comment,
+.board-card-journal .journal-prose pre .hljs-quote { color: #6b7380; font-style: italic; }
+.board-card-journal .journal-prose pre .hljs-title,
+.board-card-journal .journal-prose pre .hljs-function .hljs-title { color: #61afef; }
+.board-card-journal .journal-prose pre .hljs-built_in,
+.board-card-journal .journal-prose pre .hljs-type,
+.board-card-journal .journal-prose pre .hljs-class .hljs-title { color: #e5c07b; }
+.board-card-journal .journal-prose pre .hljs-attr,
+.board-card-journal .journal-prose pre .hljs-attribute,
+.board-card-journal .journal-prose pre .hljs-property { color: #e06c75; }
+.board-card-journal .journal-prose pre .hljs-variable,
+.board-card-journal .journal-prose pre .hljs-params { color: #e5c07b; }
+.board-card-journal .journal-prose pre .hljs-tag,
+.board-card-journal .journal-prose pre .hljs-name { color: #e06c75; }
+.board-card-journal .journal-prose pre .hljs-meta,
+.board-card-journal .journal-prose pre .hljs-symbol { color: #56b6c2; }
+.board-card-journal .journal-prose pre .hljs-addition { color: #98c379; }
+.board-card-journal .journal-prose pre .hljs-deletion { color: #e06c75; }
 
 .board-card-journal .journal-prose pre code {
   padding: 0;

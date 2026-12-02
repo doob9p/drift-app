@@ -1,6 +1,8 @@
 import { Editor, Extension, type Range } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import Image from "@tiptap/extension-image";
+import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
+import { createLowlight, common } from "lowlight";
 import Placeholder from "@tiptap/extension-placeholder";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
@@ -218,6 +220,8 @@ function slashItems(
  * first strips that block formatting, leaving a plain paragraph. A second
  * Backspace then joins as usual. Runs before StarterKit's keymap (priority).
  */
+const codeHighlighter = createLowlight(common);
+
 const BackspaceResetBlock = Extension.create({
   name: "journalBackspaceReset",
   priority: 1000,
@@ -510,7 +514,9 @@ export function mountJournalEditor(
       StarterKit.configure({
         // Match Cursor/Notion ATX depth (#### etc. used in planning docs).
         heading: { levels: [1, 2, 3, 4, 5, 6] },
+        codeBlock: false,
       }),
+      CodeBlockLowlight.configure({ lowlight: codeHighlighter }),
       Underline,
       Link.configure({ openOnClick: false, autolink: true }),
       Image.configure({ allowBase64: false }),
