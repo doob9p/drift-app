@@ -318,12 +318,12 @@ function buildBubbleMenu(): HTMLElement {
   const el = document.createElement("div");
   el.className = "journal-bubble-menu";
   el.innerHTML = `
-    <button type="button" data-cmd="bold" title="Bold"><b>B</b></button>
-    <button type="button" data-cmd="italic" title="Italic"><i>I</i></button>
-    <button type="button" data-cmd="strike" title="Strike"><s>S</s></button>
-    <button type="button" data-cmd="code" title="Code">&lt;/&gt;</button>
-    <button type="button" data-cmd="underline" title="Underline"><u>U</u></button>
-    <button type="button" data-cmd="link" title="Link">Link</button>
+    <button type="button" tabindex="-1" data-cmd="bold" title="Bold"><b>B</b></button>
+    <button type="button" tabindex="-1" data-cmd="italic" title="Italic"><i>I</i></button>
+    <button type="button" tabindex="-1" data-cmd="strike" title="Strike"><s>S</s></button>
+    <button type="button" tabindex="-1" data-cmd="code" title="Code">&lt;/&gt;</button>
+    <button type="button" tabindex="-1" data-cmd="underline" title="Underline"><u>U</u></button>
+    <button type="button" tabindex="-1" data-cmd="link" title="Link">Link</button>
   `;
   el.addEventListener("mousedown", (e) => {
     e.preventDefault();
@@ -332,6 +332,32 @@ function buildBubbleMenu(): HTMLElement {
   el.addEventListener("keydown", (e) => e.stopPropagation());
   return el;
 }
+
+/**
+ * Notion-style Tab: indent/outdent list items when possible, but never let the
+ * browser move focus to card chrome (more / minimize / close) or the bubble menu.
+ * StarterKit's list Tab returns false outside a sinkable item — that used to
+ * fall through to default focus navigation.
+ */
+const JournalTabTrap = Extension.create({
+  name: "journalTabTrap",
+  // Above list-item defaults so we always preventDefault after trying sink/lift.
+  priority: 1000,
+  addKeyboardShortcuts() {
+    return {
+      Tab: ({ editor }) => {
+        editor.commands.sinkListItem("listItem") ||
+          editor.commands.sinkListItem("taskItem");
+        return true;
+      },
+      "Shift-Tab": ({ editor }) => {
+        editor.commands.liftListItem("listItem") ||
+          editor.commands.liftListItem("taskItem");
+        return true;
+      },
+    };
+  },
+});
 
 export function mountJournalEditor(
   host: HTMLElement,
@@ -379,6 +405,7 @@ export function mountJournalEditor(
       Image.configure({ allowBase64: false }),
       TaskList,
       TaskItem.configure({ nested: true }),
+      JournalTabTrap,
       Placeholder.configure({
         placeholder:
           handlers.placeholder || t("journal.placeholder"),
@@ -396,6 +423,13 @@ export function mountJournalEditor(
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
+          // Keep board/window shortcuts from seeing editor keys. Tab itself is
+          // handled (and preventDefault'd) by JournalTabTrap / list keymaps.
+          if (event.key === "Tab") {
+            event.stopPropagation();
+            // Don't return true here — let TipTap keymaps run first.
+            return false;
+          }
           event.stopPropagation();
           return false;
         },

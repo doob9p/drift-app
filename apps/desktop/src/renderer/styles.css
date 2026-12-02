@@ -4544,6 +4544,19 @@ body.is-resizing-col {
   padding: 0;
 }
 
+/* Hangul IME preview sits on the cursor. Match the canvas so composition
+   doesn't flash a black box / proportional glyph over the previous cell. */
+.board-term-host .xterm .composition-view,
+.terminal-host .xterm .composition-view {
+  background: #0c0e12;
+  color: #d7dde6;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  letter-spacing: 0;
+  /* Keep the preview on the cell grid — Hangul is 2 cells wide in unicode11. */
+  font-kerning: none;
+}
+
 /* Same overlay scrollbar behavior as .terminal-host.
    Keep thin width stable (not none→thin on hover): flipping scrollbar-width
    steals layout px and clips the last Claude/TUI column. On Windows,

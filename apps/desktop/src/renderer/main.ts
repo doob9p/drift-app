@@ -150,15 +150,44 @@ const meetingState = {
 
 /** Bundled MesloLGS NF — must match @font-face in styles.css. CJK fallbacks after. */
 const TERM_FONT_FAMILY =
-  '"Drift Mono", "MesloLGS NF", Menlo, "Apple SD Gothic Neo", "Noto Sans Mono CJK KR", monospace';
+  '"Drift Mono", "MesloLGS NF", Menlo, "Apple SD Gothic Neo", "Apple Gothic", "Noto Sans Mono CJK KR", "Noto Sans CJK KR", monospace';
 const TERM_FONT_SIZE = 13;
 
 async function ensureTermFont(): Promise<void> {
   try {
-    await document.fonts.load(`${TERM_FONT_SIZE}px "Drift Mono"`);
+    // Measure cell size only after CJK fallbacks resolve — otherwise Hangul
+    // paints from a late-loaded face and briefly overlaps the previous cell
+    // ("붙었다 떨어짐") until the next full redraw.
+    await Promise.all([
+      document.fonts.load(`${TERM_FONT_SIZE}px "Drift Mono"`),
+      document.fonts.load(`${TERM_FONT_SIZE}px "Apple SD Gothic Neo"`),
+      document.fonts.load(`${TERM_FONT_SIZE}px "Noto Sans Mono CJK KR"`),
+    ]);
     await document.fonts.ready;
   } catch {
     /* system fallback fonts still work */
+  }
+}
+
+/** Remeasure after fonts settle so Hangul fallback metrics match the grid. */
+function remasureTermMetrics(term: Terminal): void {
+  const core = (
+    term as unknown as {
+      _core?: {
+        _charSizeService?: { measure?: () => void };
+        _renderService?: { clear?: () => void };
+      };
+    }
+  )._core;
+  try {
+    core?._charSizeService?.measure?.();
+  } catch {
+    /* ignore */
+  }
+  try {
+    term.refresh(0, Math.max(0, term.rows - 1));
+  } catch {
+    /* disposed */
   }
 }
 
@@ -6293,6 +6322,8 @@ function mountTabView(
     console.warn("unicode11 activate failed", err);
   }
   wireTerminalScrollbar(el, term);
+  remasureTermMetrics(term);
+  window.setTimeout(() => remasureTermMetrics(term), 300);
 
   term.onData((data) => {
     void api.writeTerminal(tabId, data);
@@ -7196,6 +7227,9 @@ function mountClaudeTabView(
     console.warn("unicode11 activate failed", err);
   }
   wireTerminalScrollbar(el, term);
+  remasureTermMetrics(term);
+  // Late CJK face swap after first paint — one more measure once fonts settle.
+  window.setTimeout(() => remasureTermMetrics(term), 300);
 
   term.onData((data) => {
     void api.writeTerminal(tabId, data);
