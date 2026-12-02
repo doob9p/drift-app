@@ -785,6 +785,8 @@ export function createBoardPane(
   let viewLocked = false;
   /** Active fill/fit packing — relayout when the viewport size changes. */
   let tileLayoutMode: "fill" | "fit" | null = null;
+  /** When set, fill/fit only packs these PTY cards (cwd gather). */
+  let tileCardIds: Set<string> | null = null;
   let tileRelayoutRaf = 0;
   let tileSettleTimer: number | undefined;
   let lastTileViewport = { w: 0, h: 0 };
@@ -987,6 +989,7 @@ export function createBoardPane(
   function setViewLocked(locked: boolean): void {
     if (!locked) {
       tileLayoutMode = null;
+      tileCardIds = null;
       clearTileRelayoutSchedulers();
     }
     if (viewLocked === locked) {
@@ -1203,62 +1206,42 @@ export function createBoardPane(
     }
   }
 
+  /** Every terminal + Claude sharing this card's cwd (including itself). */
+  function findCwdGroup(card: BoardCard): PtyBoardCard[] {
+    const cwd = cwdForPtyCard(card);
+    if (!cwd) return [];
+    return cards.filter((c): c is PtyBoardCard => {
+      if (!isPtyCard(c)) return false;
+      return sameCwdPath(cwdForPtyCard(c), cwd);
+    });
+  }
+
   /**
-   * Explicit gather: keep the source card, line partners to its right.
-   * Does not run on plain card click — only the gather button.
+   * Gather same-folder terminal + Claude into an edge-to-edge viewport tile
+   * and lock the view (same as Fill terminals, but only this cwd group).
    */
   function gatherCwdPair(cardId: string): void {
     const source = cards.find((c) => c.id === cardId);
     if (!source || (source.kind !== "terminal" && source.kind !== "claude")) {
       return;
     }
-    const partners = findCwdPartners(source);
-    if (!partners.length) return;
+    const group = findCwdGroup(source);
+    if (group.length < 2) return;
 
-    const group: BoardCard[] = [source, ...partners];
     for (const c of group) {
       if ("minimized" in c && c.minimized) c.minimized = false;
     }
+    // Terminals left, Claude right; keep the clicked card first in its kind.
+    group.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "terminal" ? -1 : 1;
+      if (a.id === source.id) return -1;
+      if (b.id === source.id) return 1;
+      return a.z - b.z;
+    });
 
-    const gap = 28;
-    const anchor = source;
-    let x = anchor.x + anchor.w + gap;
-    const y = anchor.y;
-    for (const partner of partners) {
-      partner.x = x;
-      partner.y = y;
-      clampCardInWorld(partner);
-      partner.z = nextZ();
-      layoutCard(partner);
-      x = partner.x + partner.w + gap;
-    }
-
-    clampCardInWorld(anchor);
-    layoutCard(anchor);
-    bringToFront(anchor.id);
-    for (const p of partners) bringToFront(p.id);
-
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const c of group) {
-      const r = cardRect(c);
-      minX = Math.min(minX, r.x);
-      minY = Math.min(minY, r.y);
-      maxX = Math.max(maxX, r.x + r.w);
-      maxY = Math.max(maxY, r.y + r.h);
-    }
-    centerCameraOnWorld((minX + maxX) / 2, (minY + maxY) / 2);
-
+    layoutOpenTerminals("fill", { ids: group.map((c) => c.id) });
     setFocus({ kind: source.kind, cardId: source.id, tabId: source.tabId });
     syncCwdPairChrome();
-    updateLinks();
-    markMinimapDirty();
-    schedulePersist();
-    root.dispatchEvent(
-      new CustomEvent("board:refit-terminals", { bubbles: true })
-    );
   }
 
   /** World-space anchor on a flow step node (bottom-center), for inspect links. */
@@ -1697,14 +1680,30 @@ export function createBoardPane(
    */
   function layoutOpenTerminals(
     mode: "fill" | "fit",
-    opts?: { animate?: boolean; refit?: boolean; persist?: boolean }
+    opts?: {
+      animate?: boolean;
+      refit?: boolean;
+      persist?: boolean;
+      ids?: string[];
+    }
   ): void {
-    const tiles = cards.filter(
-      (c): c is PtyBoardCard => isPtyExpanded(c)
-    );
+    if (opts?.ids) {
+      tileCardIds = new Set(opts.ids);
+    }
+    const tiles = cards.filter((c): c is PtyBoardCard => {
+      if (!isPtyExpanded(c)) return false;
+      if (tileCardIds && tileCardIds.size > 0) return tileCardIds.has(c.id);
+      return true;
+    });
     if (tiles.length === 0) {
       tileLayoutMode = null;
+      tileCardIds = null;
       return;
+    }
+    if (opts?.ids) {
+      // Keep gather order (terminals then Claude).
+      const order = new Map(opts.ids.map((id, i) => [id, i]));
+      tiles.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
     }
 
     const animate = opts?.animate !== false;
@@ -1821,10 +1820,12 @@ export function createBoardPane(
   }
 
   function tileOpenTerminals(): void {
+    tileCardIds = null;
     layoutOpenTerminals("fill");
   }
 
   function fitOpenTerminals(): void {
+    tileCardIds = null;
     layoutOpenTerminals("fit");
   }
 

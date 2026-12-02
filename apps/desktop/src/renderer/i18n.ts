@@ -420,8 +420,9 @@ const en: Dict = {
   "board.menu.openClaude": "Open Claude here",
   "board.menu.openClaude.ssh": "Open Claude here works on local terminals only",
   "board.menu.openClaude.noCwd": "Working directory is unknown",
-  "board.gatherCwdPair": "Gather linked cards",
-  "board.gatherCwdPair.tip": "Place this card next to others in the same folder",
+  "board.gatherCwdPair": "Fill same-folder cards",
+  "board.gatherCwdPair.tip":
+    "Tile this folder’s terminals and Claude to fill the screen, then lock the view",
   "board.artifact": "Sticky",
   "board.artifactLoading": "Loading…",
   "board.artifactRefresh": "Reload file",
@@ -1209,8 +1210,9 @@ const ko: Dict = {
   "board.menu.openClaude": "이 경로에서 Claude 열기",
   "board.menu.openClaude.ssh": "이 경로에서 Claude 열기는 로컬 터미널에서만 가능합니다",
   "board.menu.openClaude.noCwd": "작업 디렉터리를 알 수 없습니다",
-  "board.gatherCwdPair": "짝 카드 모으기",
-  "board.gatherCwdPair.tip": "같은 폴더의 터미널·Claude를 옆에 나란히 모읍니다",
+  "board.gatherCwdPair": "같은 폴더 꽉 채우기",
+  "board.gatherCwdPair.tip":
+    "같은 폴더의 터미널·Claude를 화면에 꽉 채우고 뷰를 잠급니다",
   "board.artifact": "스티키",
   "board.artifactLoading": "불러오는 중…",
   "board.artifactRefresh": "파일 다시 읽기",
