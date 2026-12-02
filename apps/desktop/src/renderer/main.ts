@@ -4075,8 +4075,8 @@ board = createBoardPane(els.boardStage, {
   onCloseJournal(cardId) {
     board.removeCard(cardId);
   },
-  onJournalChange(cardId, patch) {
-    void persistJournalCard(cardId, patch);
+  onJournalChange(cardId, patch, noteId) {
+    return persistJournalCard(cardId, patch, noteId);
   },
   onJournalSaveAsset(noteId, input) {
     return api.saveJournalAsset({ noteId, ...input });
@@ -6746,16 +6746,27 @@ async function hydrateJournalCard(cardId: string): Promise<void> {
 
 async function persistJournalCard(
   cardId: string,
-  patch: { title?: string; body?: string }
-): Promise<void> {
-  const card = board.findCard(cardId);
-  if (!card || card.kind !== "journal") return;
-  if (patch.title != null) card.title = patch.title;
-  const saved = await api.saveJournalNote({
-    id: card.noteId,
-    title: patch.title,
-    body: patch.body,
-  });
+  patch: { title?: string; body?: string },
+  noteIdHint?: string
+): Promise<boolean> {
+  // The card may already be gone (closed before the debounce fired) — still
+  // save by noteId so the last edits aren't dropped.
+  const found = board.findCard(cardId);
+  const card = found && found.kind === "journal" ? found : undefined;
+  const noteId = card?.noteId ?? noteIdHint;
+  if (!noteId) return false;
+  if (card && patch.title != null) card.title = patch.title;
+  let saved: Awaited<ReturnType<typeof api.saveJournalNote>>;
+  try {
+    saved = await api.saveJournalNote({
+      id: noteId,
+      title: patch.title,
+      body: patch.body,
+    });
+  } catch (err) {
+    console.warn("[journal] save failed:", err);
+    return false;
+  }
   if (saved) {
     const hit = journalState.list.find((n) => n.id === saved.meta.id);
     if (hit) {
@@ -6765,6 +6776,7 @@ async function persistJournalCard(
     }
     if (activeNav === "journal") renderJournalList();
   }
+  return Boolean(saved);
 }
 
 async function openJournalOnBoard(noteId: string): Promise<void> {

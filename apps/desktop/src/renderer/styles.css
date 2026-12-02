@@ -9265,6 +9265,30 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   font-weight: 650;
 }
 
+.board-card-journal .journal-save-status {
+  margin-left: auto;
+  color: var(--text-2);
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  white-space: nowrap;
+}
+
+.board-card-journal .journal-save-status[data-state="dirty"],
+.board-card-journal .journal-save-status[data-state="saving"] {
+  opacity: 0.8;
+}
+
+.board-card-journal .journal-save-status[data-state="saved"] {
+  opacity: 1;
+  color: var(--ok);
+}
+
+.board-card-journal .journal-save-status[data-state="error"] {
+  opacity: 1;
+  color: var(--danger);
+  font-weight: 650;
+}
+
 .board-card-journal .journal-body {
   flex: 1;
   min-height: 0;

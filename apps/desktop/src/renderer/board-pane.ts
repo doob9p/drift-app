@@ -88,8 +88,9 @@ export type BoardPaneHandlers = {
   /** Debounced body/title edits from the journal card. */
   onJournalChange: (
     cardId: string,
-    patch: { title?: string; body?: string }
-  ) => void;
+    patch: { title?: string; body?: string },
+    noteId?: string
+  ) => Promise<boolean> | void;
   /** Persist a pasted/dropped image under the note media folder. */
   onJournalSaveAsset: (
     noteId: string,
@@ -941,6 +942,11 @@ export function createBoardPane(
     { view: { getWebContentsId: () => number; isConnected: boolean }; apply: (f: number) => void }
   >();
   const journalEditors = new Map<string, JournalEditorController>();
+  /** Flush a journal card's debounced body save (close / unload). */
+  const journalFlushers = new Map<string, () => void>();
+  window.addEventListener("beforeunload", () => {
+    for (const flush of journalFlushers.values()) flush();
+  });
   let camera: BoardCamera = { x: 0, y: 0, zoom: 1 };
   let boardSizeId: BoardSizeId = "m";
   let spaceHeld = false;
@@ -4858,6 +4864,7 @@ export function createBoardPane(
       <div class="journal-meta">
         <span class="journal-date"></span>
         <span class="journal-kind"></span>
+        <span class="journal-save-status" aria-live="polite"></span>
       </div>
       <div class="board-card-body journal-body">
         <div class="journal-editor"></div>
@@ -4875,15 +4882,48 @@ export function createBoardPane(
         : t("journal.kindMemo");
     const host = el.querySelector(".journal-editor") as HTMLElement;
 
+    const statusEl = el.querySelector(".journal-save-status") as HTMLElement;
+    let statusHideTimer: number | undefined;
+    const setSaveStatus = (state: "dirty" | "saving" | "saved" | "error") => {
+      window.clearTimeout(statusHideTimer);
+      statusEl.dataset.state = state;
+      statusEl.textContent = t(`journal.save.${state}`);
+      if (state === "saved") {
+        statusHideTimer = window.setTimeout(() => {
+          statusEl.dataset.state = "idle";
+        }, 2500);
+      }
+    };
     let saveTimer: number | undefined;
+    let pendingBody: string | null = null;
+    let saveSeq = 0;
+    const flushSave = () => {
+      window.clearTimeout(saveTimer);
+      if (pendingBody == null) return;
+      const body = pendingBody;
+      pendingBody = null;
+      const seq = ++saveSeq;
+      setSaveStatus("saving");
+      void Promise.resolve(
+        handlers.onJournalChange(card.id, { body }, card.noteId)
+      )
+        .then((ok) => {
+          if (seq !== saveSeq || pendingBody != null) return;
+          setSaveStatus(ok === false ? "error" : "saved");
+        })
+        .catch(() => {
+          if (seq === saveSeq) setSaveStatus("error");
+        });
+    };
+    journalFlushers.set(card.id, flushSave);
     const controller = mountJournalEditor(host, {
       noteId: card.noteId,
       initialMarkdown: initialBody,
       onChange: (body) => {
+        pendingBody = body;
+        setSaveStatus("dirty");
         window.clearTimeout(saveTimer);
-        saveTimer = window.setTimeout(() => {
-          handlers.onJournalChange(card.id, { body });
-        }, 400);
+        saveTimer = window.setTimeout(flushSave, 400);
       },
       saveAsset: (input) => handlers.onJournalSaveAsset(card.noteId, input),
       onOpenLink: (url) => {
@@ -5010,6 +5050,8 @@ export function createBoardPane(
   }
 
   function removeCardEl(cardId: string): void {
+    journalFlushers.get(cardId)?.();
+    journalFlushers.delete(cardId);
     const journal = journalEditors.get(cardId);
     if (journal) {
       journal.destroy();
