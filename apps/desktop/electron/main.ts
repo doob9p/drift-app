@@ -124,6 +124,7 @@ import {
   type ClaudeHost,
   type ClaudeSessionRecord,
 } from "./claude-host";
+import { checkMcpHealth, listMcpConfig } from "./claude-mcp";
 import {
   addWorktree,
   deleteClaudeTranscript,
@@ -2333,6 +2334,13 @@ function registerIpc(): void {
       }
       return deleteClaudeTranscript(id);
     }
+  );
+
+  ipcMain.handle("claude:mcp-config", async (_e, cwd: unknown) =>
+    listMcpConfig(typeof cwd === "string" && cwd.trim() ? cwd.trim() : null)
+  );
+  ipcMain.handle("claude:mcp-health", async (_e, cwd: unknown) =>
+    checkMcpHealth(typeof cwd === "string" && cwd.trim() ? cwd.trim() : null)
   );
 
   ipcMain.handle(

@@ -121,6 +121,28 @@ export type DesktopApi = {
   forgetClaudeProject: (
     folderPath: string
   ) => Promise<{ ok: true; removed: string[] } | { error: string }>;
+  getClaudeMcpConfig: (cwd: string | null) => Promise<{
+    servers: Array<{
+      name: string;
+      scope: "local" | "project" | "user" | "drift";
+      type: string;
+      target: string;
+      envKeys: string[];
+      disabled?: boolean;
+    }>;
+  }>;
+  checkClaudeMcpHealth: (cwd: string | null) => Promise<
+    | {
+        ok: true;
+        servers: Array<{
+          name: string;
+          target: string;
+          state: "connected" | "auth" | "failed" | "unknown";
+          detail?: string;
+        }>;
+      }
+    | { ok: false; error: string }
+  >;
   resolveGitRoot: (cwd: string) => Promise<{ root: string | null }>;
   listGitBranches: (
     repo: string
@@ -879,6 +901,8 @@ const api: DesktopApi = {
     ipcRenderer.invoke("claude:delete-transcript", sessionId),
   forgetClaudeProject: (folderPath) =>
     ipcRenderer.invoke("claude:forget-project", folderPath),
+  getClaudeMcpConfig: (cwd) => ipcRenderer.invoke("claude:mcp-config", cwd),
+  checkClaudeMcpHealth: (cwd) => ipcRenderer.invoke("claude:mcp-health", cwd),
   resolveGitRoot: (cwd) => ipcRenderer.invoke("git:resolve-root", cwd),
   listGitBranches: (repo) => ipcRenderer.invoke("git:branches", repo),
   previewWorktree: (input) => ipcRenderer.invoke("git:worktree-preview", input),

@@ -77,6 +77,7 @@ import type {
   TerminalCard,
 } from "./board-types.js";
 import { createFlowEditor } from "./flow-editor.js";
+import { createMcpPane } from "./claude-mcp-pane.js";
 import type { FlowDef, FlowEvent } from "@drift/core";
 import {
   attachmentsToSdkImages,
@@ -472,6 +473,10 @@ app.innerHTML = `
                 <button type="button" class="claude-entry-item" role="menuitem" id="btn-claude-past" aria-controls="claude-import-pop">
                   <span class="claude-entry-ico" aria-hidden="true">${icons.message(14)}</span>
                   <span data-i18n="sidebar.claudePast">Past sessions</span>
+                </button>
+                <button type="button" class="claude-entry-item" role="menuitem" id="btn-claude-mcp">
+                  <span class="claude-entry-ico" aria-hidden="true">${icons.server(14)}</span>
+                  <span data-i18n="sidebar.claudeMcp">MCP servers</span>
                 </button>
               </div>
             </div>
@@ -4232,6 +4237,7 @@ board = createBoardPane(els.boardStage, {
 });
 
 let projectsRail: ProjectsRailController | null = null;
+const mcpPane = createMcpPane(api);
 
 projectsRail = createProjectsRail(api, {
   getBoardClaudeCards: () =>
@@ -4279,6 +4285,7 @@ projectsRail = createProjectsRail(api, {
     projectsRail?.scheduleRefresh();
   },
   openClaudeNew: () => openClaudeFromSidebar(),
+  openMcp: (cwd) => void mcpPane.open(cwd),
   pickDirectory: () => api.pickDirectory({ title: t("claude.pickCwd") }),
   showToast,
   onActiveCwdChange: () => {

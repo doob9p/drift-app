@@ -28,6 +28,9 @@
   --text-3: #6b7684;
   --accent: #4f8fca;
   --accent-soft: rgba(79, 143, 202, 0.16);
+  /* Claude brand — used for the Claude tab and Claude-specific actions. */
+  --claude: #d97757;
+  --claude-soft: rgba(217, 119, 87, 0.16);
   --ok: #3dbf7a;
   --ok-soft: rgba(61, 191, 122, 0.14);
   --warn: #d4a35a;
@@ -10353,4 +10356,263 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 /* Guest pages swallow pointer events; disable them while the card is dragged/resized. */
 .board-card-web.is-interacting .board-web-view {
   pointer-events: none;
+}
+
+/* ── Claude MCP servers modal ── */
+.modal.modal-claude-mcp {
+  width: min(440px, calc(100vw - 2rem));
+  max-height: min(76vh, 620px);
+  padding: 0;
+  gap: 0;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.mcp-head {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.8rem 0.6rem 0.2rem 1rem;
+}
+
+
+.mcp-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+
+.mcp-refresh.is-spinning svg {
+  animation: drift-spin 0.85s linear infinite;
+}
+
+.mcp-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.85rem;
+  min-height: 1.1rem;
+  padding: 0 1rem 0.7rem;
+  font-size: 0.7rem;
+  color: var(--text-3);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.mcp-summary[data-kind="error"] {
+  color: var(--danger);
+}
+
+.mcp-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--text-2);
+}
+
+.mcp-body {
+  min-height: 0;
+  overflow-y: auto;
+  /* Fade rows as they scroll under the summary instead of clipping glyphs. */
+  mask-image: linear-gradient(to bottom, transparent 0, #000 0.6rem);
+  padding: 0.35rem 0.5rem 0.8rem;
+}
+
+.mcp-group + .mcp-group {
+  margin-top: 0.5rem;
+}
+
+.mcp-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  padding: 0.55rem 0.5rem 0.25rem;
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+
+.mcp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.mcp-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 2rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 7px;
+}
+
+
+.mcp-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 22%, transparent);
+}
+
+[data-state="connected"] > .mcp-dot {
+  background: var(--ok);
+}
+
+[data-state="auth"] > .mcp-dot {
+  background: var(--warn);
+}
+
+[data-state="failed"] > .mcp-dot {
+  background: var(--danger);
+}
+
+[data-state="builtin"] > .mcp-dot {
+  background: var(--accent);
+}
+
+[data-state="checking"] > .mcp-dot {
+  animation: mcp-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes mcp-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.mcp-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.mcp-name {
+  flex-shrink: 0;
+  max-width: 60%;
+  font-size: 0.78rem;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-sub {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 0.64rem;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-sub.is-error {
+  color: color-mix(in srgb, var(--danger) 75%, var(--text-2));
+}
+
+.mcp-state {
+  flex-shrink: 0;
+  font-size: 0.66rem;
+  color: var(--text-3);
+}
+
+.mcp-row[data-state="auth"] .mcp-state {
+  color: var(--warn);
+}
+
+.mcp-row[data-state="failed"] .mcp-state {
+  color: var(--danger);
+}
+
+.mcp-row[data-state="off"] .mcp-name {
+  color: var(--text-3);
+}
+
+.mcp-more {
+  padding: 0;
+}
+
+.mcp-more button {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  min-height: 2rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 7px;
+  font-size: 0.72rem;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.mcp-more button:hover {
+  color: var(--text-2);
+}
+
+.mcp-more button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.mcp-more-chev {
+  display: inline-flex;
+  width: 6px;
+  justify-content: center;
+  transition: transform 0.15s ease;
+}
+
+.mcp-more button[aria-expanded="true"] .mcp-more-chev {
+  transform: rotate(90deg);
+}
+
+/* ── Claude-branded surfaces: reuse accent rules, swap the hue ── */
+.rail-btn[data-nav="projects"],
+.projects-view,
+.modal-claude-import,
+.modal-claude-mcp {
+  --accent: var(--claude);
+  --accent-soft: var(--claude-soft);
+}
+
+/* Top strip Claude usage: brand hue; low headroom goes red (amber reads too close to orange). */
+#strip-claude-5h .strip-metric-ico,
+#strip-claude-5h .strip-bar > span,
+#strip-claude-7d .strip-bar > span {
+  color: var(--claude);
+  background: var(--claude);
+}
+
+#strip-claude-5h .strip-metric-ico {
+  background: none;
+}
+
+#strip-claude-5h.hot .strip-metric-ico,
+#strip-claude-5h.hot .strip-metric-label,
+#strip-claude-5h.hot .strip-metric-val,
+#strip-claude-7d.hot .strip-metric-label,
+#strip-claude-7d.hot .strip-metric-val {
+  color: var(--danger);
+}
+
+#strip-claude-5h.hot .strip-bar > span,
+#strip-claude-7d.hot .strip-bar > span {
+  background: var(--danger);
+}
+
+.claude-proj-actions .claude-proj-action-primary {
+  color: var(--claude);
+}
+
+.claude-proj-actions .claude-proj-action-primary:hover {
+  color: var(--claude);
+  background: var(--claude-soft);
 }

@@ -73,6 +73,8 @@ export type ProjectsRailHandlers = {
   }) => void | Promise<void>;
   /** Start a brand-new Claude session (folder pick + detect). */
   openClaudeNew?: () => void | Promise<void>;
+  /** Show MCP servers Claude would load in this folder (null = user scope). */
+  openMcp?: (cwd: string | null) => void;
   pickDirectory: () => Promise<string | null>;
   showToast: (
     message: string,
@@ -432,6 +434,21 @@ export function createProjectsRail(
         void forgetFolder(f);
       });
       actions.append(forgetBtn);
+    }
+
+    if (handlers.openMcp) {
+      const mcpBtn = document.createElement("button");
+      mcpBtn.type = "button";
+      mcpBtn.className = "icon ghost claude-proj-action";
+      mcpBtn.title = t("mcp.openForFolder");
+      mcpBtn.setAttribute("aria-label", t("mcp.openForFolder"));
+      mcpBtn.innerHTML = icons.server(13);
+      mcpBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setActiveCwd(f.path);
+        handlers.openMcp?.(f.path);
+      });
+      actions.append(mcpBtn);
     }
 
     const openBtn = document.createElement("button");
@@ -875,6 +892,10 @@ export function createProjectsRail(
     closeClaudeEntryMenu();
     if (isImportOpen()) closeImport();
     else void openImport();
+  });
+  document.getElementById("btn-claude-mcp")?.addEventListener("click", () => {
+    closeClaudeEntryMenu();
+    handlers.openMcp?.(activeCwd);
   });
   document
     .getElementById("btn-refresh-projects")
