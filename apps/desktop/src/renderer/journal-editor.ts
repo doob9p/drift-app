@@ -14,10 +14,13 @@ import TurndownService from "turndown";
 import { t } from "./i18n.js";
 import { filesFromDataTransfer } from "./prompt-attachments.js";
 
+export type JournalFocusWhere = "end" | "start" | "preserve";
+
 export type JournalEditorController = {
   getMarkdown: () => string;
   setMarkdown: (md: string) => void;
-  focus: () => void;
+  focus: (where?: JournalFocusWhere) => void;
+  isFocused: () => boolean;
   destroy: () => void;
   getNoteId: () => string;
 };
@@ -369,6 +372,38 @@ function buildBubbleMenu(): HTMLElement {
   return el;
 }
 
+function buildFormatToolbar(run: (cmd: string) => void): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "journal-toolbar";
+  el.setAttribute("role", "toolbar");
+  el.innerHTML = `
+    <button type="button" tabindex="-1" data-fmt="h1" title="${escapeHtml(t("journal.slash.h1"))}">H1</button>
+    <button type="button" tabindex="-1" data-fmt="h2" title="${escapeHtml(t("journal.slash.h2"))}">H2</button>
+    <button type="button" tabindex="-1" data-fmt="h3" title="${escapeHtml(t("journal.slash.h3"))}">H3</button>
+    <span class="journal-toolbar-sep" aria-hidden="true"></span>
+    <button type="button" tabindex="-1" data-fmt="bullet" title="${escapeHtml(t("journal.slash.bullet"))}">•</button>
+    <button type="button" tabindex="-1" data-fmt="ordered" title="${escapeHtml(t("journal.slash.ordered"))}">1.</button>
+    <button type="button" tabindex="-1" data-fmt="todo" title="${escapeHtml(t("journal.slash.todo"))}">☑</button>
+    <span class="journal-toolbar-sep" aria-hidden="true"></span>
+    <button type="button" tabindex="-1" data-fmt="quote" title="${escapeHtml(t("journal.slash.quote"))}">“</button>
+    <button type="button" tabindex="-1" data-fmt="code" title="${escapeHtml(t("journal.slash.code"))}">&lt;/&gt;</button>
+    <button type="button" tabindex="-1" data-fmt="hr" title="${escapeHtml(t("journal.slash.divider"))}">―</button>
+  `;
+  el.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  el.querySelectorAll("[data-fmt]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const cmd = (btn as HTMLElement).dataset.fmt;
+      if (cmd) run(cmd);
+    });
+  });
+  return el;
+}
+
 /**
  * Notion-style Tab: indent/outdent list items when possible, but never let the
  * browser move focus to card chrome (more / minimize / close) or the bubble menu.
@@ -403,6 +438,13 @@ export function mountJournalEditor(
   const bubbleEl = buildBubbleMenu();
   document.body.append(bubbleEl);
 
+  // Toolbar sits above the ProseMirror host; editor mounts into a child shell.
+  host.classList.add("journal-editor-root");
+  host.replaceChildren();
+  const shell = document.createElement("div");
+  shell.className = "journal-editor-shell";
+  host.append(shell);
+
   const insertImageFile = async (file: File) => {
     const payload = await fileToAssetPayload(file);
     if (!payload) return;
@@ -430,8 +472,24 @@ export function mountJournalEditor(
 
   const items = () => slashItems(pickAndInsert);
 
+  const runFormat = (cmd: string) => {
+    const chain = editor.chain().focus();
+    if (cmd === "h1") chain.toggleHeading({ level: 1 }).run();
+    else if (cmd === "h2") chain.toggleHeading({ level: 2 }).run();
+    else if (cmd === "h3") chain.toggleHeading({ level: 3 }).run();
+    else if (cmd === "bullet") chain.toggleBulletList().run();
+    else if (cmd === "ordered") chain.toggleOrderedList().run();
+    else if (cmd === "todo") chain.toggleTaskList().run();
+    else if (cmd === "quote") chain.toggleBlockquote().run();
+    else if (cmd === "code") chain.toggleCodeBlock().run();
+    else if (cmd === "hr") chain.setHorizontalRule().run();
+  };
+
+  const toolbar = buildFormatToolbar(runFormat);
+  host.insertBefore(toolbar, shell);
+
   const editor = new Editor({
-    element: host,
+    element: shell,
     extensions: [
       StarterKit.configure({
         // Match Cursor/Notion ATX depth (#### etc. used in planning docs).
@@ -541,14 +599,25 @@ export function mountJournalEditor(
   return {
     getMarkdown: () => htmlToMd(noteId, editor.getHTML()),
     setMarkdown: (md) => {
-      editor.commands.setContent(mdToHtml(noteId, md), { emitUpdate: false });
+      const next = md || "";
+      const cur = htmlToMd(noteId, editor.getHTML());
+      if (cur === next) return;
+      editor.commands.setContent(mdToHtml(noteId, next), { emitUpdate: false });
     },
-    focus: () => {
-      requestAnimationFrame(() => editor.commands.focus("end"));
+    focus: (where: JournalFocusWhere = "preserve") => {
+      requestAnimationFrame(() => {
+        if (where === "end") editor.commands.focus("end");
+        else if (where === "start") editor.commands.focus("start");
+        else editor.commands.focus();
+      });
     },
+    isFocused: () => editor.isFocused,
     destroy: () => {
       editor.destroy();
       bubbleEl.remove();
+      toolbar.remove();
+      host.classList.remove("journal-editor-root");
+      host.replaceChildren();
     },
     getNoteId: () => noteId,
   };

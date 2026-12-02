@@ -635,9 +635,14 @@ function cardScrollSurface(target: Element): HTMLElement | null {
   const artifactBody = target.closest(".artifact-body");
   if (artifactBody instanceof HTMLElement) return artifactBody;
   const journalEdit =
+    target.closest(".journal-editor-shell") ||
     target.closest(".journal-editor") ||
     target.closest(".ProseMirror.journal-prose");
   if (journalEdit instanceof HTMLElement) {
+    const shell = journalEdit.classList.contains("journal-editor-shell")
+      ? journalEdit
+      : journalEdit.closest(".journal-editor-shell");
+    if (shell instanceof HTMLElement) return shell;
     const host = journalEdit.classList.contains("journal-editor")
       ? journalEdit
       : journalEdit.closest(".journal-editor");
@@ -646,6 +651,8 @@ function cardScrollSurface(target: Element): HTMLElement | null {
   }
   const journalBody = target.closest(".journal-body");
   if (journalBody instanceof HTMLElement) {
+    const shell = journalBody.querySelector(".journal-editor-shell");
+    if (shell instanceof HTMLElement) return shell;
     const editor = journalBody.querySelector(".journal-editor");
     if (editor instanceof HTMLElement) return editor;
   }
@@ -2003,11 +2010,14 @@ export function createBoardPane(
     applyCamera(true);
   }
 
-  function setFocus(next: BoardFocus): void {
+  function setFocus(
+    next: BoardFocus,
+    opts?: { skipDomMove?: boolean }
+  ): void {
     focus = next;
     // Any focus (click, chord, minimap, chrome) must raise the card above
     // siblings — otherwise a rear window can be "focused" while still buried.
-    if (next?.cardId) bringToFront(next.cardId);
+    if (next?.cardId) bringToFront(next.cardId, opts);
     const pairIds = cwdPairIds(next?.cardId);
     for (const [id, el] of cardEls) {
       el.classList.toggle("is-focused", Boolean(next && next.cardId === id));
@@ -2021,7 +2031,10 @@ export function createBoardPane(
     handlers.onFocus(next);
   }
 
-  function bringToFront(cardId: string): void {
+  function bringToFront(
+    cardId: string,
+    opts?: { skipDomMove?: boolean }
+  ): void {
     const card = cards.find((c) => c.id === cardId);
     if (!card) return;
     const el = cardEls.get(cardId);
@@ -2031,6 +2044,9 @@ export function createBoardPane(
       if (el) el.style.zIndex = String(card.z);
       schedulePersist();
     }
+    // Skip DOM reparent while clicking inside a memo editor — moving the card
+    // node clears the caret / selection mid-edit.
+    if (opts?.skipDomMove) return;
     // Defer reparent — synchronous surface.append during pointerdown cancels
     // the following click, so mode/model chrome chips appear dead.
     if (el && el.parentElement === surface && surface.lastElementChild !== el) {
@@ -3922,8 +3938,11 @@ export function createBoardPane(
     return el;
   }
 
-  function focusJournalEditor(cardId: string): void {
-    journalEditors.get(cardId)?.focus();
+  function focusJournalEditor(
+    cardId: string,
+    where: "end" | "start" | "preserve" = "preserve"
+  ): void {
+    journalEditors.get(cardId)?.focus(where);
   }
 
   async function openJournalTitleEditor(
@@ -4039,14 +4058,27 @@ export function createBoardPane(
       document.addEventListener("keydown", onOverflowKeydown, true);
     });
 
-    el.addEventListener("mousedown", (e) => {
-      if (spaceHeld) return;
+    titleEl.title = t("journal.editTitleHint");
+    titleEl.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void openJournalTitleEditor(card, el);
+    });
+
+    el.addEventListener("pointerdown", (e) => {
+      if (spaceHeld || e.button !== 0) return;
       const target = e.target as HTMLElement;
-      if (target.closest("button")) return;
-      bringToFront(card.id);
-      setFocus({ kind: "journal", cardId: card.id });
+      if (target.closest("button, .journal-toolbar, .journal-bubble-menu")) {
+        return;
+      }
+      // Clicks inside the prose editor: raise via z-index only — never steal
+      // caret with focus("end") or DOM reparent (that was jumping the cursor).
+      const inProse = Boolean(target.closest(".ProseMirror, .journal-editor-shell"));
+      bringToFront(card.id, { skipDomMove: inProse });
+      setFocus({ kind: "journal", cardId: card.id }, { skipDomMove: inProse });
+      if (inProse) return;
       if (target.closest(".journal-body") && !target.closest("a")) {
-        focusJournalEditor(card.id);
+        focusJournalEditor(card.id, "preserve");
       }
     });
     el.querySelector(".board-card-close")!.addEventListener("click", (e) => {
@@ -4944,7 +4976,7 @@ export function createBoardPane(
         if (input.activate !== false) {
           setFocus({ kind: "journal", cardId: existing.id });
           ensureCardVisible(existing);
-          focusJournalEditor(existing.id);
+          focusJournalEditor(existing.id, "end");
         }
         schedulePersist();
         return existing;
@@ -4974,7 +5006,7 @@ export function createBoardPane(
       if (input.activate !== false) {
         setFocus({ kind: "journal", cardId: card.id });
         ensureCardVisible(card);
-        focusJournalEditor(card.id);
+        focusJournalEditor(card.id, "end");
       }
       syncEmpty();
       schedulePersist();

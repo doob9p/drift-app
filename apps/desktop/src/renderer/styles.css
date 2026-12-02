@@ -9159,15 +9159,22 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   font: inherit;
   font-weight: 650;
   font-size: 0.82rem;
-  padding: 0;
+  padding: 0.05rem 0.2rem;
+  margin: 0 -0.2rem;
+  border-radius: 5px;
   outline: none;
+  cursor: default;
+}
+
+.board-card-journal .journal-title:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
 }
 
 .board-card-journal .journal-meta {
   display: flex;
   align-items: center;
   gap: 0.45rem;
-  padding: 0.15rem 0.7rem 0.35rem;
+  padding: 0.2rem 0.75rem 0.4rem;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   font-size: 0.68rem;
   color: var(--text-2);
@@ -9190,23 +9197,81 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   overflow: hidden;
 }
 
-.board-card-journal .journal-editor {
+.board-card-journal .journal-editor,
+.board-card-journal .journal-editor-root {
   flex: 1;
   min-height: 0;
   height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.board-card-journal .journal-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.12rem;
+  padding: 0.35rem 0.55rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  background: color-mix(in srgb, var(--panel) 88%, #6aa9ff 6%);
+  opacity: 0.55;
+  transition: opacity 0.12s ease;
+}
+
+.board-card-journal.is-focused .journal-toolbar {
+  opacity: 1;
+}
+
+.board-card-journal .journal-toolbar button {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  border-radius: 6px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 0.35rem;
+  font-size: 0.68rem;
+  font-weight: 650;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.board-card-journal .journal-toolbar button:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text);
+}
+
+.board-card-journal .journal-toolbar-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 0.2rem;
+  background: color-mix(in srgb, var(--border) 80%, transparent);
+}
+
+.board-card-journal .journal-editor-shell {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0.55rem 0.75rem 0.85rem;
+  padding: 0.7rem 0.9rem 1.4rem;
   box-sizing: border-box;
 }
 
 .board-card-journal .journal-prose {
   outline: none;
-  min-height: 100%;
+  min-height: calc(100% - 0.5rem);
   color: var(--text);
-  font-size: 0.92rem;
-  line-height: 1.65;
+  font-size: 0.95rem;
+  line-height: 1.7;
   word-break: break-word;
+  caret-color: color-mix(in srgb, #8eb8ff 80%, var(--text));
+  cursor: text;
+}
+
+.board-card-journal .journal-prose *::selection {
+  background: color-mix(in srgb, #6aa9ff 35%, transparent);
 }
 
 .board-card-journal .journal-prose > * + * {
