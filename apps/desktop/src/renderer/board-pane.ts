@@ -1225,17 +1225,18 @@ export function createBoardPane(
     if (!source || (source.kind !== "terminal" && source.kind !== "claude")) {
       return;
     }
-    const group = findCwdGroup(source);
+    // Only the cards linked to the source by the cwd connector lines
+    // (opposite kind, same folder, not minimized), plus the source itself.
+    const linked = findCwdPartners(source).filter((c) => !c.minimized);
+    const group: PtyBoardCard[] = [source, ...linked];
     if (group.length < 2) return;
 
     for (const c of group) {
       if ("minimized" in c && c.minimized) c.minimized = false;
     }
-    // Terminals left, Claude right; keep the clicked card first in its kind.
+    // Terminal left, Claude right: one row, side by side.
     group.sort((a, b) => {
       if (a.kind !== b.kind) return a.kind === "terminal" ? -1 : 1;
-      if (a.id === source.id) return -1;
-      if (b.id === source.id) return 1;
       return a.z - b.z;
     });
 
