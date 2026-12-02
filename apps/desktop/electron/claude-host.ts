@@ -38,6 +38,14 @@ function call(method, route, body) {
 const TOOLS = [
   { name: "list_sessions", description: "List other Claude sessions on the Drift board.", inputSchema: { type: "object", properties: {} } },
   { name: "send_to_session", description: "Send a message into another Claude session on the Drift board.", inputSchema: { type: "object", properties: { session: { type: "string" }, message: { type: "string" }, wait_for_reply: { type: "boolean" } }, required: ["session", "message"] } },
+  { name: "web_list", description: "List web (browser) cards on the Drift board with id, title, URL and whether AI control is on.", inputSchema: { type: "object", properties: {} } },
+  { name: "web_open", description: "Open a URL in a Drift board web card the user can watch (linked to this session). Pass card to navigate an existing card instead. Cards you open have AI control on.", inputSchema: { type: "object", properties: { url: { type: "string", description: "http(s) URL" }, card: { type: "string", description: "Existing web card id or title to navigate (optional)" } }, required: ["url"] } },
+  { name: "web_snapshot", description: "Read the current page of a web card: URL, title, visible text, and numbered interactive elements (refs) currently in view. Call this before clicking or typing, and again after the page changes.", inputSchema: { type: "object", properties: { card: { type: "string", description: "Web card id or title; defaults to the card linked to this session" } } } },
+  { name: "web_screenshot", description: "Take a screenshot of a web card to check layout visually. x/y in web_click refer to this image.", inputSchema: { type: "object", properties: { card: { type: "string" } } } },
+  { name: "web_click", description: "Click an element in a web card, by ref from web_snapshot (preferred) or by x/y from web_screenshot. A visible AI cursor shows the click. Risky buttons (payment, delete, transfer) ask the user first.", inputSchema: { type: "object", properties: { card: { type: "string" }, ref: { type: "number" }, x: { type: "number" }, y: { type: "number" } } } },
+  { name: "web_type", description: "Type text into a web card. Pass ref to click that field first; otherwise types into the focused field. clear replaces existing text; submit presses Enter. Password fields are refused: ask the user.", inputSchema: { type: "object", properties: { card: { type: "string" }, ref: { type: "number" }, text: { type: "string" }, clear: { type: "boolean" }, submit: { type: "boolean" } }, required: ["text"] } },
+  { name: "web_key", description: "Press a key in a web card: enter, tab, escape, backspace, delete, space, up, down, left, right, pageup, pagedown, home, end.", inputSchema: { type: "object", properties: { card: { type: "string" }, key: { type: "string" } }, required: ["key"] } },
+  { name: "web_scroll", description: "Scroll a web card. dy is pixels (positive = down, default 600), or to = top / bottom.", inputSchema: { type: "object", properties: { card: { type: "string" }, dy: { type: "number" }, to: { type: "string" } } } },
 ];
 const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
 const text = (t, isError) => ({ content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) });
@@ -59,6 +67,15 @@ async function handle(msg) {
       const r = await call("POST", "send", { session: args.session, message: args.message, wait: args.wait_for_reply === true });
       if (r.error) return reply(id, text(r.error, true));
       return reply(id, text(r.reply ?? r.result ?? "sent"));
+    }
+    if (typeof params?.name === "string" && params.name.startsWith("web_")) {
+      const r = await call("POST", "web", { tool: params.name, args });
+      if (r.error) return reply(id, text(r.error, true));
+      const content = [];
+      if (r.text) content.push({ type: "text", text: r.text });
+      if (r.image) content.push({ type: "image", data: r.image.data, mimeType: r.image.mimeType });
+      if (!content.length) content.push({ type: "text", text: "ok" });
+      return reply(id, { content });
     }
     return process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32601, message: "Unknown tool: " + params?.name } }) + "\\n");
   }
@@ -138,6 +155,12 @@ type ClaudeHostDeps = {
   /** Write into a Claude tab's PTY (bracketed paste + Enter). */
   writeToTab: (tabId: string, data: string) => boolean;
   listOtherSessions: (fromCardId: string) => ClaudeSessionRecord[];
+  /** Run a `web_*` MCP tool against a board web card. */
+  webTool?: (
+    fromCardId: string,
+    tool: string,
+    args: unknown
+  ) => Promise<{ text?: string; image?: { data: string; mimeType: string }; error?: string }>;
 };
 
 const STATUSLINE_RELAY_SOURCE = `const http = require("node:http");
@@ -702,6 +725,17 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
           return;
         }
         sendJson(res, 200, { result: "sent" });
+        return;
+      }
+      if (route === "web" && req.method === "POST") {
+        if (!deps.webTool) {
+          sendJson(res, 501, { error: "Web control is not available in this Drift build" });
+          return;
+        }
+        const rawText = await readBody(req);
+        const body = JSON.parse(rawText || "{}") as { tool?: string; args?: unknown };
+        const result = await deps.webTool(cardId, String(body.tool || ""), body.args);
+        sendJson(res, 200, result);
         return;
       }
       sendJson(res, 404, { error: "unknown route" });

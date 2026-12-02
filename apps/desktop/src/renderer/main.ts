@@ -5043,6 +5043,45 @@ api.onWebOpenTab(({ webContentsId, url }) => {
   board.openWebFromGuest(webContentsId, url);
 });
 
+// Claude web control (MCP web_* tools) — board side of the main-process bridge.
+api.onWebAiRequest(({ reqId, type, payload }) => {
+  void (async () => {
+    let result: unknown = null;
+    try {
+      if (type === "list") {
+        result = board.listWebCardsForAi();
+      } else if (type === "open") {
+        result = board.openWebForAi(payload?.url, payload?.sourceCardId, payload?.cardId);
+      } else if (type === "active") {
+        board.webAiActive(String(payload?.cardId || ""));
+      } else if (type === "cursor") {
+        const hasPos = typeof payload?.x === "number" && typeof payload?.y === "number";
+        board.webAiCursor(
+          String(payload?.cardId || ""),
+          hasPos ? payload.x : null,
+          hasPos ? payload.y : null,
+          payload?.click === true,
+          payload?.badge
+        );
+      } else if (type === "scan") {
+        board.webAiScan(String(payload?.cardId || ""));
+      } else if (type === "confirm") {
+        const ok = await askFsConfirm({
+          title: t("board.webAi.confirmTitle"),
+          body: t("board.webAi.confirmBody", { label: String(payload?.label || "") }),
+          okLabel: t("board.webAi.confirmOk"),
+          cancelLabel: t("files.dialogCancel"),
+          danger: true,
+        });
+        result = { ok };
+      }
+    } catch (err) {
+      result = { error: err instanceof Error ? err.message : String(err) };
+    }
+    if (reqId) api.webAiReply(reqId, result);
+  })();
+});
+
 type TermCore = {
   viewport?: { scrollBarWidth?: number };
   _renderService?: { dimensions?: { css?: { cell?: { width?: number } } } };

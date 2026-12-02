@@ -10164,6 +10164,114 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 .board-card-web .board-web-body {
   position: relative;
 }
+/* Claude web control */
+.board-card-web .board-card-web-ai.is-active {
+  color: #d97757;
+  background: color-mix(in srgb, #d97757 16%, transparent);
+}
+.board-card-web.is-ai-active {
+  border-color: #d97757;
+  box-shadow: 0 0 0 1px #d97757, 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+.board-card-web .board-web-ai-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 0.75rem;
+  background: transparent;
+  cursor: not-allowed;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, #d97757 70%, transparent);
+}
+.board-card-web .board-web-ai-overlay[hidden] {
+  display: none;
+}
+.board-card-web .board-web-ai-stop {
+  padding: 0.35rem 0.8rem;
+  border-radius: 999px;
+  border: 0;
+  background: rgba(20, 22, 26, 0.88);
+  color: #fff;
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+.board-card-web .board-web-ai-cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  pointer-events: none;
+  transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.35));
+}
+.board-card-web .board-web-ai-cursor[hidden] {
+  display: none;
+}
+.board-card-web .board-web-ai-cursor-label {
+  margin-top: 12px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #d97757;
+  color: #fff;
+  font-size: 0.66rem;
+  font-weight: 600;
+}
+.board-card-web .board-web-ai-badge {
+  margin-top: 12px;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(20, 22, 26, 0.9);
+  color: #fff;
+  font-size: 0.66rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.board-card-web .board-web-ai-badge[hidden] {
+  display: none;
+}
+.board-card-web .board-web-ai-badge[data-kind="typing"] {
+  animation: board-web-ai-pulse 1s ease-in-out infinite;
+}
+@keyframes board-web-ai-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+.board-card-web .board-web-ai-scan {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  z-index: 2;
+  height: 3px;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(90deg, transparent, #d97757, transparent);
+  box-shadow: 0 0 12px 2px color-mix(in srgb, #d97757 60%, transparent);
+}
+.board-card-web .board-web-ai-scan.is-scanning {
+  animation: board-web-ai-scan 0.9s ease-in-out;
+}
+@keyframes board-web-ai-scan {
+  0% { top: 0; opacity: 0; }
+  10% { opacity: 1; }
+  90% { opacity: 1; }
+  100% { top: calc(100% - 3px); opacity: 0; }
+}
+.board-card-web .board-web-ai-cursor.is-click svg {
+  animation: board-web-ai-click 0.35s ease;
+}
+@keyframes board-web-ai-click {
+  0% { transform: scale(1); }
+  45% { transform: scale(0.78); }
+  100% { transform: scale(1); }
+}
+
 .board-card-web .board-web-error {
   position: absolute;
   inset: 0;

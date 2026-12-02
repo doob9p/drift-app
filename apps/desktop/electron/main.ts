@@ -114,6 +114,8 @@ import {
   saveSshPassword,
 } from "./ssh-secrets";
 import { createFlowsStore } from "./flows-store";
+import { createWebAi } from "./web-ai";
+import { randomUUID as webAiRequestId } from "node:crypto";
 import { createFlowRunner } from "./flow-runner";
 import type { FlowStep } from "@drift/core";
 import {
@@ -200,6 +202,38 @@ const claudeTabToCard = new Map<string, string>();
 let claudeHost: ClaudeHost | null = null;
 const policy = new ApprovalPolicy("ask");
 
+/** Pending renderer replies for Claude web control (`web:ai-request`). */
+const webAiPending = new Map<string, (value: unknown) => void>();
+ipcMain.on("web:ai-reply", (_e, msg: { reqId?: string; result?: unknown }) => {
+  const resolve = msg?.reqId ? webAiPending.get(msg.reqId) : undefined;
+  if (!resolve) return;
+  webAiPending.delete(msg.reqId!);
+  resolve(msg.result);
+});
+const webAi = createWebAi({
+  ask: (type, payload, timeoutMs = 8000) => {
+    const win = mainWindow;
+    if (!win || win.isDestroyed()) {
+      return Promise.resolve({ error: "The Drift window is not open." });
+    }
+    const reqId = webAiRequestId();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        webAiPending.delete(reqId);
+        resolve({ error: "Drift did not respond." });
+      }, timeoutMs);
+      webAiPending.set(reqId, (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      });
+      win.webContents.send("web:ai-request", { reqId, type, payload });
+    });
+  },
+  tell: (type, payload) => {
+    mainWindow?.webContents.send("web:ai-request", { reqId: "", type, payload });
+  },
+});
+
 function ensureClaudeHost(): ClaudeHost {
   if (claudeHost) return claudeHost;
   claudeHost = createClaudeHost({
@@ -230,6 +264,7 @@ function ensureClaudeHost(): ClaudeHost {
     },
     listOtherSessions: (fromCardId) =>
       [...claudeSessions.values()].filter((s) => s.cardId !== fromCardId),
+    webTool: (fromCardId, tool, args) => webAi.handleTool(fromCardId, tool, args),
   });
   return claudeHost;
 }

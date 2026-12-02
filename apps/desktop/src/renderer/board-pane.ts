@@ -519,6 +519,30 @@ export type BoardPane = {
   applyWebZoom: (webContentsId: number, factor: number) => void;
   /** Open a link from a web card guest as a new linked web card (new tab). */
   openWebFromGuest: (webContentsId: number, url: string) => void;
+  /** Claude web control: web cards with their guest ids and AI permission. */
+  listWebCardsForAi: () => Array<{
+    cardId: string;
+    title: string;
+    url: string;
+    webContentsId: number | null;
+    aiAllowed: boolean;
+    sourceCardId?: string;
+  }>;
+  /** Claude web control: open (or navigate) a web card for Claude. */
+  openWebForAi: (
+    url: string,
+    sourceCardId: string | undefined,
+    cardId?: string
+  ) => { cardId?: string; needsPermission?: boolean; error?: string };
+  webAiActive: (cardId: string) => void;
+  webAiCursor: (
+    cardId: string,
+    x: number | null,
+    y: number | null,
+    click: boolean,
+    badge?: WebAiBadge
+  ) => void;
+  webAiScan: (cardId: string) => void;
   updateFlowCard: (
     cardId: string,
     patch: Partial<
@@ -605,6 +629,35 @@ const ARTIFACT_W = 380;
 const ARTIFACT_H = 440;
 const JOURNAL_W = 420;
 const JOURNAL_H = 520;
+/** What the Claude cursor is doing, shown as a small badge next to it. */
+export type WebAiBadge =
+  | { kind: "typing" }
+  | { kind: "key"; key: string }
+  | { kind: "scroll"; dir: "up" | "down" };
+
+const WEB_AI_KEY_LABELS: Record<string, string> = {
+  Enter: "⏎ Enter",
+  Tab: "⇥ Tab",
+  Escape: "Esc",
+  Backspace: "⌫",
+  Delete: "Del",
+  Space: "Space",
+  Up: "↑",
+  Down: "↓",
+  Left: "←",
+  Right: "→",
+  PageUp: "Page ↑",
+  PageDown: "Page ↓",
+  Home: "Home",
+  End: "End",
+};
+
+function webAiBadgeText(badge: WebAiBadge): string {
+  if (badge.kind === "typing") return t("board.webAi.typing");
+  if (badge.kind === "key") return WEB_AI_KEY_LABELS[badge.key] ?? badge.key;
+  return `${badge.dir === "up" ? "↑" : "↓"} ${t("board.webAi.scroll")}`;
+}
+
 /** Browser-style page zoom steps for web cards (kept in sync with main). */
 const WEB_ZOOM_LEVELS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
@@ -815,6 +868,22 @@ export function createBoardPane(
   let focus: BoardFocus = null;
   let zCounter = 1;
   const cardEls = new Map<string, HTMLElement>();
+  /** Web card id → Claude web control hooks (permission, overlay, cursor). */
+  const webAiHooks = new Map<
+    string,
+    {
+      setAllowed: (allowed: boolean) => void;
+      active: () => void;
+      cursor: (
+        x: number | null,
+        y: number | null,
+        click: boolean,
+        badge?: WebAiBadge
+      ) => void;
+      scan: () => void;
+      navigate: (url: string) => void;
+    }
+  >();
   /** Web card id → its webview + a hook to reflect zoom changed in the guest. */
   const webZoomSync = new Map<
     string,
@@ -2223,6 +2292,22 @@ export function createBoardPane(
     opts?: { skipDomMove?: boolean }
   ): void {
     focus = next;
+    // Board pan / card-header pointerdowns preventDefault, so the browser never
+    // moves DOM focus — a memo editor would keep its caret (and swallow ⌘B etc.)
+    // after the user clicked away. Drop focus held by any card that is no longer
+    // the board focus.
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== document.body) {
+      const nextEl = next?.cardId ? cardEls.get(next.cardId) : undefined;
+      if (!nextEl?.contains(active)) {
+        for (const el of cardEls.values()) {
+          if (el.contains(active)) {
+            active.blur();
+            break;
+          }
+        }
+      }
+    }
     // Any focus (click, chord, minimap, chrome) must raise the card above
     // siblings — otherwise a rear window can be "focused" while still buried.
     if (next?.cardId) bringToFront(next.cardId, opts);
@@ -4202,6 +4287,7 @@ export function createBoardPane(
         <span class="board-card-ico" aria-hidden="true">${icons.globe(13)}</span>
         <span class="board-card-title"></span>
         <div class="board-card-actions">
+          <button type="button" class="icon ghost board-card-web-ai" title="${t("board.webAi.toggle")}" aria-label="${t("board.webAi.toggle")}" aria-pressed="false">${icons.bot(12)}</button>
           <button type="button" class="icon ghost board-card-web-unlink" title="${t("board.web.unlink")}" aria-label="${t("board.web.unlink")}"${card.sourceCardId ? "" : " hidden"}>${icons.unlink(12)}</button>
           <button type="button" class="icon ghost board-card-min" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
           <button type="button" class="icon ghost board-card-close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
@@ -4218,6 +4304,15 @@ export function createBoardPane(
       <div class="board-web-progress" aria-hidden="true"></div>
       <div class="board-card-body board-web-body">
         <webview class="board-web-view" partition="persist:drift-web" allowpopups></webview>
+        <div class="board-web-ai-overlay" hidden>
+          <button type="button" class="board-web-ai-stop">${t("board.webAi.stop")}</button>
+        </div>
+        <div class="board-web-ai-cursor" hidden aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24"><path d="M4 2l16 9.5-7 1.6L9.4 21z" fill="#d97757" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>
+          <span class="board-web-ai-cursor-label">Claude</span>
+          <span class="board-web-ai-badge" hidden></span>
+        </div>
+        <div class="board-web-ai-scan" aria-hidden="true"></div>
         <div class="board-web-error" hidden>
           <p class="board-web-error-msg"></p>
           <button type="button" class="ghost board-web-retry">${t("board.web.retry")}</button>
@@ -4372,6 +4467,91 @@ export function createBoardPane(
       setZoom(1);
     });
     webZoomSync.set(card.id, { view, apply: rememberZoom });
+
+    // Claude web control: per-card permission, "working" overlay, AI cursor.
+    const aiBtn = el.querySelector(".board-card-web-ai") as HTMLButtonElement;
+    const aiOverlay = el.querySelector(".board-web-ai-overlay") as HTMLElement;
+    const aiCursor = el.querySelector(".board-web-ai-cursor") as HTMLElement;
+    const aiBadge = el.querySelector(".board-web-ai-badge") as HTMLElement;
+    const aiScan = el.querySelector(".board-web-ai-scan") as HTMLElement;
+    const bodyEl = el.querySelector(".board-web-body") as HTMLElement;
+    let aiPos: { x: number; y: number } | null = null;
+    let aiBadgeTimer: number | undefined;
+    let aiIdleTimer: number | undefined;
+    const hideAiActivity = (): void => {
+      if (aiIdleTimer != null) window.clearTimeout(aiIdleTimer);
+      aiIdleTimer = undefined;
+      aiOverlay.hidden = true;
+      aiCursor.hidden = true;
+      aiBadge.hidden = true;
+      aiPos = null;
+      el.classList.remove("is-ai-active");
+    };
+    const setAiAllowed = (allowed: boolean): void => {
+      card.aiAllowed = allowed;
+      aiBtn.classList.toggle("is-active", allowed);
+      aiBtn.setAttribute("aria-pressed", allowed ? "true" : "false");
+      el.classList.toggle("is-ai-allowed", allowed);
+      if (!allowed) hideAiActivity();
+    };
+    aiBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setAiAllowed(!card.aiAllowed);
+    });
+    // Taking over: clicking the overlay stops Claude and revokes control.
+    aiOverlay.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setAiAllowed(false);
+    });
+    webAiHooks.set(card.id, {
+      setAllowed: setAiAllowed,
+      active: () => {
+        if (!card.aiAllowed) return;
+        aiOverlay.hidden = false;
+        el.classList.add("is-ai-active");
+        if (aiIdleTimer != null) window.clearTimeout(aiIdleTimer);
+        aiIdleTimer = window.setTimeout(hideAiActivity, 10_000);
+      },
+      cursor: (x, y, click, badge) => {
+        if (!card.aiAllowed) return;
+        if (x != null && y != null) {
+          aiPos = { x, y };
+        } else if (!aiPos) {
+          aiPos = {
+            x: Math.round(bodyEl.clientWidth / 2),
+            y: Math.round(bodyEl.clientHeight / 2),
+          };
+        }
+        aiCursor.hidden = false;
+        aiCursor.style.transform = `translate(${aiPos.x}px, ${aiPos.y}px)`;
+        if (click) {
+          aiCursor.classList.remove("is-click");
+          void aiCursor.offsetWidth;
+          aiCursor.classList.add("is-click");
+        }
+        if (badge) {
+          aiBadge.textContent = webAiBadgeText(badge);
+          aiBadge.dataset.kind = badge.kind;
+          aiBadge.hidden = false;
+          if (aiBadgeTimer != null) window.clearTimeout(aiBadgeTimer);
+          aiBadgeTimer = window.setTimeout(() => {
+            aiBadge.hidden = true;
+          }, badge.kind === "typing" ? 2200 : 1400);
+        }
+      },
+      scan: () => {
+        if (!card.aiAllowed) return;
+        aiScan.classList.remove("is-scanning");
+        void aiScan.offsetWidth;
+        aiScan.classList.add("is-scanning");
+      },
+      navigate: (url) => {
+        hideError();
+        view.src = url;
+      },
+    });
+    setAiAllowed(card.aiAllowed === true);
     showZoom(card.zoom ?? 1);
 
     // Card chrome shortcuts: Cmd/Ctrl+L address bar, Cmd/Ctrl + = - 0 zoom.
@@ -5555,6 +5735,59 @@ export function createBoardPane(
       const cardId = webCardIdForContents(webContentsId);
       openWebCard(url, cardId ? { sourceCardId: cardId } : undefined);
     },
+    listWebCardsForAi() {
+      return cards
+        .filter((c): c is WebCard => c.kind === "web")
+        .map((c) => {
+          let webContentsId: number | null = null;
+          const entry = webZoomSync.get(c.id);
+          if (entry?.view.isConnected) {
+            try {
+              webContentsId = entry.view.getWebContentsId();
+            } catch {
+              webContentsId = null;
+            }
+          }
+          return {
+            cardId: c.id,
+            title: c.title,
+            url: c.url,
+            webContentsId,
+            aiAllowed: c.aiAllowed === true,
+            sourceCardId: c.sourceCardId,
+          };
+        });
+    },
+    openWebForAi(url, sourceCardId, cardId) {
+      if (cardId) {
+        const existing = cards.find(
+          (c): c is WebCard => c.kind === "web" && c.id === cardId
+        );
+        if (!existing) return { error: `Web card not found: ${cardId}` };
+        if (!existing.aiAllowed) return { cardId, needsPermission: true };
+        webAiHooks.get(cardId)?.navigate(url);
+        return { cardId };
+      }
+      const before = new Set(
+        cards.filter((c) => c.kind === "web").map((c) => c.id)
+      );
+      const card = openWebCard(url, sourceCardId ? { sourceCardId } : undefined);
+      if (before.has(card.id)) {
+        // Reused the user's existing card for this URL: needs their OK.
+        return card.aiAllowed ? { cardId: card.id } : { cardId: card.id, needsPermission: true };
+      }
+      webAiHooks.get(card.id)?.setAllowed(true);
+      return { cardId: card.id };
+    },
+    webAiActive(cardId) {
+      webAiHooks.get(cardId)?.active();
+    },
+    webAiCursor(cardId, x, y, click, badge) {
+      webAiHooks.get(cardId)?.cursor(x, y, click, badge);
+    },
+    webAiScan(cardId) {
+      webAiHooks.get(cardId)?.scan();
+    },
     addJournal(input) {
       const existing = cards.find(
         (c): c is JournalCard =>
@@ -5865,6 +6098,7 @@ export function createBoardPane(
             url: raw.url,
             title: raw.title || webTitleFromUrl(raw.url),
             minimized: Boolean(raw.minimized),
+            aiAllowed: false,
             z: nextZ(),
           };
           cards.push(card);

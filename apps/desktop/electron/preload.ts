@@ -507,6 +507,12 @@ export type DesktopApi = {
     cb: (payload: { webContentsId: number; url: string }) => void
   ) => () => void;
 
+  /** Claude web control: requests from main (list/open/cursor/active/confirm). */
+  onWebAiRequest: (
+    cb: (req: { reqId: string; type: string; payload: any }) => void
+  ) => () => void;
+  webAiReply: (reqId: string, result: unknown) => void;
+
   getAppVersion: () => Promise<{ version: string; packaged: boolean }>;
   checkForUpdate: () => Promise<
     | {
@@ -1128,6 +1134,17 @@ const api: DesktopApi = {
     ) => cb(payload);
     ipcRenderer.on("web:zoom", listener);
     return () => ipcRenderer.removeListener("web:zoom", listener);
+  },
+  onWebAiRequest: (cb) => {
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      req: { reqId: string; type: string; payload: any }
+    ) => cb(req);
+    ipcRenderer.on("web:ai-request", listener);
+    return () => ipcRenderer.removeListener("web:ai-request", listener);
+  },
+  webAiReply: (reqId, result) => {
+    ipcRenderer.send("web:ai-reply", { reqId, result });
   },
   onWebOpenTab: (cb) => {
     const listener = (
