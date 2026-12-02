@@ -5184,13 +5184,21 @@ function scheduleTerminalFit(tab: TabView, immediate = false): void {
 
 /** Refit every open terminal after board layout (tile / arrange / unlock). */
 function scheduleBoardTerminalRefit(): void {
+  // Board-driven layout (정리 / 여백 맞춰 보기) resizes cards on purpose. The
+  // open-time size freeze is grow-only, so it would keep terminals at the old
+  // column count after a shrink — drop it for these tabs before refitting.
+  for (const tab of state.tabs.values()) {
+    tab.sizeFreezeUntil = undefined;
+  }
   const run = () => refitTerminals({ force: true });
   requestAnimationFrame(() => {
     run();
     requestAnimationFrame(run);
   });
   window.setTimeout(run, 60);
-  window.setTimeout(run, 320);
+  window.setTimeout(run, 180);
+  // Card transition is 280ms; measure again once it has settled.
+  window.setTimeout(run, 340);
 }
 
 function activateTab(tabId: string): void {
@@ -5998,9 +6006,6 @@ function handleShortcut(payload: {
       break;
     case "arrange-cards":
       board.arrangeCards();
-      break;
-    case "tile-terminals":
-      board.tileOpenTerminals();
       break;
     case "fit-terminals":
       board.fitOpenTerminals();

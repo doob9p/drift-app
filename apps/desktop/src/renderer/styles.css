@@ -4052,6 +4052,46 @@ body.is-resizing-col {
   min-width: 0;
 }
 
+.board-add-wrap {
+  position: relative;
+  display: flex;
+}
+
+.board-add-pop {
+  position: absolute;
+  top: 0;
+  right: calc(100% + 8px);
+  z-index: 20;
+  width: 260px;
+  margin: 0;
+  padding: 0.4rem;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.3);
+}
+
+.board-add-pop[hidden] {
+  display: none;
+}
+
+.board-add-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 0.6rem;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--text);
+  font-size: 0.78rem;
+  outline: none;
+}
+
+.board-add-input:focus {
+  border-color: var(--accent);
+}
+
 .board-tools-hud .icon {
   width: 28px;
   height: 28px;
@@ -10054,6 +10094,76 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   border: 0;
   background: #fff;
 }
+/* Browser chrome for the web card: back/forward/reload + address bar. */
+.board-card-web .board-web-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.3rem 0.45rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  background: var(--panel);
+}
+.board-card-web .board-web-nav > button {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+}
+.board-card-web .board-web-back:disabled,
+.board-card-web .board-web-forward:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.board-card-web .board-web-address {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0 0.55rem;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--text);
+  font-size: 0.74rem;
+  outline: none;
+}
+.board-card-web .board-web-address:focus {
+  border-color: var(--accent);
+}
+.board-card-web .board-web-progress {
+  position: relative;
+  height: 2px;
+  overflow: hidden;
+}
+.board-card-web.is-loading .board-web-progress::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 40%;
+  background: var(--accent);
+  animation: board-web-progress 1.1s linear infinite;
+}
+@keyframes board-web-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(260%); }
+}
+.board-card-web .board-web-body {
+  position: relative;
+}
+.board-card-web .board-web-error {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 0.6rem;
+  padding: 1rem;
+  text-align: center;
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 0.8rem;
+}
+.board-card-web .board-web-error[hidden] {
+  display: none;
+}
+
 /* Guest pages swallow pointer events; disable them while the card is dragged/resized. */
 .board-card-web.is-interacting .board-web-view {
   pointer-events: none;

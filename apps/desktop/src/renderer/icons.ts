@@ -69,6 +69,8 @@ import {
   Upload,
   CircleCheck,
   Unlink,
+  ArrowLeft,
+  ArrowRight,
 } from "lucide";
 
 type IconOpts = {
@@ -108,6 +110,9 @@ export const icons = {
   globe: (size = 14) => lucideSvg(Globe, { size }),
   externalLink: (size = 14) => lucideSvg(ExternalLink, { size }),
   unlink: (size = 14) => lucideSvg(Unlink, { size }),
+  arrowLeft: (size = 14) => lucideSvg(ArrowLeft, { size }),
+  plus: (size = 14) => lucideSvg(Plus, { size }),
+  arrowRight: (size = 14) => lucideSvg(ArrowRight, { size }),
   eye: (size = 14) => lucideSvg(Eye, { size }),
   eyeOff: (size = 14) => lucideSvg(EyeOff, { size }),
   check: (size = 12) => lucideSvg(Check, { size, strokeWidth: 2.25 }),
@@ -154,7 +159,6 @@ export const icons = {
   zoomIn: (size = 14) => lucideSvg(ZoomIn, { size }),
   zoomOut: (size = 14) => lucideSvg(ZoomOut, { size }),
   zoomFit: (size = 14) => lucideSvg(Maximize2, { size }),
-  plus: (size = 14) => lucideSvg(Plus, { size }),
   /** Open / attach an AI prompt card. */
   addPrompt: (size = 14) => lucideSvg(BotMessageSquare, { size }),
   /** Tidy cards by session (terminal + linked prompts). */

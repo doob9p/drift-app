@@ -120,13 +120,6 @@ export const SHORTCUTS: ShortcutDef[] = [
     win: "Ctrl+Shift+A",
   },
   {
-    id: "tile-fill",
-    category: "board",
-    labelKey: "shortcuts.tileFill",
-    mac: "⌥⌘S",
-    win: "Ctrl+Shift+E",
-  },
-  {
     id: "tile-fit",
     category: "board",
     labelKey: "shortcuts.tileFit",

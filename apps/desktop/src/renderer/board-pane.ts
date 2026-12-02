@@ -928,8 +928,13 @@ export function createBoardPane(
       </div>
       <div class="board-chrome" id="board-chrome">
         <div class="board-tools-hud" id="board-tools-hud" role="group" aria-label="Board tools">
+          <div class="board-add-wrap">
+            <button type="button" class="icon ghost" id="btn-board-add" title="${t("board.addWeb")}" aria-label="${t("board.addWeb")}" aria-haspopup="dialog" aria-expanded="false">${icons.plus(14)}</button>
+            <form class="board-add-pop" id="board-add-pop" hidden>
+              <input type="text" class="board-add-input" id="board-add-input" spellcheck="false" autocomplete="off" placeholder="${t("board.web.address")}" aria-label="${t("board.web.address")}" />
+            </form>
+          </div>
           <button type="button" class="icon ghost" id="btn-board-arrange" data-i18n-title="board.arrange" data-shortcut="arrange-cards" title="${labelWithChord(t("board.arrange"), "arrange-cards")}" aria-label="${labelWithChord(t("board.arrange"), "arrange-cards")}">${icons.arrange(14)}</button>
-          <button type="button" class="icon ghost" id="btn-board-tile-fill" data-i18n-title="board.tileFill" data-shortcut="tile-fill" title="${labelWithChord(t("board.tileFill"), "tile-fill")}" aria-label="${labelWithChord(t("board.tileFill"), "tile-fill")}">${icons.tileFill(14)}</button>
           <button type="button" class="icon ghost" id="btn-board-tile-fit" data-i18n-title="board.tileFit" data-shortcut="tile-fit" title="${labelWithChord(t("board.tileFit"), "tile-fit")}" aria-label="${labelWithChord(t("board.tileFit"), "tile-fit")}">${icons.tileFit(14)}</button>
           <button type="button" class="icon ghost" id="btn-board-lock" data-i18n-title="board.lockView" title="${t("board.lockView")}" aria-label="${t("board.lockView")}" aria-pressed="false">${icons.lockView(14)}</button>
           <button type="button" class="icon ghost" id="btn-board-broadcast" data-i18n-title="board.broadcast" data-shortcut="broadcast" title="${labelWithChord(t("board.broadcast"), "broadcast")}" aria-label="${labelWithChord(t("board.broadcast"), "broadcast")}" aria-pressed="false">${icons.broadcast(14)}</button>
@@ -1951,52 +1956,59 @@ export function createBoardPane(
     const ORIGIN_X = 80;
     const ORIGIN_Y = 80;
 
-    type Group = {
-      terminal?: PtyBoardCard;
-      prompts: PromptCard[];
+    // Linked cards move together: same-folder terminal↔Claude pairs, plus
+    // artifacts / URL cards attached to a card. Each cluster is laid out as a
+    // block so "정리" never separates what the connector lines tie together.
+    const parent = new Map<string, string>();
+    const find = (id: string): string => {
+      let r = id;
+      while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!;
+      return r;
     };
-    const groups: Group[] = [];
-    const seen = new Set<string>();
-
+    const union = (a: string, b: string): void => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent.set(rb, ra);
+    };
+    const ids = new Set(cards.map((c) => c.id));
     for (const card of cards) {
-      if (!isPtyCard(card)) continue;
-      seen.add(card.tabId);
-      groups.push({
-        terminal: card,
-        prompts: cards.filter(
-          (c): c is PromptCard => c.kind === "prompt" && c.tabId === card.tabId
-        ),
-      });
+      if (isPtyCard(card)) {
+        for (const partner of findCwdPartners(card)) union(card.id, partner.id);
+      }
     }
     for (const card of cards) {
-      if (card.kind !== "prompt" || seen.has(card.tabId)) continue;
-      seen.add(card.tabId);
-      groups.push({
-        prompts: cards.filter(
-          (c): c is PromptCard => c.kind === "prompt" && c.tabId === card.tabId
-        ),
-      });
+      if (
+        (card.kind === "artifact" || card.kind === "web") &&
+        card.sourceCardId &&
+        ids.has(card.sourceCardId)
+      ) {
+        union(card.id, card.sourceCardId);
+      }
     }
 
-    let colX = ORIGIN_X;
-    let y = ORIGIN_Y;
-    let colW = 0;
-
-    for (const group of groups) {
-      const term = group.terminal;
+    type Unit = {
+      term?: PtyBoardCard;
+      termSize: { w: number; h: number };
+      prompts: PromptCard[];
+      roots: PromptCard[];
+      w: number;
+      h: number;
+    };
+    const placedPrompts = new Set<string>();
+    const unitLayout = (
+      term: PtyBoardCard | undefined,
+      prompts: PromptCard[]
+    ): Unit => {
       const termSize = term
         ? term.minimized
           ? { w: CHIP_W, h: CHIP_H }
           : { w: term.w, h: term.h }
         : { w: 0, h: 0 };
-      const roots = group.prompts.filter((p) => !p.parentId);
-      const childrenOf = (parentId: string) =>
-        group.prompts.filter((p) => p.parentId === parentId);
-
+      const roots = prompts.filter((p) => !p.parentId);
       let stackH = 0;
       let stackW = 0;
       for (const root of roots) {
-        const kids = childrenOf(root.id);
+        const kids = prompts.filter((p) => p.parentId === root.id);
         const kidsH =
           kids.length === 0
             ? 0
@@ -2007,29 +2019,24 @@ export function createBoardPane(
         stackH += (stackH > 0 ? GAP_Y : 0) + blockH;
         stackW = Math.max(stackW, blockW);
       }
-      const groupW =
-        termSize.w + (term && roots.length ? GAP_X : 0) + stackW;
-      const groupH = Math.max(termSize.h, stackH, 1);
-
-      if (y > ORIGIN_Y && y + groupH > WORLD.y + WORLD.h - 48) {
-        colX += colW + GROUP_GAP_X;
-        y = ORIGIN_Y;
-        colW = 0;
-      }
-
-      let x = colX;
-      if (term) {
-        term.x = x;
-        term.y = y;
-        clampCardInWorld(term);
-        x += termSize.w + (roots.length ? GAP_X : 0);
+      const w = termSize.w + (term && roots.length ? GAP_X : 0) + stackW;
+      const h = Math.max(termSize.h, stackH, 1);
+      return { term, termSize, prompts, roots, w, h };
+    };
+    const placeUnit = (u: Unit, x0: number, y: number): void => {
+      let x = x0;
+      if (u.term) {
+        u.term.x = x;
+        u.term.y = y;
+        clampCardInWorld(u.term);
+        x += u.termSize.w + (u.roots.length ? GAP_X : 0);
       }
       let py = y;
-      for (const root of roots) {
+      for (const root of u.roots) {
         root.x = x;
         root.y = py;
         clampCardInWorld(root);
-        const kids = childrenOf(root.id);
+        const kids = u.prompts.filter((p) => p.parentId === root.id);
         let cy = py;
         const cx = x + root.w + GAP_X;
         for (const child of kids) {
@@ -2038,15 +2045,91 @@ export function createBoardPane(
           clampCardInWorld(child);
           cy += child.h + GAP_Y;
         }
-        const blockH = Math.max(
-          root.h,
-          kids.length ? cy - py - GAP_Y : root.h
-        );
+        const blockH = Math.max(root.h, kids.length ? cy - py - GAP_Y : root.h);
         py += blockH + GAP_Y;
       }
+    };
 
+    let colX = ORIGIN_X;
+    let y = ORIGIN_Y;
+    let colW = 0;
+    const placeCluster = (units: Unit[], extras: BoardCard[]): void => {
+      const unitsW = units.reduce((sum, u, i) => sum + u.w + (i > 0 ? GAP_X : 0), 0);
+      const unitsH = units.reduce((m, u) => Math.max(m, u.h), 0);
+      const extraW = extras.reduce((m, e) => Math.max(m, e.w), 0);
+      const extrasH = extras.reduce((sum, e, i) => sum + e.h + (i > 0 ? GAP_Y : 0), 0);
+      const groupW = unitsW + (extras.length ? GAP_X + extraW : 0);
+      const groupH = Math.max(unitsH, extrasH, 1);
+      if (y > ORIGIN_Y && y + groupH > WORLD.y + WORLD.h - 48) {
+        colX += colW + GROUP_GAP_X;
+        y = ORIGIN_Y;
+        colW = 0;
+      }
+      let x = colX;
+      for (const u of units) {
+        placeUnit(u, x, y);
+        x += u.w + GAP_X;
+      }
+      if (extras.length) {
+        const ex = colX + unitsW + GAP_X;
+        let ey = y;
+        for (const e of extras) {
+          e.x = ex;
+          e.y = ey;
+          clampCardInWorld(e);
+          ey += e.h + GAP_Y;
+        }
+      }
       colW = Math.max(colW, groupW);
       y += groupH + GROUP_GAP_Y;
+    };
+
+    const promptsFor = (tabId: string): PromptCard[] =>
+      cards.filter(
+        (c): c is PromptCard =>
+          c.kind === "prompt" && c.tabId === tabId && !placedPrompts.has(c.id)
+      );
+
+    // Clusters in board order (first appearance of a member card).
+    const clusterOrder: string[] = [];
+    const clusterPtys = new Map<string, PtyBoardCard[]>();
+    for (const card of cards) {
+      if (!isPtyCard(card)) continue;
+      const root = find(card.id);
+      if (!clusterPtys.has(root)) {
+        clusterPtys.set(root, []);
+        clusterOrder.push(root);
+      }
+      clusterPtys.get(root)!.push(card);
+    }
+    for (const root of clusterOrder) {
+      const ptys = [...clusterPtys.get(root)!].sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === "terminal" ? -1 : 1;
+        return a.z - b.z;
+      });
+      const units = ptys.map((pty) => {
+        const prompts = promptsFor(pty.tabId);
+        prompts.forEach((p) => placedPrompts.add(p.id));
+        return unitLayout(pty, prompts);
+      });
+      const extras = cards.filter(
+        (c): c is ArtifactCard | WebCard =>
+          (c.kind === "artifact" || c.kind === "web") &&
+          !!c.sourceCardId &&
+          find(c.id) === root
+      );
+      placeCluster(units, extras);
+    }
+
+    // Prompt groups whose terminal is gone.
+    const ptyTabs = new Set(cards.filter(isPtyCard).map((c) => c.tabId));
+    for (const card of cards) {
+      if (card.kind !== "prompt" || ptyTabs.has(card.tabId)) continue;
+      const prompts = promptsFor(card.tabId);
+      if (prompts.length === 0) continue;
+      prompts.forEach((p) => placedPrompts.add(p.id));
+      ptyTabs.add(card.tabId);
+      placeCluster([unitLayout(undefined, prompts)], []);
     }
 
     const flowCards = cards.filter((c): c is FlowCard => c.kind === "flow");
@@ -4058,7 +4141,21 @@ export function createBoardPane(
   type WebviewElement = HTMLElement & {
     src: string;
     reload: () => void;
+    stop: () => void;
+    goBack: () => void;
+    goForward: () => void;
+    canGoBack: () => boolean;
+    canGoForward: () => boolean;
   };
+
+  /** Address bar input → URL. Bare words go to a web search, like a browser. */
+  function resolveWebAddress(input: string): string {
+    const v = input.trim();
+    if (!v) return "";
+    if (/^https?:\/\//i.test(v)) return v;
+    if (/^[^\s]+\.[^\s]+$/.test(v) && !/\s/.test(v)) return `https://${v}`;
+    return `https://www.google.com/search?q=${encodeURIComponent(v)}`;
+  }
 
   function buildWebCard(card: WebCard): HTMLElement {
     const el = document.createElement("article");
@@ -4070,15 +4167,25 @@ export function createBoardPane(
         <span class="board-card-ico" aria-hidden="true">${icons.globe(13)}</span>
         <span class="board-card-title"></span>
         <div class="board-card-actions">
-          <button type="button" class="icon ghost board-card-web-reload" title="${t("board.web.reload")}" aria-label="${t("board.web.reload")}">${icons.refresh(12)}</button>
           <button type="button" class="icon ghost board-card-web-unlink" title="${t("board.web.unlink")}" aria-label="${t("board.web.unlink")}"${card.sourceCardId ? "" : " hidden"}>${icons.unlink(12)}</button>
-          <button type="button" class="icon ghost board-card-web-external" title="${t("board.web.external")}" aria-label="${t("board.web.external")}">${icons.externalLink(12)}</button>
           <button type="button" class="icon ghost board-card-min" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
           <button type="button" class="icon ghost board-card-close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
         </div>
       </header>
+      <div class="board-web-nav">
+        <button type="button" class="icon ghost board-web-back" title="${t("board.web.back")}" aria-label="${t("board.web.back")}" disabled>${icons.arrowLeft(13)}</button>
+        <button type="button" class="icon ghost board-web-forward" title="${t("board.web.forward")}" aria-label="${t("board.web.forward")}" disabled>${icons.arrowRight(13)}</button>
+        <button type="button" class="icon ghost board-web-reload" title="${t("board.web.reload")}" aria-label="${t("board.web.reload")}">${icons.refresh(12)}</button>
+        <input type="text" class="board-web-address" spellcheck="false" autocomplete="off" placeholder="${t("board.web.address")}" aria-label="${t("board.web.address")}" />
+        <button type="button" class="icon ghost board-card-web-external" title="${t("board.web.external")}" aria-label="${t("board.web.external")}">${icons.externalLink(12)}</button>
+      </div>
+      <div class="board-web-progress" aria-hidden="true"></div>
       <div class="board-card-body board-web-body">
         <webview class="board-web-view" partition="persist:drift-web"></webview>
+        <div class="board-web-error" hidden>
+          <p class="board-web-error-msg"></p>
+          <button type="button" class="ghost board-web-retry">${t("board.web.retry")}</button>
+        </div>
       </div>
       ${CARD_RESIZE_EDGES_HTML}
     `;
@@ -4087,7 +4194,38 @@ export function createBoardPane(
     titleEl.title = card.url;
 
     const view = el.querySelector(".board-web-view") as WebviewElement;
+    const address = el.querySelector(".board-web-address") as HTMLInputElement;
+    const backBtn = el.querySelector(".board-web-back") as HTMLButtonElement;
+    const forwardBtn = el.querySelector(".board-web-forward") as HTMLButtonElement;
+    const reloadBtn = el.querySelector(".board-web-reload") as HTMLButtonElement;
+    const errorBox = el.querySelector(".board-web-error") as HTMLElement;
+    const errorMsg = el.querySelector(".board-web-error-msg") as HTMLElement;
     view.setAttribute("src", card.url);
+    address.value = card.url;
+
+    const syncNavState = (): void => {
+      let back = false;
+      let fwd = false;
+      try {
+        back = view.canGoBack();
+        fwd = view.canGoForward();
+      } catch {
+        /* webview not attached yet */
+      }
+      backBtn.disabled = !back;
+      forwardBtn.disabled = !fwd;
+    };
+    const setLoading = (loading: boolean): void => {
+      el.classList.toggle("is-loading", loading);
+      reloadBtn.innerHTML = loading ? icons.stopRec(10) : icons.refresh(12);
+      const label = loading ? t("board.web.stop") : t("board.web.reload");
+      reloadBtn.title = label;
+      reloadBtn.setAttribute("aria-label", label);
+    };
+    const hideError = (): void => {
+      errorBox.hidden = true;
+    };
+
     view.addEventListener("page-title-updated", (e) => {
       const title = (e as unknown as { title?: string }).title?.trim();
       if (!title) return;
@@ -4096,22 +4234,86 @@ export function createBoardPane(
       schedulePersist();
     });
     const onNavigated = (url: string | undefined): void => {
-      if (!url || url === card.url) return;
-      card.url = url;
-      titleEl.title = url;
-      schedulePersist();
+      if (!url) return;
+      if (url !== card.url) {
+        card.url = url;
+        titleEl.title = url;
+        schedulePersist();
+      }
+      if (document.activeElement !== address) address.value = url;
+      syncNavState();
     };
     view.addEventListener("did-navigate", (e) => {
+      hideError();
       onNavigated((e as unknown as { url?: string }).url);
     });
     view.addEventListener("did-navigate-in-page", (e) => {
       const ev = e as unknown as { url?: string; isMainFrame?: boolean };
       if (ev.isMainFrame) onNavigated(ev.url);
     });
-    // Popups replace the page inside this card instead of opening a new window.
+    view.addEventListener("did-start-loading", () => {
+      hideError();
+      setLoading(true);
+    });
+    view.addEventListener("did-stop-loading", () => {
+      setLoading(false);
+      syncNavState();
+    });
+    view.addEventListener("did-fail-load", (e) => {
+      const ev = e as unknown as {
+        errorCode?: number;
+        errorDescription?: string;
+        isMainFrame?: boolean;
+      };
+      // -3 is ERR_ABORTED (navigation replaced by another one) — not an error page.
+      if (!ev.isMainFrame || ev.errorCode === -3) return;
+      errorMsg.textContent = `${t("board.web.loadFail")}${ev.errorDescription ? ` (${ev.errorDescription})` : ""}`;
+      errorBox.hidden = false;
+      setLoading(false);
+    });
+    // Browser behavior: a popup / target=_blank opens as its own card next to
+    // this one (linked to it), instead of replacing the current page.
     view.addEventListener("new-window", (e) => {
       const url = (e as unknown as { url?: string }).url;
-      if (url) view.src = url;
+      if (!url) return;
+      openWebCard(url, { sourceCardId: card.id });
+    });
+
+    address.addEventListener("focus", () => address.select());
+    address.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const next = resolveWebAddress(address.value);
+        if (!next) return;
+        hideError();
+        view.src = next;
+        address.blur();
+      } else if (e.key === "Escape") {
+        address.value = card.url;
+        address.blur();
+      }
+    });
+    address.addEventListener("keyup", (e) => e.stopPropagation());
+    backBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!backBtn.disabled) view.goBack();
+    });
+    forwardBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!forwardBtn.disabled) view.goForward();
+    });
+    el.querySelector(".board-web-retry")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      hideError();
+      view.reload();
+    });
+    // Cmd/Ctrl+L focuses the address bar (when the card chrome has focus).
+    el.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        address.focus();
+      }
     });
 
     el.addEventListener("pointerdown", (e) => {
@@ -4131,9 +4333,10 @@ export function createBoardPane(
         window.addEventListener("pointercancel", release);
       }
     });
-    el.querySelector(".board-card-web-reload")!.addEventListener("click", (e) => {
+    reloadBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      view.reload();
+      if (el.classList.contains("is-loading")) view.stop();
+      else view.reload();
     });
     el.querySelector(".board-card-web-external")!.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -4687,8 +4890,42 @@ export function createBoardPane(
   root.querySelector("#btn-board-arrange")!.addEventListener("click", () => {
     arrangeCards();
   });
-  root.querySelector("#btn-board-tile-fill")!.addEventListener("click", () => {
-    tileOpenTerminals();
+  const addBtn = root.querySelector("#btn-board-add") as HTMLButtonElement;
+  const addPop = root.querySelector("#board-add-pop") as HTMLFormElement;
+  const addInput = root.querySelector("#board-add-input") as HTMLInputElement;
+  const setAddOpen = (open: boolean): void => {
+    addPop.hidden = !open;
+    addBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) {
+      addInput.value = "";
+      requestAnimationFrame(() => addInput.focus());
+    }
+  };
+  addBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setAddOpen(addPop.hidden);
+  });
+  addPop.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const next = resolveWebAddress(addInput.value);
+    if (!next) return;
+    setAddOpen(false);
+    openWebCard(next);
+  });
+  addInput.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setAddOpen(false);
+      addBtn.focus();
+    }
+  });
+  addInput.addEventListener("keyup", (e) => e.stopPropagation());
+  document.addEventListener("pointerdown", (e) => {
+    if (addPop.hidden) return;
+    const target = e.target as Node | null;
+    if (target && (addPop.contains(target) || addBtn.contains(target))) return;
+    setAddOpen(false);
   });
   root.querySelector("#btn-board-tile-fit")!.addEventListener("click", () => {
     fitOpenTerminals();
