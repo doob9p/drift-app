@@ -4,6 +4,7 @@ import type {
   ApprovalDecision,
   AppLocale,
   AppSettings,
+  BoardSizeId,
   ChatMode,
   FlowDef,
   FlowEvent,
@@ -148,6 +149,11 @@ export type DesktopApi = {
       raw?: unknown;
     }) => void
   ) => () => void;
+  getClaudeUsageCache: () => Promise<{
+    fiveHour?: { usedPercent: number; resetsAt?: number };
+    sevenDay?: { usedPercent: number; resetsAt?: number };
+    updatedAt: number;
+  } | null>;
   onClaudeUsage: (
     cb: (payload: {
       cardId: string;
@@ -187,6 +193,7 @@ export type DesktopApi = {
   setChatMode: (mode: ChatMode) => Promise<AppSettings>;
   setLocale: (locale: AppLocale) => Promise<AppSettings>;
   setLocalShell: (shell: LocalShellId) => Promise<AppSettings>;
+  setBoardSize: (size: BoardSizeId) => Promise<AppSettings>;
   setChristmasTheme: (enabled: boolean) => Promise<AppSettings>;
   setChristmasSnow: (patch: {
     amount?: number;
@@ -753,6 +760,28 @@ export type DesktopApi = {
     dataBase64: string;
     name?: string;
   }) => Promise<{ ok: true; relativePath: string } | { error: string }>;
+  listJournalBackupCandidates: () => Promise<
+    Array<{ id: string; label: string; root: string; path: string }>
+  >;
+  listJournalBackups: () => Promise<
+    Array<{
+      id: string;
+      path: string;
+      exportedAt: string;
+      appVersion?: string;
+    }>
+  >;
+  setJournalBackup: (input: {
+    enabled?: boolean;
+    path?: string | null;
+  }) => Promise<AppSettings>;
+  runJournalBackup: () => Promise<
+    | { ok: true; path: string; exportedAt: string }
+    | { error: string }
+  >;
+  restoreJournalBackup: (input: {
+    path: string;
+  }) => Promise<{ ok: true } | { error: string }>;
   summarizeJournal: (
     input:
       | { mode: "note"; id: string }
@@ -851,6 +880,7 @@ const api: DesktopApi = {
     ipcRenderer.on("claude:hook", listener);
     return () => ipcRenderer.removeListener("claude:hook", listener);
   },
+  getClaudeUsageCache: () => ipcRenderer.invoke("claude:get-usage-cache"),
   onClaudeUsage: (cb) => {
     const listener = (
       _e: Electron.IpcRendererEvent,
@@ -859,6 +889,9 @@ const api: DesktopApi = {
         fiveHour?: { usedPercent: number; resetsAt?: number };
         sevenDay?: { usedPercent: number; resetsAt?: number };
         contextPercent?: number | null;
+        modelId?: string;
+        modelLabel?: string;
+        effortLevel?: string;
         updatedAt: number;
       }
     ) => cb(payload);
@@ -900,6 +933,7 @@ const api: DesktopApi = {
   setLocale: (locale) => ipcRenderer.invoke("settings:set-locale", locale),
   setLocalShell: (shell) =>
     ipcRenderer.invoke("settings:set-local-shell", shell),
+  setBoardSize: (size) => ipcRenderer.invoke("settings:set-board-size", size),
   setChristmasTheme: (enabled) =>
     ipcRenderer.invoke("settings:set-christmas-theme", enabled),
   setChristmasSnow: (patch) =>
@@ -1143,6 +1177,13 @@ const api: DesktopApi = {
     ipcRenderer.invoke("journal:folder-rename", input),
   deleteJournalFolder: (id) => ipcRenderer.invoke("journal:folder-delete", id),
   saveJournalAsset: (input) => ipcRenderer.invoke("journal:save-asset", input),
+  listJournalBackupCandidates: () =>
+    ipcRenderer.invoke("journal:backup-candidates"),
+  listJournalBackups: () => ipcRenderer.invoke("journal:backup-list"),
+  setJournalBackup: (input) => ipcRenderer.invoke("journal:backup-set", input),
+  runJournalBackup: () => ipcRenderer.invoke("journal:backup-now"),
+  restoreJournalBackup: (input) =>
+    ipcRenderer.invoke("journal:backup-restore", input),
   summarizeJournal: (input) => ipcRenderer.invoke("journal:summarize", input),
   potomon: {
     state: () => ipcRenderer.invoke("potomon:state"),

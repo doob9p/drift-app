@@ -1,3 +1,4 @@
+import type { BoardSizeId } from "@drift/core";
 import { icons } from "./icons.js";
 import { t } from "./i18n.js";
 import { isBoardChordEvent, labelWithChord } from "./shortcuts.js";
@@ -522,6 +523,9 @@ export type BoardPane = {
   setMinimized: (cardId: string, minimized: boolean) => void;
   findCard: (cardId: string) => BoardCard | undefined;
   removeCard: (cardId: string) => void;
+  /** Apply a canvas size preset; clamps cards/camera into the new world. */
+  setBoardSize: (size: BoardSizeId) => void;
+  getBoardSize: () => BoardSizeId;
   setChristmasTheme: (enabled: boolean) => void;
   setChristmasSnowOptions: (opts: Partial<BoardSnowOptions>) => void;
   clearChristmasSnow: () => void;
@@ -575,8 +579,31 @@ const GRID_BASE = 24;
  * Fixed canvas bounds (Figma-style hard edge).
  * Keep modest: a huge painted DOM layer trips Chromium tile memory limits
  * ("tile memory limits exceeded") when zooming with terminal canvases.
+ * Size is mutable via setBoardSize (settings presets).
  */
-const WORLD = { x: 0, y: 0, w: 2400, h: 1600 };
+export const BOARD_SIZE_PRESETS: Record<
+  BoardSizeId,
+  { w: number; h: number; label: string }
+> = {
+  s: { w: 1800, h: 1200, label: "1800×1200" },
+  m: { w: 2400, h: 1600, label: "2400×1600" },
+  l: { w: 3000, h: 2000, label: "3000×2000" },
+  xl: { w: 3600, h: 2400, label: "3600×2400" },
+};
+
+const WORLD = {
+  x: 0,
+  y: 0,
+  w: BOARD_SIZE_PRESETS.m.w,
+  h: BOARD_SIZE_PRESETS.m.h,
+};
+
+export function normalizeBoardSizeId(value: unknown): BoardSizeId {
+  if (value === "s" || value === "m" || value === "l" || value === "xl") {
+    return value;
+  }
+  return "m";
+}
 
 function wheelDeltaY(e: WheelEvent): number {
   let dy = e.deltaY;
@@ -730,6 +757,7 @@ export function createBoardPane(
   const cardEls = new Map<string, HTMLElement>();
   const journalEditors = new Map<string, JournalEditorController>();
   let camera: BoardCamera = { x: 0, y: 0, zoom: 1 };
+  let boardSizeId: BoardSizeId = "m";
   let spaceHeld = false;
   let panning = false;
   /** When true, pan/zoom (trackpad, Space-drag, minimap, shortcuts) are frozen. */
@@ -1468,6 +1496,30 @@ export function createBoardPane(
     const { w, h } = cardSize(card);
     card.x = clamp(card.x, WORLD.x, WORLD.x + WORLD.w - w);
     card.y = clamp(card.y, WORLD.y, WORLD.y + WORLD.h - h);
+  }
+
+  function applyBoardSize(next: BoardSizeId): void {
+    const id = normalizeBoardSizeId(next);
+    const preset = BOARD_SIZE_PRESETS[id];
+    if (WORLD.w === preset.w && WORLD.h === preset.h && boardSizeId === id) {
+      return;
+    }
+    boardSizeId = id;
+    WORLD.w = preset.w;
+    WORLD.h = preset.h;
+    for (const card of cards) {
+      if (!isMinimizedCard(card)) {
+        card.w = Math.min(card.w, WORLD.w);
+        card.h = Math.min(card.h, WORLD.h);
+      }
+      clampCardInWorld(card);
+      layoutCard(card);
+    }
+    camera.zoom = clampZoom(camera.zoom);
+    clampCamera();
+    applyCamera(true);
+    markMinimapDirty();
+    schedulePersist();
   }
 
   function mapLayout(): {
@@ -4524,6 +4576,7 @@ export function createBoardPane(
       }
       syncClaudeUsageUi(card);
       syncClaudeChromeUi(card);
+      if (usage.fiveHour || usage.sevenDay) schedulePersist();
     },
     setClaudePermissionMode(cardId, mode) {
       const card = cards.find(
@@ -5256,6 +5309,12 @@ export function createBoardPane(
     },
     findCard(cardId) {
       return cards.find((c) => c.id === cardId);
+    },
+    setBoardSize(size) {
+      applyBoardSize(size);
+    },
+    getBoardSize() {
+      return boardSizeId;
     },
     setChristmasTheme(enabled) {
       if (enabled) disableSeasonalExcept("snow");

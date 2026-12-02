@@ -142,12 +142,20 @@ export type AppLocale = "ko" | "en";
 /** Local terminal shell on Windows (ignored on macOS/Linux). */
 export type LocalShellId = "powershell" | "cmd" | "gitbash";
 
+/**
+ * Fixed board canvas size presets (3:2).
+ * Larger canvases use more GPU tile memory when zooming terminals.
+ */
+export type BoardSizeId = "s" | "m" | "l" | "xl";
+
 export interface AppSettings {
   modelId: string;
   chatMode: ChatMode;
   locale: AppLocale;
   /** Preferred Windows local shell. Default: powershell. */
   localShell: LocalShellId;
+  /** Board canvas size preset. Default: m (2400×1600). */
+  boardSize: BoardSizeId;
   /** Seasonal board snow / Christmas overlay. Default: false. */
   christmasTheme: boolean;
   /** Snowfall amount 0–1 (SnowDesk-style). Default: 0.55. */
@@ -180,6 +188,12 @@ export interface AppSettings {
   firefliesAmount: number;
   /** Firefly drift speed 0–1. Default: 0.5. */
   firefliesSpeed: number;
+  /** Optional journal folder backups (iCloud / Drive / custom). Default: false. */
+  journalBackupEnabled: boolean;
+  /** Absolute path to the Drift Backups directory. */
+  journalBackupPath: string | null;
+  /** ISO timestamp of the last successful journal backup. */
+  journalBackupLastAt: string | null;
 }
 
 export interface TabState {

@@ -163,25 +163,24 @@ process.stdin.on("end", () => {
 });
 `;
 
+function asFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const n = Number(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
 function parseRateWindow(raw: unknown): ClaudeRateWindow | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const o = raw as Record<string, unknown>;
-  const used =
-    typeof o.used_percentage === "number"
-      ? o.used_percentage
-      : typeof o.usedPercent === "number"
-        ? o.usedPercent
-        : null;
-  if (used == null || !Number.isFinite(used)) return undefined;
-  const resets =
-    typeof o.resets_at === "number"
-      ? o.resets_at
-      : typeof o.resetsAt === "number"
-        ? o.resetsAt
-        : undefined;
+  const used = asFiniteNumber(o.used_percentage ?? o.usedPercent);
+  if (used == null) return undefined;
+  const resets = asFiniteNumber(o.resets_at ?? o.resetsAt);
   return {
     usedPercent: Math.max(0, Math.min(100, used)),
-    resetsAt: resets && Number.isFinite(resets) ? resets : undefined,
+    resetsAt: resets != null ? Math.floor(resets) : undefined,
   };
 }
 
@@ -571,6 +570,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         statusLine: {
           type: "command",
           command: statusCmd,
+          // Keep rate_limits flowing after the first API reply, even while idle.
+          refreshInterval: 30,
         },
         hooks: {
           PreToolUse: [{ matcher: "*", hooks: hook }],

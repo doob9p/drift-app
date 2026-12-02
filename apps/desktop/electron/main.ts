@@ -54,6 +54,7 @@ import { listModels, sendAgent } from "@drift/agent-cursor";
 import type {
   AppLocale,
   AppSettings,
+  BoardSizeId,
   ChatMode,
   LocalShellId,
   TokenUsageSnapshot,
@@ -88,6 +89,13 @@ import {
   saveJournalNote,
   upsertJournalSummary,
 } from "./journal";
+import {
+  createJournalBackup,
+  detectJournalBackupCandidates,
+  listJournalBackups,
+  restoreJournalBackup,
+  shouldRunScheduledJournalBackup,
+} from "./journal-backup";
 import { runClaudePrint } from "./claude-print";
 import { initAutoUpdater } from "./updater";
 import {
@@ -204,6 +212,13 @@ function ensureClaudeHost(): ClaudeHost {
       mainWindow?.webContents.send("claude:hook", payload);
     },
     onUsage: (payload) => {
+      if (payload.fiveHour || payload.sevenDay) {
+        void saveClaudeUsageCache({
+          fiveHour: payload.fiveHour,
+          sevenDay: payload.sevenDay,
+          updatedAt: payload.updatedAt,
+        });
+      }
       mainWindow?.webContents.send("claude:usage", payload);
     },
     writeToTab: (tabId, data) => {
@@ -245,6 +260,7 @@ let appSettings: AppSettings = {
   chatMode: "agent",
   locale: "ko",
   localShell: "powershell",
+  boardSize: "m",
   christmasTheme: false,
   christmasSnowAmount: 0.55,
   christmasSnowSpeed: 0.5,
@@ -261,6 +277,9 @@ let appSettings: AppSettings = {
   firefliesTheme: false,
   firefliesAmount: 0.55,
   firefliesSpeed: 0.5,
+  journalBackupEnabled: false,
+  journalBackupPath: null,
+  journalBackupLastAt: null,
 };
 
 function normalizeLocalShell(value: unknown): LocalShellId {
@@ -268,6 +287,13 @@ function normalizeLocalShell(value: unknown): LocalShellId {
     return value;
   }
   return "powershell";
+}
+
+function normalizeBoardSize(value: unknown): BoardSizeId {
+  if (value === "s" || value === "m" || value === "l" || value === "xl") {
+    return value;
+  }
+  return "m";
 }
 
 function localPtyOpts(size?: { cols?: number; rows?: number }) {
@@ -421,6 +447,66 @@ function boardPath(): string {
   return path.join(dataDir(), "board.json");
 }
 
+function claudeUsageCachePath(): string {
+  return path.join(dataDir(), "claude-usage-cache.json");
+}
+
+type ClaudeUsageCache = {
+  fiveHour?: { usedPercent: number; resetsAt?: number };
+  sevenDay?: { usedPercent: number; resetsAt?: number };
+  updatedAt: number;
+};
+
+function pruneClaudeUsageWindow(
+  window: { usedPercent: number; resetsAt?: number } | undefined
+): { usedPercent: number; resetsAt?: number } | undefined {
+  if (!window) return undefined;
+  if (
+    typeof window.resetsAt === "number" &&
+    Number.isFinite(window.resetsAt) &&
+    window.resetsAt * 1000 <= Date.now()
+  ) {
+    return undefined;
+  }
+  return window;
+}
+
+function sanitizeClaudeUsageCache(
+  raw: Partial<ClaudeUsageCache> | null | undefined
+): ClaudeUsageCache | null {
+  if (!raw || typeof raw.updatedAt !== "number") return null;
+  const fiveHour = pruneClaudeUsageWindow(raw.fiveHour);
+  const sevenDay = pruneClaudeUsageWindow(raw.sevenDay);
+  if (!fiveHour && !sevenDay) return null;
+  return {
+    fiveHour,
+    sevenDay,
+    updatedAt: raw.updatedAt,
+  };
+}
+
+async function loadClaudeUsageCache(): Promise<ClaudeUsageCache | null> {
+  try {
+    const raw = JSON.parse(
+      await readFile(claudeUsageCachePath(), "utf8")
+    ) as Partial<ClaudeUsageCache>;
+    return sanitizeClaudeUsageCache(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function saveClaudeUsageCache(next: ClaudeUsageCache): Promise<void> {
+  const cleaned = sanitizeClaudeUsageCache(next);
+  if (!cleaned) return;
+  await mkdir(dataDir(), { recursive: true });
+  await writeFile(
+    claudeUsageCachePath(),
+    JSON.stringify(cleaned, null, 2),
+    "utf8"
+  );
+}
+
 async function loadApiKey(): Promise<string> {
   try {
     const { readFile: rf } = await import("node:fs/promises");
@@ -472,6 +558,7 @@ async function loadSettings(): Promise<AppSettings> {
       chatMode: normalizeChatMode(parsed.chatMode),
       locale: normalizeLocale(parsed.locale),
       localShell: normalizeLocalShell(parsed.localShell),
+      boardSize: normalizeBoardSize(parsed.boardSize),
       christmasTheme: parsed.christmasTheme === true,
       christmasSnowAmount: clampUnit(parsed.christmasSnowAmount, 0.55),
       christmasSnowSpeed: clampUnit(parsed.christmasSnowSpeed, 0.5),
@@ -488,6 +575,17 @@ async function loadSettings(): Promise<AppSettings> {
       firefliesTheme: parsed.firefliesTheme === true,
       firefliesAmount: clampUnit(parsed.firefliesAmount, 0.55),
       firefliesSpeed: clampUnit(parsed.firefliesSpeed, 0.5),
+      journalBackupEnabled: parsed.journalBackupEnabled === true,
+      journalBackupPath:
+        typeof parsed.journalBackupPath === "string" &&
+        parsed.journalBackupPath.trim()
+          ? parsed.journalBackupPath.trim()
+          : null,
+      journalBackupLastAt:
+        typeof parsed.journalBackupLastAt === "string" &&
+        parsed.journalBackupLastAt.trim()
+          ? parsed.journalBackupLastAt.trim()
+          : null,
     };
   } catch {
     return {
@@ -495,6 +593,7 @@ async function loadSettings(): Promise<AppSettings> {
       chatMode: "agent",
       locale: "ko",
       localShell: "powershell",
+      boardSize: "m",
       christmasTheme: false,
       christmasSnowAmount: 0.55,
       christmasSnowSpeed: 0.5,
@@ -511,6 +610,9 @@ async function loadSettings(): Promise<AppSettings> {
       firefliesTheme: false,
       firefliesAmount: 0.55,
       firefliesSpeed: 0.5,
+      journalBackupEnabled: false,
+      journalBackupPath: null,
+      journalBackupLastAt: null,
     };
   }
 }
@@ -520,6 +622,51 @@ async function saveSettings(next: AppSettings): Promise<void> {
   await mkdir(dataDir(), { recursive: true });
   appSettings = next;
   await writeFile(settingsPath(), JSON.stringify(next, null, 2), "utf8");
+}
+
+let journalBackupInFlight: Promise<
+  | { ok: true; path: string; exportedAt: string }
+  | { error: string }
+> | null = null;
+
+async function runJournalBackupNow(opts?: {
+  force?: boolean;
+}): Promise<
+  | { ok: true; path: string; exportedAt: string }
+  | { error: string }
+> {
+  if (journalBackupInFlight) return journalBackupInFlight;
+  if (!appSettings.journalBackupEnabled && !opts?.force) {
+    return { error: "disabled" };
+  }
+  const backupRoot = appSettings.journalBackupPath?.trim();
+  if (!backupRoot) return { error: "no_path" };
+
+  journalBackupInFlight = (async () => {
+    const result = await createJournalBackup({ backupRoot });
+    if ("ok" in result && result.ok) {
+      await saveSettings({
+        ...appSettings,
+        journalBackupLastAt: result.exportedAt,
+      });
+    }
+    return result;
+  })();
+  try {
+    return await journalBackupInFlight;
+  } finally {
+    journalBackupInFlight = null;
+  }
+}
+
+async function maybeRunScheduledJournalBackup(): Promise<void> {
+  if (!appSettings.journalBackupEnabled) return;
+  if (!appSettings.journalBackupPath?.trim()) return;
+  if (!shouldRunScheduledJournalBackup(appSettings.journalBackupLastAt)) return;
+  const result = await runJournalBackupNow();
+  if ("error" in result) {
+    console.warn("[journal-backup] scheduled backup failed:", result.error);
+  }
 }
 
 function addUsage(
@@ -1883,6 +2030,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("claude:detect", async () => ensureClaudeHost().detectClaudeCli());
+  ipcMain.handle("claude:get-usage-cache", async () => loadClaudeUsageCache());
 
   ipcMain.handle(
     "claude:open",
@@ -2296,6 +2444,17 @@ function registerIpc(): void {
       await saveSettings({
         ...appSettings,
         localShell: normalizeLocalShell(shell),
+      });
+      return appSettings;
+    }
+  );
+
+  ipcMain.handle(
+    "settings:set-board-size",
+    async (_e, boardSize: BoardSizeId) => {
+      await saveSettings({
+        ...appSettings,
+        boardSize: normalizeBoardSize(boardSize),
       });
       return appSettings;
     }
@@ -3316,6 +3475,74 @@ function registerIpc(): void {
     return { ok: true as const, summary, meeting: saved };
   });
 
+  ipcMain.handle("journal:backup-candidates", async () =>
+    detectJournalBackupCandidates()
+  );
+
+  ipcMain.handle("journal:backup-list", async () => {
+    const root = appSettings.journalBackupPath?.trim();
+    if (!root) return [] as Awaited<ReturnType<typeof listJournalBackups>>;
+    return listJournalBackups(root);
+  });
+
+  ipcMain.handle(
+    "journal:backup-set",
+    async (
+      _e,
+      input?: {
+        enabled?: boolean;
+        path?: string | null;
+      }
+    ) => {
+      let enabled =
+        typeof input?.enabled === "boolean"
+          ? input.enabled
+          : appSettings.journalBackupEnabled;
+      let nextPath =
+        input && "path" in input
+          ? typeof input.path === "string" && input.path.trim()
+            ? input.path.trim()
+            : null
+          : appSettings.journalBackupPath;
+
+      if (enabled && !nextPath) {
+        const first = detectJournalBackupCandidates()[0];
+        nextPath = first?.path ?? null;
+      }
+      if (enabled && !nextPath) {
+        enabled = false;
+      }
+
+      await saveSettings({
+        ...appSettings,
+        journalBackupEnabled: enabled,
+        journalBackupPath: nextPath,
+      });
+      return appSettings;
+    }
+  );
+
+  ipcMain.handle("journal:backup-now", async () => {
+    if (!appSettings.journalBackupPath?.trim()) {
+      return { error: "no_path" as const };
+    }
+    // Manual backup should work even if auto toggle is off, once a path is set.
+    return runJournalBackupNow({ force: true });
+  });
+
+  ipcMain.handle(
+    "journal:backup-restore",
+    async (_e, input?: { path?: string }) => {
+      const snap =
+        typeof input?.path === "string" ? input.path.trim() : "";
+      if (!snap) return { error: "not_found" as const };
+      return restoreJournalBackup({
+        snapshotPath: snap,
+        backupRoot: appSettings.journalBackupPath,
+      });
+    }
+  );
+
   ipcMain.handle("journal:list", async () => listJournalNotes());
   ipcMain.handle("journal:folders-list", async () => listJournalFolders());
   ipcMain.handle("journal:folder-create", async (_e, name: string) =>
@@ -3723,10 +3950,34 @@ app.whenReady().then(async () => {
   buildApplicationMenu();
   createWindow();
   initAutoUpdater(() => mainWindow);
+  void maybeRunScheduledJournalBackup();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+let journalBackupQuitStarted = false;
+app.on("before-quit", (e) => {
+  if (journalBackupQuitStarted) return;
+  if (!appSettings.journalBackupEnabled) return;
+  if (!appSettings.journalBackupPath?.trim()) return;
+  // Always snapshot on quit when enabled so the latest memos are covered.
+  e.preventDefault();
+  journalBackupQuitStarted = true;
+  const timeout = new Promise<void>((resolve) => {
+    setTimeout(resolve, 12_000);
+  });
+  void Promise.race([
+    runJournalBackupNow({ force: true }).then(() => undefined),
+    timeout,
+  ])
+    .catch((err) => {
+      console.warn("[journal-backup] quit backup failed:", err);
+    })
+    .finally(() => {
+      app.quit();
+    });
 });
 
 app.on("window-all-closed", () => {

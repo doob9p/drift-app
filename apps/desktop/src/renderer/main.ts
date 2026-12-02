@@ -11,6 +11,7 @@ import {
 } from "./terminal-links.js";
 import type { DesktopApi, SessionUsageView } from "../../electron/preload";
 import type {
+  BoardSizeId,
   ChatMode,
   LocalShellId,
   ModelOption,
@@ -49,8 +50,10 @@ import {
 } from "./shortcuts.js";
 import { copyText } from "./clipboard.js";
 import {
+  BOARD_SIZE_PRESETS,
   createBoardPane,
   MAX_PROMPT_SUBS,
+  normalizeBoardSizeId,
   type BoardPane,
   type ClaudeOverflowAction,
   type TerminalOverflowAction,
@@ -217,6 +220,7 @@ const state = {
   chatMode: "agent" as ChatMode,
   locale: "ko" as AppLocale,
   localShell: "powershell" as LocalShellId,
+  boardSize: "m" as BoardSizeId,
   christmasTheme: false,
   christmasSnowAmount: 0.55,
   christmasSnowSpeed: 0.5,
@@ -233,6 +237,9 @@ const state = {
   firefliesTheme: false,
   firefliesAmount: 0.55,
   firefliesSpeed: 0.5,
+  journalBackupEnabled: false,
+  journalBackupPath: null as string | null,
+  journalBackupLastAt: null as string | null,
   appVersion: "" as string,
   appPackaged: false,
   models: [] as ModelOption[],
@@ -716,11 +723,101 @@ app.innerHTML = `
                 >Applies to newly opened local terminals.</span
               >
             </label>
+            <div class="settings-backup-block" id="settings-backup-block">
+              <label
+                class="settings-toggle-row"
+                for="settings-journal-backup"
+                id="settings-journal-backup-row"
+              >
+                <span class="settings-toggle-copy">
+                  <span data-i18n="settings.journalBackup">Journal backup</span>
+                  <span
+                    class="settings-hint"
+                    data-i18n="settings.journalBackupHint"
+                    >Copies memos to iCloud, Drive, or a folder you choose. No encryption.</span
+                  >
+                </span>
+                <span class="settings-switch">
+                  <input
+                    type="checkbox"
+                    id="settings-journal-backup"
+                    class="settings-toggle"
+                  />
+                  <span class="settings-switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+              <div
+                class="settings-backup-controls"
+                id="settings-backup-controls"
+                hidden
+              >
+                <div class="settings-backup-path-row">
+                  <p class="settings-backup-path" id="settings-backup-path"></p>
+                  <div class="settings-backup-actions">
+                    <button
+                      type="button"
+                      class="ghost"
+                      id="btn-backup-pick"
+                      data-i18n="settings.journalBackupPick"
+                    >
+                      Choose folder
+                    </button>
+                    <button
+                      type="button"
+                      class="ghost"
+                      id="btn-backup-open"
+                      data-i18n="settings.journalBackupOpen"
+                    >
+                      Open
+                    </button>
+                  </div>
+                </div>
+                <p class="settings-hint" id="settings-backup-last"></p>
+                <div class="settings-backup-actions">
+                  <button
+                    type="button"
+                    class="primary"
+                    id="btn-backup-now"
+                    data-i18n="settings.journalBackupNow"
+                  >
+                    Back up now
+                  </button>
+                </div>
+                <div class="settings-backup-list-wrap">
+                  <span
+                    class="settings-backup-list-label"
+                    data-i18n="settings.journalBackupList"
+                    >Recent backups</span
+                  >
+                  <ul class="settings-backup-list" id="settings-backup-list"></ul>
+                  <p
+                    class="settings-hint settings-backup-empty"
+                    id="settings-backup-empty"
+                    data-i18n="settings.journalBackupEmpty"
+                    hidden
+                  >
+                    No backups yet.
+                  </p>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
         <div class="settings-pane hidden" data-settings-pane="board">
           <div class="form-grid settings-form">
+            <label class="settings-board-size" id="settings-board-size-row">
+              <span data-i18n="settings.boardSize">Board size</span>
+              <select id="settings-board-size">
+                <option value="s" data-i18n="settings.boardSizeS">Small · 1800×1200</option>
+                <option value="m" data-i18n="settings.boardSizeM">Medium · 2400×1600</option>
+                <option value="l" data-i18n="settings.boardSizeL">Large · 3000×2000</option>
+                <option value="xl" data-i18n="settings.boardSizeXl">Extra large · 3600×2400</option>
+              </select>
+              <span class="settings-hint" id="settings-board-size-hint" data-i18n="settings.boardSizeHint"
+                >Canvas bounds for panning. Larger sizes use more memory when zooming terminals.</span
+              >
+            </label>
             <div class="settings-theme-block">
               <label class="settings-board-theme" id="settings-board-theme-row">
                 <span data-i18n="settings.boardTheme">Board theme</span>
@@ -1097,6 +1194,34 @@ const els = {
   settingsLocalShell: document.getElementById(
     "settings-local-shell"
   ) as HTMLSelectElement,
+  settingsBoardSize: document.getElementById(
+    "settings-board-size"
+  ) as HTMLSelectElement,
+  settingsJournalBackup: document.getElementById(
+    "settings-journal-backup"
+  ) as HTMLInputElement,
+  settingsBackupControls: document.getElementById(
+    "settings-backup-controls"
+  ) as HTMLElement,
+  settingsBackupPath: document.getElementById(
+    "settings-backup-path"
+  ) as HTMLElement,
+  settingsBackupLast: document.getElementById(
+    "settings-backup-last"
+  ) as HTMLElement,
+  settingsBackupList: document.getElementById(
+    "settings-backup-list"
+  ) as HTMLUListElement,
+  settingsBackupEmpty: document.getElementById(
+    "settings-backup-empty"
+  ) as HTMLElement,
+  btnBackupPick: document.getElementById(
+    "btn-backup-pick"
+  ) as HTMLButtonElement,
+  btnBackupOpen: document.getElementById(
+    "btn-backup-open"
+  ) as HTMLButtonElement,
+  btnBackupNow: document.getElementById("btn-backup-now") as HTMLButtonElement,
   settingsBoardTheme: document.getElementById(
     "settings-board-theme"
   ) as HTMLSelectElement,
@@ -1561,6 +1686,8 @@ function applyUiLocale(): void {
   if (!els.settingsShellRow.hidden) {
     els.settingsLocalShell.value = state.localShell;
   }
+  els.settingsBoardSize.value = state.boardSize;
+  syncJournalBackupChrome();
   syncBoardThemeUi();
   renderSettingsVersion();
   if (!els.modalShortcuts.classList.contains("hidden")) {
@@ -2461,9 +2588,73 @@ type ClaudeStripUsage = {
   fiveHour?: { usedPercent: number; resetsAt?: number };
   sevenDay?: { usedPercent: number; resetsAt?: number };
   updatedAt: number;
+  /** True when values came from disk / last session, not a live statusline tick. */
+  fromCache?: boolean;
 };
 
 let claudeStripUsage: ClaudeStripUsage | null = null;
+
+function pruneClaudeStripWindow(
+  window: { usedPercent: number; resetsAt?: number } | undefined
+): { usedPercent: number; resetsAt?: number } | undefined {
+  if (!window) return undefined;
+  if (
+    typeof window.resetsAt === "number" &&
+    Number.isFinite(window.resetsAt) &&
+    window.resetsAt * 1000 <= Date.now()
+  ) {
+    return undefined;
+  }
+  return window;
+}
+
+function applyClaudeStripUsage(
+  next: {
+    fiveHour?: { usedPercent: number; resetsAt?: number };
+    sevenDay?: { usedPercent: number; resetsAt?: number };
+    updatedAt?: number;
+  },
+  opts?: { fromCache?: boolean; preferNewer?: boolean }
+): void {
+  const fiveHour = pruneClaudeStripWindow(next.fiveHour);
+  const sevenDay = pruneClaudeStripWindow(next.sevenDay);
+  if (!fiveHour && !sevenDay) return;
+  if (
+    opts?.preferNewer &&
+    claudeStripUsage &&
+    typeof next.updatedAt === "number" &&
+    next.updatedAt < claudeStripUsage.updatedAt
+  ) {
+    return;
+  }
+  claudeStripUsage = {
+    fiveHour: fiveHour ?? claudeStripUsage?.fiveHour,
+    sevenDay: sevenDay ?? claudeStripUsage?.sevenDay,
+    updatedAt: next.updatedAt ?? Date.now(),
+    fromCache: opts?.fromCache === true,
+  };
+  claudeStripUsage.fiveHour = pruneClaudeStripWindow(claudeStripUsage.fiveHour);
+  claudeStripUsage.sevenDay = pruneClaudeStripWindow(claudeStripUsage.sevenDay);
+  if (!claudeStripUsage.fiveHour && !claudeStripUsage.sevenDay) {
+    claudeStripUsage = null;
+  }
+}
+
+function seedClaudeStripFromFocusedCard(): void {
+  if (claudeStripUsage?.fiveHour || claudeStripUsage?.sevenDay) return;
+  const focus = board.getFocus();
+  if (focus?.kind !== "claude") return;
+  const card = board.findCard(focus.cardId);
+  if (!card || card.kind !== "claude" || !card.usage) return;
+  applyClaudeStripUsage(
+    {
+      fiveHour: card.usage.fiveHour,
+      sevenDay: card.usage.sevenDay,
+      updatedAt: card.usage.updatedAt,
+    },
+    { fromCache: true }
+  );
+}
 
 function formatClaudeResetHint(resetsAt?: number): string {
   if (!resetsAt) return "";
@@ -2478,11 +2669,21 @@ function refreshClaudeStripUsage(): void {
   // Plan headroom is Claude-specific — only show while a Claude card is focused.
   const focus = board.getFocus();
   const claudeFocused = focus?.kind === "claude";
-  const usage = claudeStripUsage;
   if (!claudeFocused) {
     els.stripClaude5h.classList.add("hidden");
     els.stripClaude7d.classList.add("hidden");
     return;
+  }
+  seedClaudeStripFromFocusedCard();
+  const usage = claudeStripUsage
+    ? {
+        ...claudeStripUsage,
+        fiveHour: pruneClaudeStripWindow(claudeStripUsage.fiveHour),
+        sevenDay: pruneClaudeStripWindow(claudeStripUsage.sevenDay),
+      }
+    : null;
+  if (usage && !usage.fiveHour && !usage.sevenDay) {
+    claudeStripUsage = null;
   }
   els.stripClaude5h.classList.remove("hidden");
   els.stripClaude7d.classList.remove("hidden");
@@ -2512,7 +2713,9 @@ function refreshClaudeStripUsage(): void {
       left: String(left),
     });
     const reset = formatClaudeResetHint(window.resetsAt);
-    root.title = [t(titleKey), tip, reset].filter(Boolean).join(" · ");
+    const cached =
+      usage?.fromCache === true ? t("strip.claudeCachedTip") : "";
+    root.title = [t(titleKey), tip, reset, cached].filter(Boolean).join(" · ");
     setMetricWarn(root, used >= 85);
   };
 
@@ -2532,6 +2735,17 @@ function refreshClaudeStripUsage(): void {
     "claude.usage.sevenDayTip",
     "strip.claude7dTitle"
   );
+}
+
+async function loadClaudeUsageCache(): Promise<void> {
+  try {
+    const cached = await api.getClaudeUsageCache();
+    if (!cached) return;
+    applyClaudeStripUsage(cached, { fromCache: true });
+    refreshClaudeStripUsage();
+  } catch {
+    /* ignore */
+  }
 }
 
 async function refreshAccountUsage(): Promise<void> {
@@ -4713,10 +4927,10 @@ board.root.addEventListener("board:refit-terminals", () => {
  * still be a few px wider than the mount. We use overflow-x:hidden, so that
  * shows up as the last column clipped mid-glyph — not a scrollbar.
  *
- * Hover/scroll also flips `.xterm-viewport` to `scrollbar-width: thin`, which
- * steals ~8–14px of layout width. If cols were fit to the full width, the
- * right edge of Claude/TUI lines clips until the next refit. Always reserve a
- * vertical-scrollbar gutter so that transition cannot clip.
+ * Viewport CSS keeps `scrollbar-width: thin` stable (no none→thin flip).
+ * On Windows that thin bar still eats layout width; macOS/Linux overlay
+ * scrollbars usually do not. Only reserve a real gutter where it matters —
+ * over-reserving leaves a permanent empty strip on the right of Claude TUIs.
  *
  * Important: `.xterm-viewport` often grows with the screen, so scrollWidth ===
  * clientWidth even while the parent clips. Measure screen vs mount parent.
@@ -4736,9 +4950,9 @@ function fitTerminalWithoutHScroll(tab: TabView): void {
     }
   )._core;
   const cellW = core?._renderService?.dimensions?.css?.cell?.width ?? 0;
-  // Subpixel/canvas rounding + thin scrollbar gutter (see styles.css).
+  // Subpixel/canvas rounding slack. Classic thin scrollbar only on Windows.
   const hSlackPx = 4;
-  const scrollbarGutterPx = 14;
+  const scrollbarGutterPx = api.platform === "win32" ? 10 : 0;
   const usableW = Math.max(0, parent.clientWidth - hSlackPx - scrollbarGutterPx);
   if (cellW > 0) {
     const maxCols = Math.max(2, Math.floor(usableW / cellW));
@@ -4912,6 +5126,7 @@ function openSettingsModal(category?: SettingsCategory): void {
   });
   setSettingsCategory(category ?? settingsCategory);
   renderSettingsVersion();
+  void syncJournalBackupUi();
 }
 
 function closeSettingsModal(): void {
@@ -7221,7 +7436,19 @@ async function restoreSavedClaude(saved: BoardPersistedState): Promise<void> {
     if (card && raw.permissionMode) {
       board.setClaudePermissionMode(card.id, raw.permissionMode);
     }
+    if (card && raw.usage) {
+      board.setClaudeUsage(card.id, raw.usage);
+      applyClaudeStripUsage(
+        {
+          fiveHour: raw.usage.fiveHour,
+          sevenDay: raw.usage.sevenDay,
+          updatedAt: raw.usage.updatedAt,
+        },
+        { fromCache: true, preferNewer: true }
+      );
+    }
   }
+  refreshClaudeStripUsage();
   projectsRail?.scheduleRefresh();
 }
 
@@ -8371,11 +8598,14 @@ api.onClaudeHook((payload) => {
 });
 api.onClaudeUsage((payload) => {
   if (payload.fiveHour || payload.sevenDay) {
-    claudeStripUsage = {
-      fiveHour: payload.fiveHour,
-      sevenDay: payload.sevenDay,
-      updatedAt: payload.updatedAt,
-    };
+    applyClaudeStripUsage(
+      {
+        fiveHour: payload.fiveHour,
+        sevenDay: payload.sevenDay,
+        updatedAt: payload.updatedAt,
+      },
+      { fromCache: false }
+    );
     refreshClaudeStripUsage();
   }
   board.setClaudeUsage(payload.cardId, {
@@ -8865,6 +9095,285 @@ els.apiKeyInput.addEventListener("keydown", (e) => {
 els.settingsLocale.onchange = () => {
   void applyLocale(normalizeLocale(els.settingsLocale.value));
 };
+
+els.settingsBoardSize.onchange = () => {
+  void (async () => {
+    const next = normalizeBoardSizeId(els.settingsBoardSize.value);
+    els.settingsBoardSize.value = next;
+    try {
+      const saved = await api.setBoardSize(next);
+      state.boardSize = normalizeBoardSizeId(saved.boardSize);
+      board.setBoardSize(state.boardSize);
+      const dims = BOARD_SIZE_PRESETS[state.boardSize];
+      showToast(
+        t("settings.boardSizeChanged", {
+          size: `${dims.w}×${dims.h}`,
+        }),
+        "info"
+      );
+    } catch (err) {
+      els.settingsBoardSize.value = state.boardSize;
+      showToast(
+        err instanceof Error ? err.message : String(err),
+        "error"
+      );
+    }
+  })();
+};
+
+function driftBackupsFolder(picked: string): string {
+  const normalized = picked.replace(/[/\\]+$/, "");
+  if (/(^|[/\\])Drift Backups$/i.test(normalized)) return normalized;
+  return `${normalized}/Drift Backups`;
+}
+
+function formatBackupPath(p: string | null | undefined): string {
+  const raw = (p ?? "").trim();
+  if (!raw) return t("settings.journalBackupNoPath");
+  const home = homeDirCache?.trim();
+  if (
+    home &&
+    (raw === home ||
+      raw.startsWith(home + "/") ||
+      raw.startsWith(home + "\\"))
+  ) {
+    return `~${raw.slice(home.length)}`;
+  }
+  return raw;
+}
+
+function formatBackupWhen(iso: string | null | undefined): string {
+  if (!iso) return t("settings.journalBackupNever");
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return t("settings.journalBackupNever");
+  try {
+    return new Intl.DateTimeFormat(state.locale === "ko" ? "ko-KR" : "en-US", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(d);
+  } catch {
+    return d.toLocaleString();
+  }
+}
+
+function applyJournalBackupSettings(next: {
+  journalBackupEnabled?: boolean;
+  journalBackupPath?: string | null;
+  journalBackupLastAt?: string | null;
+}): void {
+  if (typeof next.journalBackupEnabled === "boolean") {
+    state.journalBackupEnabled = next.journalBackupEnabled;
+  }
+  if ("journalBackupPath" in next) {
+    state.journalBackupPath = next.journalBackupPath ?? null;
+  }
+  if ("journalBackupLastAt" in next) {
+    state.journalBackupLastAt = next.journalBackupLastAt ?? null;
+  }
+}
+
+async function refreshJournalBackupList(): Promise<void> {
+  const list = els.settingsBackupList;
+  const empty = els.settingsBackupEmpty;
+  list.innerHTML = "";
+  if (!state.journalBackupPath) {
+    empty.hidden = false;
+    return;
+  }
+  let entries: Array<{
+    id: string;
+    path: string;
+    exportedAt: string;
+    appVersion?: string;
+  }> = [];
+  try {
+    entries = await api.listJournalBackups();
+  } catch {
+    entries = [];
+  }
+  empty.hidden = entries.length > 0;
+  for (const entry of entries.slice(0, 10)) {
+    const li = document.createElement("li");
+    li.className = "settings-backup-item";
+    const when = formatBackupWhen(entry.exportedAt);
+    const ver = entry.appVersion ? ` · v${entry.appVersion}` : "";
+    const meta = document.createElement("span");
+    meta.className = "settings-backup-item-meta";
+    meta.innerHTML = `
+      <span class="settings-backup-item-when">${escapeHtml(when)}</span>
+      <span class="settings-backup-item-ver">${escapeHtml(ver)}</span>
+    `;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ghost settings-backup-restore";
+    btn.dataset.path = entry.path;
+    btn.textContent = t("settings.journalBackupRestore");
+    li.append(meta, btn);
+    list.append(li);
+  }
+}
+
+function syncJournalBackupChrome(): void {
+  els.settingsJournalBackup.checked = state.journalBackupEnabled;
+  els.settingsBackupControls.hidden = !state.journalBackupEnabled;
+  els.settingsBackupPath.textContent = formatBackupPath(state.journalBackupPath);
+  els.settingsBackupLast.textContent = t("settings.journalBackupLast", {
+    when: formatBackupWhen(state.journalBackupLastAt),
+  });
+  els.btnBackupOpen.disabled = !state.journalBackupPath;
+  els.btnBackupNow.disabled = !state.journalBackupPath;
+}
+
+async function syncJournalBackupUi(): Promise<void> {
+  syncJournalBackupChrome();
+  if (state.journalBackupEnabled) {
+    await refreshJournalBackupList();
+  } else {
+    els.settingsBackupList.innerHTML = "";
+    els.settingsBackupEmpty.hidden = true;
+  }
+}
+
+els.settingsJournalBackup.onchange = () => {
+  void (async () => {
+    const enabled = els.settingsJournalBackup.checked;
+    let path = state.journalBackupPath;
+    if (enabled && !path) {
+      try {
+        const candidates = await api.listJournalBackupCandidates();
+        path = candidates[0]?.path ?? null;
+      } catch {
+        path = null;
+      }
+      if (!path) {
+        const picked = await api.pickDirectory({
+          title: t("settings.journalBackupPick"),
+        });
+        if (picked) path = driftBackupsFolder(picked);
+      }
+      if (!path) {
+        els.settingsJournalBackup.checked = false;
+        showToast(t("settings.journalBackupNeedPath"), "info");
+        return;
+      }
+    }
+    try {
+      const next = await api.setJournalBackup({ enabled, path });
+      applyJournalBackupSettings(next);
+      await syncJournalBackupUi();
+      if (enabled) {
+        showToast(t("settings.journalBackupOn"), "info");
+      }
+    } catch (err) {
+      els.settingsJournalBackup.checked = state.journalBackupEnabled;
+      showToast(
+        err instanceof Error ? err.message : String(err),
+        "error"
+      );
+    }
+  })();
+};
+
+els.btnBackupPick.onclick = () => {
+  void (async () => {
+    const picked = await api.pickDirectory({
+      title: t("settings.journalBackupPick"),
+      defaultPath: state.journalBackupPath || undefined,
+    });
+    if (!picked) return;
+    const path = driftBackupsFolder(picked);
+    try {
+      const next = await api.setJournalBackup({
+        enabled: true,
+        path,
+      });
+      applyJournalBackupSettings(next);
+      els.settingsJournalBackup.checked = true;
+      await syncJournalBackupUi();
+      showToast(t("settings.journalBackupPathSet"), "info");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : String(err),
+        "error"
+      );
+    }
+  })();
+};
+
+els.btnBackupOpen.onclick = () => {
+  const p = state.journalBackupPath;
+  if (!p) return;
+  void api.openPath(p);
+};
+
+els.btnBackupNow.onclick = () => {
+  void (async () => {
+    els.btnBackupNow.disabled = true;
+    try {
+      const result = await api.runJournalBackup();
+      if ("error" in result) {
+        showToast(
+          t("settings.journalBackupFail", { error: result.error }),
+          "error"
+        );
+        return;
+      }
+      state.journalBackupLastAt = result.exportedAt;
+      syncJournalBackupChrome();
+      await refreshJournalBackupList();
+      showToast(t("settings.journalBackupDone"), "info");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : String(err),
+        "error"
+      );
+    } finally {
+      els.btnBackupNow.disabled = !state.journalBackupPath;
+    }
+  })();
+};
+
+els.settingsBackupList.onclick = (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(
+    "button.settings-backup-restore"
+  );
+  if (!btn) return;
+  const snapPath = btn.dataset.path?.trim();
+  if (!snapPath) return;
+  void (async () => {
+    const ok = await askFsConfirm({
+      title: t("settings.journalBackupRestore"),
+      body: t("settings.journalBackupRestoreConfirm"),
+      okLabel: t("settings.journalBackupRestore"),
+      cancelLabel: t("files.dialogCancel"),
+      danger: true,
+    });
+    if (!ok) return;
+    btn.disabled = true;
+    try {
+      const result = await api.restoreJournalBackup({ path: snapPath });
+      if ("error" in result) {
+        showToast(
+          t("settings.journalBackupRestoreFail", { error: result.error }),
+          "error"
+        );
+        return;
+      }
+      journalState.activeId = null;
+      await refreshJournalList();
+      await refreshJournalBackupList();
+      showToast(t("settings.journalBackupRestored"), "info");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : String(err),
+        "error"
+      );
+    } finally {
+      btn.disabled = false;
+    }
+  })();
+};
+
 function clampUnitUi(n: number, fallback: number): number {
   if (!Number.isFinite(n)) return fallback;
   return Math.min(1, Math.max(0, n));
@@ -9648,6 +10157,7 @@ void (async () => {
       settings.localShell === "cmd" || settings.localShell === "gitbash"
         ? settings.localShell
         : "powershell";
+    state.boardSize = normalizeBoardSizeId(settings.boardSize);
     state.christmasTheme = settings.christmasTheme === true;
     state.christmasSnowAmount = clampUnitUi(
       settings.christmasSnowAmount,
@@ -9667,6 +10177,17 @@ void (async () => {
     state.firefliesTheme = settings.firefliesTheme === true;
     state.firefliesAmount = clampUnitUi(settings.firefliesAmount, 0.55);
     state.firefliesSpeed = clampUnitUi(settings.firefliesSpeed, 0.5);
+    state.journalBackupEnabled = settings.journalBackupEnabled === true;
+    state.journalBackupPath =
+      typeof settings.journalBackupPath === "string" &&
+      settings.journalBackupPath.trim()
+        ? settings.journalBackupPath.trim()
+        : null;
+    state.journalBackupLastAt =
+      typeof settings.journalBackupLastAt === "string" &&
+      settings.journalBackupLastAt.trim()
+        ? settings.journalBackupLastAt.trim()
+        : null;
     const flags = [
       "christmasTheme",
       "autumnTheme",
@@ -9712,6 +10233,8 @@ void (async () => {
     }
     // Wait one frame so the terminal host has its final flex size.
     await new Promise<void>((r) => requestAnimationFrame(() => r()));
+    board.setBoardSize(state.boardSize);
+    await loadClaudeUsageCache();
     await openLocal();
     restoreSavedPrompts(savedBoard);
     await restoreSavedClaude(savedBoard);
