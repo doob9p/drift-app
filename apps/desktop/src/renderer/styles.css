@@ -8174,6 +8174,7 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 }
 
 .board-card-flow:hover,
+.board-card-flow.is-focused,
 .board-card-flow[data-run-status="running"],
 .board-card-flow[data-run-status="waiting"] {
   /* Outline only — never fill the card body. */
@@ -8182,10 +8183,43 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   box-shadow: none !important;
 }
 
+/*
+  Hover used to set pointer-events:auto on ALL .flow-chrome — including the
+  full-bleed .board-card-edges wrapper (inset:0, z-index:6). That overlay ate
+  header drag + Execute clicks whenever chrome became visible.
+  Keep the edges container itself non-hit-testable; only its thin edge kids
+  and the real chrome (head / actions) become interactive.
+*/
 .board-card-flow:hover .flow-chrome,
+.board-card-flow.is-focused .flow-chrome,
 .board-card-flow[data-run-status="running"] .flow-chrome,
 .board-card-flow[data-run-status="waiting"] .flow-chrome {
   opacity: 1;
+}
+
+.board-card-flow:hover .board-card-head.flow-chrome,
+.board-card-flow:hover .flow-card-actions.flow-chrome,
+.board-card-flow.is-focused .board-card-head.flow-chrome,
+.board-card-flow.is-focused .flow-card-actions.flow-chrome,
+.board-card-flow[data-run-status="running"] .board-card-head.flow-chrome,
+.board-card-flow[data-run-status="running"] .flow-card-actions.flow-chrome,
+.board-card-flow[data-run-status="waiting"] .board-card-head.flow-chrome,
+.board-card-flow[data-run-status="waiting"] .flow-card-actions.flow-chrome {
+  pointer-events: auto;
+}
+
+.board-card-flow .board-card-edges.flow-chrome {
+  pointer-events: none;
+}
+
+.board-card-flow .board-card-edges.flow-chrome .board-card-edge {
+  pointer-events: none;
+}
+
+.board-card-flow:hover .board-card-edges.flow-chrome .board-card-edge,
+.board-card-flow.is-focused .board-card-edges.flow-chrome .board-card-edge,
+.board-card-flow[data-run-status="running"] .board-card-edges.flow-chrome .board-card-edge,
+.board-card-flow[data-run-status="waiting"] .board-card-edges.flow-chrome .board-card-edge {
   pointer-events: auto;
 }
 
