@@ -141,6 +141,14 @@ function slashItems(
       },
     },
     {
+      id: "h4",
+      title: t("journal.slash.h4"),
+      keywords: "h4 heading",
+      run: (editor, range) => {
+        editor.chain().focus().deleteRange(range).setHeading({ level: 4 }).run();
+      },
+    },
+    {
       id: "bullet",
       title: t("journal.slash.bullet"),
       keywords: "bullet list ul",
@@ -314,6 +322,34 @@ function escapeHtml(s: string): string {
     .replaceAll('"', "&quot;");
 }
 
+/** Prefer MD→HTML when clipboard is source markdown (Cursor/Notion paste). */
+function looksLikeMarkdownSource(text: string): boolean {
+  const t = text.replace(/\r\n/g, "\n").trim();
+  if (!t || t.length < 2) return false;
+  if (/^#{1,6}\s+\S/m.test(t)) return true;
+  if (/^```/m.test(t)) return true;
+  if (/^---\s*$/m.test(t)) return true;
+  if (/^>\s+\S/m.test(t)) return true;
+  if (/^[-*+]\s+\S/m.test(t) && t.includes("\n")) return true;
+  if (/^\d+\.\s+\S/m.test(t) && t.includes("\n")) return true;
+  if (/\[[^\]]+\]\([^)]+\)/.test(t)) return true;
+  if (/(\*\*|__).+\1/.test(t) || /~~.+~~/.test(t)) return true;
+  return false;
+}
+
+function clipboardHtmlIsRich(html: string | undefined): boolean {
+  if (!html?.trim()) return false;
+  // Chromium wraps plain text in meta/span chrome — ignore that.
+  const stripped = html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<\/?(?:html|body|meta|head|span|font|br)(?:\s[^>]*)?>/gi, "")
+    .replace(/&nbsp;/gi, " ")
+    .trim();
+  return /<(?:p|div|h[1-6]|ul|ol|li|pre|blockquote|table|img|a|strong|em|b|i)\b/i.test(
+    stripped
+  );
+}
+
 function buildBubbleMenu(): HTMLElement {
   const el = document.createElement("div");
   el.className = "journal-bubble-menu";
@@ -398,7 +434,8 @@ export function mountJournalEditor(
     element: host,
     extensions: [
       StarterKit.configure({
-        heading: { levels: [1, 2, 3] },
+        // Match Cursor/Notion ATX depth (#### etc. used in planning docs).
+        heading: { levels: [1, 2, 3, 4, 5, 6] },
       }),
       Underline,
       Link.configure({ openOnClick: false, autolink: true }),
@@ -441,12 +478,26 @@ export function mountJournalEditor(
       handlePaste: (_view, event) => {
         const files = filesFromDataTransfer(event.clipboardData);
         const images = files.filter((f) => f.type.startsWith("image/"));
-        if (!images.length) return false;
-        event.preventDefault();
-        void (async () => {
-          for (const file of images) await insertImageFile(file);
-        })();
-        return true;
+        if (images.length) {
+          event.preventDefault();
+          void (async () => {
+            for (const file of images) await insertImageFile(file);
+          })();
+          return true;
+        }
+        const plain = event.clipboardData?.getData("text/plain") ?? "";
+        const htmlClip = event.clipboardData?.getData("text/html");
+        // Paste MD source (e.g. from Desktop .md / Cursor) as rendered blocks.
+        if (
+          plain &&
+          !clipboardHtmlIsRich(htmlClip) &&
+          looksLikeMarkdownSource(plain)
+        ) {
+          event.preventDefault();
+          editor.commands.insertContent(mdToHtml(noteId, plain));
+          return true;
+        }
+        return false;
       },
       handleDrop: (_view, event) => {
         const files = filesFromDataTransfer(event.dataTransfer);
