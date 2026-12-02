@@ -517,6 +517,8 @@ export type BoardPane = {
   addWeb: (url: string, opts?: { sourceCardId?: string }) => WebCard;
   /** Reflect a page zoom change made inside a web card guest (keyboard). */
   applyWebZoom: (webContentsId: number, factor: number) => void;
+  /** Open a link from a web card guest as a new linked web card (new tab). */
+  openWebFromGuest: (webContentsId: number, url: string) => void;
   updateFlowCard: (
     cardId: string,
     patch: Partial<
@@ -4168,6 +4170,19 @@ export function createBoardPane(
     getWebContentsId: () => number;
   };
 
+  /** Board web card id whose webview hosts this guest webContents. */
+  function webCardIdForContents(webContentsId: number): string | undefined {
+    for (const [cardId, entry] of webZoomSync) {
+      if (!entry.view.isConnected) continue;
+      try {
+        if (entry.view.getWebContentsId() === webContentsId) return cardId;
+      } catch {
+        /* not attached yet */
+      }
+    }
+    return undefined;
+  }
+
   /** Address bar input → URL. Bare words go to a web search, like a browser. */
   function resolveWebAddress(input: string): string {
     const v = input.trim();
@@ -4202,7 +4217,7 @@ export function createBoardPane(
       </div>
       <div class="board-web-progress" aria-hidden="true"></div>
       <div class="board-card-body board-web-body">
-        <webview class="board-web-view" partition="persist:drift-web"></webview>
+        <webview class="board-web-view" partition="persist:drift-web" allowpopups></webview>
         <div class="board-web-error" hidden>
           <p class="board-web-error-msg"></p>
           <button type="button" class="ghost board-web-retry">${t("board.web.retry")}</button>
@@ -4291,13 +4306,6 @@ export function createBoardPane(
       errorMsg.textContent = `${t("board.web.loadFail")}${ev.errorDescription ? ` (${ev.errorDescription})` : ""}`;
       errorBox.hidden = false;
       setLoading(false);
-    });
-    // Browser behavior: a popup / target=_blank opens as its own card next to
-    // this one (linked to it), instead of replacing the current page.
-    view.addEventListener("new-window", (e) => {
-      const url = (e as unknown as { url?: string }).url;
-      if (!url) return;
-      openWebCard(url, { sourceCardId: card.id });
     });
 
     address.addEventListener("focus", () => address.select());
@@ -5540,19 +5548,12 @@ export function createBoardPane(
       return openWebCard(url, opts);
     },
     applyWebZoom(webContentsId, factor) {
-      for (const entry of webZoomSync.values()) {
-        if (!entry.view.isConnected) continue;
-        let id = -1;
-        try {
-          id = entry.view.getWebContentsId();
-        } catch {
-          continue;
-        }
-        if (id === webContentsId) {
-          entry.apply(factor);
-          return;
-        }
-      }
+      const cardId = webCardIdForContents(webContentsId);
+      if (cardId) webZoomSync.get(cardId)?.apply(factor);
+    },
+    openWebFromGuest(webContentsId, url) {
+      const cardId = webCardIdForContents(webContentsId);
+      openWebCard(url, cardId ? { sourceCardId: cardId } : undefined);
     },
     addJournal(input) {
       const existing = cards.find(

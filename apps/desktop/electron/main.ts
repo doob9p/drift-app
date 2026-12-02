@@ -948,8 +948,43 @@ function createWindow(): void {
   const chromeFg = "#8b95a1";
   // Guard <webview> guests used by board web cards: no preload, no Node, http(s) only.
   app.on("web-contents-created", (_event, contents) => {
-    // Page zoom keys while focus is inside a web card's page (Cmd/Ctrl + = - 0).
     if (contents.getType() === "webview") {
+      // Browser behavior for window.open / target=_blank inside a web card:
+      // - a link opened as a tab (target=_blank, Cmd+click) → new board web card
+      // - a real popup (window.open with features, e.g. OAuth login) → a popup
+      //   window that keeps window.opener, so the login can report back.
+      contents.setWindowOpenHandler((details) => {
+        const url = details.url;
+        const isHttp = /^https?:\/\//i.test(url);
+        if (!isHttp && url !== "about:blank") return { action: "deny" };
+        if (
+          isHttp &&
+          (details.disposition === "foreground-tab" ||
+            details.disposition === "background-tab")
+        ) {
+          mainWindow?.webContents.send("web:open-tab", {
+            webContentsId: contents.id,
+            url,
+          });
+          return { action: "deny" };
+        }
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: {
+            width: 520,
+            height: 720,
+            parent: mainWindow ?? undefined,
+            autoHideMenuBar: true,
+            backgroundColor: "#ffffff",
+            webPreferences: {
+              sandbox: true,
+              contextIsolation: true,
+              nodeIntegration: false,
+            },
+          },
+        };
+      });
+      // Page zoom keys while focus is inside a web card's page (Cmd/Ctrl + = - 0).
       contents.on("before-input-event", (event, input) => {
         if (input.type !== "keyDown") return;
         const mod = process.platform === "darwin" ? input.meta : input.control;

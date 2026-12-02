@@ -502,6 +502,11 @@ export type DesktopApi = {
     cb: (payload: { webContentsId: number; factor: number }) => void
   ) => () => void;
 
+  /** A link inside a web card asked to open as a new tab. */
+  onWebOpenTab: (
+    cb: (payload: { webContentsId: number; url: string }) => void
+  ) => () => void;
+
   getAppVersion: () => Promise<{ version: string; packaged: boolean }>;
   checkForUpdate: () => Promise<
     | {
@@ -1123,6 +1128,14 @@ const api: DesktopApi = {
     ) => cb(payload);
     ipcRenderer.on("web:zoom", listener);
     return () => ipcRenderer.removeListener("web:zoom", listener);
+  },
+  onWebOpenTab: (cb) => {
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      payload: { webContentsId: number; url: string }
+    ) => cb(payload);
+    ipcRenderer.on("web:open-tab", listener);
+    return () => ipcRenderer.removeListener("web:open-tab", listener);
   },
 
   getAppVersion: () => ipcRenderer.invoke("updater:get-version"),

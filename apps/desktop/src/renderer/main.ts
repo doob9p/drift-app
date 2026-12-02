@@ -5039,6 +5039,10 @@ api.onWebZoom(({ webContentsId, factor }) => {
   board.applyWebZoom(webContentsId, factor);
 });
 
+api.onWebOpenTab(({ webContentsId, url }) => {
+  board.openWebFromGuest(webContentsId, url);
+});
+
 type TermCore = {
   viewport?: { scrollBarWidth?: number };
   _renderService?: { dimensions?: { css?: { cell?: { width?: number } } } };
