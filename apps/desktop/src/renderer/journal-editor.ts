@@ -50,6 +50,18 @@ const turndown = new TurndownService({
   bulletListMarker: "-",
 });
 
+/**
+ * For pasting MD *source* that arrives wrapped in HTML (one <p> per line, with
+ * maybe a few inline marks already rendered). Escaping off so "# " / "- " stay
+ * markdown syntax instead of becoming "\\# " / "\\- ".
+ */
+const pasteTurndown = new TurndownService({
+  headingStyle: "atx",
+  codeBlockStyle: "fenced",
+  bulletListMarker: "-",
+});
+pasteTurndown.escape = (str: string) => str;
+
 turndown.addRule("taskItem", {
   filter: (node) =>
     node.nodeName === "LI" &&
@@ -381,17 +393,42 @@ function looksLikeMarkdownSource(text: string): boolean {
   return false;
 }
 
-function clipboardHtmlIsRich(html: string | undefined): boolean {
-  if (!html?.trim()) return false;
+function stripClipboardChrome(html: string): string {
   // Chromium wraps plain text in meta/span chrome — ignore that.
-  const stripped = html
+  return html
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<\/?(?:html|body|meta|head|span|font|br)(?:\s[^>]*)?>/gi, "")
     .replace(/&nbsp;/gi, " ")
     .trim();
-  return /<(?:p|div|h[1-6]|ul|ol|li|pre|blockquote|table|img|a|strong|em|b|i)\b/i.test(
-    stripped
+}
+
+/**
+ * True when the clipboard holds already-rendered structure (headings, lists,
+ * tables…) — then the editor's own HTML paste is right. <p>/<div> alone are
+ * just line wrappers (ProseMirror, Notion, VS Code put raw MD source one line
+ * per <p>/<div>), and inline marks don't make MD source "rendered".
+ */
+function clipboardHtmlHasBlocks(html: string | undefined): boolean {
+  if (!html?.trim()) return false;
+  return /<(?:h[1-6]|ul|ol|li|pre|blockquote|table|img|hr)\b/i.test(
+    stripClipboardChrome(html)
   );
+}
+
+/** MD text for a source-style paste, keeping inline marks the HTML carried. */
+function markdownFromSourceClipboard(
+  plain: string,
+  html: string | undefined
+): string {
+  if (!html?.trim() || !/<(?:strong|b|em|i|code|a|s|del)\b/i.test(html)) {
+    return plain;
+  }
+  try {
+    const md = pasteTurndown.turndown(html).trim();
+    return md || plain;
+  } catch {
+    return plain;
+  }
 }
 
 function buildBubbleMenu(): HTMLElement {
@@ -576,14 +613,17 @@ export function mountJournalEditor(
         }
         const plain = event.clipboardData?.getData("text/plain") ?? "";
         const htmlClip = event.clipboardData?.getData("text/html");
-        // Paste MD source (e.g. from Desktop .md / Cursor) as rendered blocks.
+        // Paste MD source (e.g. from Desktop .md / Cursor / another editor
+        // showing raw MD) as rendered blocks.
         if (
           plain &&
-          !clipboardHtmlIsRich(htmlClip) &&
+          !clipboardHtmlHasBlocks(htmlClip) &&
           looksLikeMarkdownSource(plain)
         ) {
           event.preventDefault();
-          editor.commands.insertContent(mdToHtml(noteId, plain));
+          editor.commands.insertContent(
+            mdToHtml(noteId, markdownFromSourceClipboard(plain, htmlClip))
+          );
           return true;
         }
         return false;
