@@ -193,8 +193,8 @@ function battleCard(details, profile, moveData, { megaID = null, megaDetails = n
     hp: 'hp', attack: 'attack', defense: 'defense',
     'special-attack': 'specialAttack', 'special-defense': 'specialDefense', speed: 'speed',
   };
-  // 치트 보정은 STAT_CAP 까지, 일반 계산값은 원래 상한(999)만 쓴다.
-  const STAT_CAP = 99_999;
+  // 치트 보정도 Patchbay 와 같은 상한(999)까지만 — 넘으면 Patchbay 상대가 카드를 거부한다(isValidCard).
+  const STAT_CAP = 999;
   const stat = (k) => {
     const o = override?.[ovKey[k]];
     if (Number.isFinite(o)) return Math.min(STAT_CAP, Math.max(1, Math.floor(o)));
