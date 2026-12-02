@@ -195,6 +195,19 @@ export type JournalCard = BoardCardBase & {
   minimized?: boolean;
 };
 
+/**
+ * Live web page card (Electron <webview>). Opened from terminal/Claude links
+ * and memo links. Only the URL is persisted; the page reloads on restore.
+ */
+export type WebCard = BoardCardBase & {
+  kind: "web";
+  url: string;
+  title: string;
+  minimized?: boolean;
+  /** Terminal/Claude card the URL was opened from (draws a soft link). */
+  sourceCardId?: string;
+};
+
 export type BoardCard =
   | TerminalCard
   | ClaudeCard
@@ -202,7 +215,8 @@ export type BoardCard =
   | FlowCard
   | FlowInspectCard
   | ArtifactCard
-  | JournalCard;
+  | JournalCard
+  | WebCard;
 
 export type BoardCamera = {
   x: number;
@@ -223,7 +237,8 @@ export type BoardFocus = {
     | "flow"
     | "flowInspect"
     | "artifact"
-    | "journal";
+    | "journal"
+    | "web";
   cardId: string;
   tabId?: string;
 } | null;

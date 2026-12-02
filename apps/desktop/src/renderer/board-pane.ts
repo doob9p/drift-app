@@ -47,6 +47,7 @@ import type {
   PromptRunStatus,
   TerminalCard,
 } from "./board-types.js";
+import type { WebCard } from "./board-types.js";
 import { basenamePath, renderArtifactHtml } from "./artifact-preview.js";
 import { renderMarkdown } from "./markdown.js";
 import { CURSOR_API_UI_ENABLED } from "./feature-flags.js";
@@ -60,13 +61,18 @@ import { askFsText } from "./files-tree.js";
 export type TerminalOverflowAction =
   | "open-claude"
   | "open-cursor"
-  | "add-prompt";
+  | "add-prompt"
+  | "gather-cwd";
 
 /** Overflow actions on Claude cards. */
 export type ClaudeOverflowAction = "send-to" | "worktree";
 
 export type BoardPaneHandlers = {
   onFocus: (focus: BoardFocus) => void;
+  /** Open a URL in the system browser (web card fallback). */
+  onOpenExternal: (url: string) => void;
+  /** Remove any card by id (web cards). */
+  onCloseCard: (cardId: string) => void;
   onLayoutChange: () => void;
   onCloseTerminal: (tabId: string) => void;
   onClosePrompt: (cardId: string) => void;
@@ -376,6 +382,11 @@ const TERMINAL_OVERFLOW_ITEMS: Array<{
     labelKey: "board.menu.openClaude",
     icon: icons.bot,
   },
+  {
+    id: "gather-cwd",
+    labelKey: "board.menu.gatherCwd",
+    icon: icons.gatherPair,
+  },
   ...(CURSOR_API_UI_ENABLED
     ? ([
         {
@@ -496,6 +507,8 @@ export type BoardPane = {
     content: { title?: string; body?: string; date?: string; noteKind?: "memo" | "summary" }
   ) => void;
   findJournalByNoteId: (noteId: string) => JournalCard | undefined;
+  /** Open (or focus) a live web card for a URL. */
+  addWeb: (url: string, opts?: { sourceCardId?: string }) => WebCard;
   updateFlowCard: (
     cardId: string,
     patch: Partial<
@@ -582,6 +595,8 @@ const ARTIFACT_W = 380;
 const ARTIFACT_H = 440;
 const JOURNAL_W = 420;
 const JOURNAL_H = 520;
+const WEB_W = 640;
+const WEB_H = 460;
 const CHIP_W = 200;
 const CHIP_H = 36;
 export const MAX_PROMPT_SUBS = 4;
@@ -719,7 +734,8 @@ function cardTitle(card: BoardCard): string {
     card.kind === "terminal" ||
     card.kind === "claude" ||
     card.kind === "artifact" ||
-    card.kind === "journal"
+    card.kind === "journal" ||
+    card.kind === "web"
   ) {
     return card.title;
   }
@@ -734,7 +750,8 @@ function cardSize(card: BoardCard): { w: number; h: number } {
     ((card.kind === "terminal" || card.kind === "claude") &&
       card.minimized) ||
     (card.kind === "artifact" && card.minimized) ||
-    (card.kind === "journal" && card.minimized)
+    (card.kind === "journal" && card.minimized) ||
+    (card.kind === "web" && card.minimized)
   ) {
     return { w: CHIP_W, h: CHIP_H };
   }
@@ -745,7 +762,8 @@ function isMinimizedCard(card: BoardCard): boolean {
   return (
     (isPtyCard(card) && Boolean(card.minimized)) ||
     (card.kind === "artifact" && Boolean(card.minimized)) ||
-    (card.kind === "journal" && Boolean(card.minimized))
+    (card.kind === "journal" && Boolean(card.minimized)) ||
+    (card.kind === "web" && Boolean(card.minimized))
   );
 }
 
@@ -787,6 +805,8 @@ export function createBoardPane(
   let tileLayoutMode: "fill" | "fit" | null = null;
   /** When set, fill/fit only packs these PTY cards (cwd gather). */
   let tileCardIds: Set<string> | null = null;
+  /** Fit relative to the current view position instead of the board origin. */
+  let tileKeepView = false;
   let tileRelayoutRaf = 0;
   let tileSettleTimer: number | undefined;
   let lastTileViewport = { w: 0, h: 0 };
@@ -871,6 +891,13 @@ export function createBoardPane(
       e.stopPropagation();
       const action = btn.dataset.action as TerminalOverflowAction | undefined;
       closeTerminalOverflowMenu();
+      if (action === "gather-cwd") {
+        const owner = cards.find(
+          (c): c is TerminalCard => c.kind === "terminal" && c.tabId === tabId
+        );
+        if (owner) gatherCwdLinkedRow(owner.id);
+        return;
+      }
       if (action === "add-prompt") {
         requestAddPrompt(tabId);
         return;
@@ -1114,7 +1141,7 @@ export function createBoardPane(
     x2: number,
     y2: number,
     active: boolean,
-    kind: "term" | "sub" | "cwd"
+    kind: "term" | "sub" | "cwd" | "web"
   ): void {
     const dx = Math.max(48, Math.abs(x2 - x1) * 0.45);
     const dy = Math.max(48, Math.abs(y2 - y1) * 0.45);
@@ -1128,10 +1155,18 @@ export function createBoardPane(
         ? "board-link board-link-sub"
         : kind === "cwd"
           ? "board-link board-link-cwd"
-          : "board-link";
+          : kind === "web"
+            ? "board-link board-link-web"
+            : "board-link";
     const cls = active ? `${base} is-active` : base;
     const dotExtra =
-      kind === "sub" ? " is-sub" : kind === "cwd" ? " is-cwd" : "";
+      kind === "sub"
+        ? " is-sub"
+        : kind === "cwd"
+          ? " is-cwd"
+          : kind === "web"
+            ? " is-web"
+            : "";
     parts.push(
       `<path class="${cls}" d="M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}" />`,
       `<circle class="board-link-dot${active ? " is-active" : ""}${dotExtra}" cx="${x1}" cy="${y1}" r="3.5" />`,
@@ -1144,7 +1179,7 @@ export function createBoardPane(
     from: BoardCard,
     to: BoardCard,
     active: boolean,
-    kind: "term" | "sub" | "cwd"
+    kind: "term" | "sub" | "cwd" | "web"
   ): void {
     const { x1, y1, x2, y2 } = linkAnchors(from, to);
     pushBezierPath(parts, x1, y1, x2, y2, active, kind);
@@ -1240,7 +1275,42 @@ export function createBoardPane(
       return a.z - b.z;
     });
 
-    layoutOpenTerminals("fill", { ids: group.map((c) => c.id) });
+    layoutOpenTerminals("fit", {
+      ids: group.map((c) => c.id),
+      keepView: true,
+    });
+    setFocus({ kind: source.kind, cardId: source.id, tabId: source.tabId });
+    syncCwdPairChrome();
+  }
+
+  /**
+   * Move linked same-folder cards into a plain row beside the source,
+   * keeping their sizes. Does not lock or resize the view.
+   */
+  function gatherCwdLinkedRow(cardId: string): void {
+    const source = cards.find((c) => c.id === cardId);
+    if (!source || (source.kind !== "terminal" && source.kind !== "claude")) {
+      return;
+    }
+    const linked = findCwdPartners(source).filter((c) => !c.minimized);
+    const group: PtyBoardCard[] = [source, ...linked];
+    if (group.length < 2) return;
+    group.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "terminal" ? -1 : 1;
+      return a.z - b.z;
+    });
+    const GAP = 16;
+    let x = Math.min(...group.map((c) => c.x));
+    for (const c of group) {
+      c.x = x;
+      c.y = source.y;
+      clampCardInWorld(c);
+      layoutCard(c);
+      x = c.x + c.w + GAP;
+    }
+    updateLinks();
+    markMinimapDirty();
+    schedulePersist();
     setFocus({ kind: source.kind, cardId: source.id, tabId: source.tabId });
     syncCwdPairChrome();
   }
@@ -1380,6 +1450,21 @@ export function createBoardPane(
       const active =
         focus?.cardId === art.id || focus?.cardId === source.id;
       pushBezierLink(parts, source, art, active, "cwd");
+    }
+    // Web card opened from a terminal/Claude card → soft provenance link.
+    for (const web of cards) {
+      if (web.kind !== "web" || web.minimized || !web.sourceCardId) continue;
+      const source = cards.find((c) => c.id === web.sourceCardId);
+      if (!source || source.id === web.id) continue;
+      if (
+        (source.kind === "terminal" || source.kind === "claude") &&
+        source.minimized
+      ) {
+        continue;
+      }
+      const active =
+        focus?.cardId === web.id || focus?.cardId === source.id;
+      pushBezierLink(parts, source, web, active, "web");
     }
     linksSvg.innerHTML = parts.join("");
   }
@@ -1686,11 +1771,13 @@ export function createBoardPane(
       refit?: boolean;
       persist?: boolean;
       ids?: string[];
+      keepView?: boolean;
     }
   ): void {
     if (opts?.ids) {
       tileCardIds = new Set(opts.ids);
     }
+    if (opts?.keepView !== undefined) tileKeepView = opts.keepView;
     const tiles = cards.filter((c): c is PtyBoardCard => {
       if (!isPtyExpanded(c)) return false;
       if (tileCardIds && tileCardIds.size > 0) return tileCardIds.has(c.id);
@@ -1725,8 +1812,14 @@ export function createBoardPane(
     // Keep the tile block inside the world canvas at zoom 1.
     const maxOriginX = Math.max(WORLD.x, WORLD.x + WORLD.w - vw);
     const maxOriginY = Math.max(WORLD.y, WORLD.y + WORLD.h - vh);
-    const originX = clamp(WORLD.x + 24, WORLD.x, maxOriginX);
-    const originY = clamp(WORLD.y + 24, WORLD.y, maxOriginY);
+    const baseX = tileKeepView
+      ? -camera.x / Math.max(0.01, camera.zoom)
+      : WORLD.x + 24;
+    const baseY = tileKeepView
+      ? -camera.y / Math.max(0.01, camera.zoom)
+      : WORLD.y + 24;
+    const originX = clamp(baseX, WORLD.x, maxOriginX);
+    const originY = clamp(baseY, WORLD.y, maxOriginY);
 
     camera.zoom = 1;
     camera.x = -originX;
@@ -1807,6 +1900,7 @@ export function createBoardPane(
         animate: false,
         refit: false,
         persist: false,
+        keepView: tileKeepView,
       });
       if (tileSettleTimer != null) window.clearTimeout(tileSettleTimer);
       tileSettleTimer = window.setTimeout(() => {
@@ -1822,12 +1916,12 @@ export function createBoardPane(
 
   function tileOpenTerminals(): void {
     tileCardIds = null;
-    layoutOpenTerminals("fill");
+    layoutOpenTerminals("fill", { keepView: false });
   }
 
   function fitOpenTerminals(): void {
     tileCardIds = null;
-    layoutOpenTerminals("fit");
+    layoutOpenTerminals("fit", { keepView: false });
   }
 
   /** Tidy cards by session: terminal left, linked prompts stacked to the right. */
@@ -2048,7 +2142,7 @@ export function createBoardPane(
     }
     // Skip DOM reparent while clicking inside a memo editor — moving the card
     // node clears the caret / selection mid-edit.
-    if (opts?.skipDomMove) return;
+    if (opts?.skipDomMove || card.kind === "web") return;
     // Defer reparent — synchronous surface.append during pointerdown cancels
     // the following click, so mode/model chrome chips appear dead.
     if (el && el.parentElement === surface && surface.lastElementChild !== el) {
@@ -2076,6 +2170,8 @@ export function createBoardPane(
       });
     } else if (card.kind === "journal") {
       setFocus({ kind: "journal", cardId: card.id });
+    } else if (card.kind === "web") {
+      setFocus({ kind: "web", cardId: card.id });
     } else if (card.kind === "flowInspect") {
       setFocus({ kind: "flowInspect", cardId: card.id });
     } else {
@@ -2173,6 +2269,8 @@ export function createBoardPane(
       });
     } else if (best.kind === "journal") {
       setFocus({ kind: "journal", cardId: best.id });
+    } else if (best.kind === "web") {
+      setFocus({ kind: "web", cardId: best.id });
     } else {
       setFocus({ kind: best.kind, cardId: best.id, tabId: best.tabId });
     }
@@ -2203,7 +2301,8 @@ export function createBoardPane(
     if (
       isPtyCard(card) ||
       card.kind === "artifact" ||
-      card.kind === "journal"
+      card.kind === "journal" ||
+      card.kind === "web"
     ) {
       const minBtn = el.querySelector(
         ".board-card-min"
@@ -2282,6 +2381,8 @@ export function createBoardPane(
         });
       } else if (card.kind === "journal") {
         setFocus({ kind: "journal", cardId: card.id });
+      } else if (card.kind === "web") {
+        setFocus({ kind: "web", cardId: card.id });
       } else if (card.kind === "flowInspect") {
         setFocus({ kind: "flowInspect", cardId: card.id });
       } else {
@@ -2308,6 +2409,7 @@ export function createBoardPane(
     if (card.kind === "flowInspect") return { minW: 280, minH: 220 };
     if (card.kind === "artifact") return { minW: 260, minH: 200 };
     if (card.kind === "journal") return { minW: 300, minH: 260 };
+    if (card.kind === "web") return { minW: 320, minH: 220 };
     return { minW: 280, minH: 200 };
   }
 
@@ -3878,6 +3980,172 @@ export function createBoardPane(
       .replaceAll('"', "&quot;");
   }
 
+  function webTitleFromUrl(url: string): string {
+    try {
+      return new URL(url).host || url;
+    } catch {
+      return url;
+    }
+  }
+
+  /** Open a live web card for url, or focus the existing card for the same url. */
+  function openWebCard(
+    url: string,
+    opts?: { sourceCardId?: string }
+  ): WebCard {
+    const existing = cards.find(
+      (c): c is WebCard => c.kind === "web" && c.url === url
+    );
+    if (existing) {
+      if (opts?.sourceCardId && !existing.sourceCardId) {
+        existing.sourceCardId = opts.sourceCardId;
+        cardEls
+          .get(existing.id)
+          ?.querySelector(".board-card-web-unlink")
+          ?.removeAttribute("hidden");
+        updateLinks();
+      }
+      if (existing.minimized) {
+        existing.minimized = false;
+        layoutCard(existing);
+      }
+      bringToFront(existing.id);
+      setFocus({ kind: "web", cardId: existing.id });
+      ensureCardVisible(existing);
+      schedulePersist();
+      return existing;
+    }
+    const origin = cascadeOrigin(WEB_W, WEB_H);
+    const card: WebCard = {
+      id: uid("web"),
+      kind: "web",
+      url,
+      title: webTitleFromUrl(url),
+      x: origin.x,
+      y: origin.y,
+      w: WEB_W,
+      h: WEB_H,
+      z: nextZ(),
+      sourceCardId: opts?.sourceCardId,
+    };
+    clampCardInWorld(card);
+    cards = [...cards, card];
+    const el = buildWebCard(card);
+    cardEls.set(card.id, el);
+    surface.append(el);
+    layoutCard(card);
+    markMinimapDirty();
+    setFocus({ kind: "web", cardId: card.id });
+    ensureCardVisible(card);
+    syncEmpty();
+    schedulePersist();
+    return card;
+  }
+
+  type WebviewElement = HTMLElement & {
+    src: string;
+    reload: () => void;
+  };
+
+  function buildWebCard(card: WebCard): HTMLElement {
+    const el = document.createElement("article");
+    el.className = "board-card board-card-web";
+    el.tabIndex = -1;
+    el.dataset.cardId = card.id;
+    el.innerHTML = `
+      <header class="board-card-head">
+        <span class="board-card-ico" aria-hidden="true">${icons.globe(13)}</span>
+        <span class="board-card-title"></span>
+        <div class="board-card-actions">
+          <button type="button" class="icon ghost board-card-web-reload" title="${t("board.web.reload")}" aria-label="${t("board.web.reload")}">${icons.refresh(12)}</button>
+          <button type="button" class="icon ghost board-card-web-unlink" title="${t("board.web.unlink")}" aria-label="${t("board.web.unlink")}"${card.sourceCardId ? "" : " hidden"}>${icons.unlink(12)}</button>
+          <button type="button" class="icon ghost board-card-web-external" title="${t("board.web.external")}" aria-label="${t("board.web.external")}">${icons.externalLink(12)}</button>
+          <button type="button" class="icon ghost board-card-min" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
+          <button type="button" class="icon ghost board-card-close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
+        </div>
+      </header>
+      <div class="board-card-body board-web-body">
+        <webview class="board-web-view" partition="persist:drift-web"></webview>
+      </div>
+      ${CARD_RESIZE_EDGES_HTML}
+    `;
+    const titleEl = el.querySelector(".board-card-title") as HTMLElement;
+    titleEl.textContent = card.title;
+    titleEl.title = card.url;
+
+    const view = el.querySelector(".board-web-view") as WebviewElement;
+    view.setAttribute("src", card.url);
+    view.addEventListener("page-title-updated", (e) => {
+      const title = (e as unknown as { title?: string }).title?.trim();
+      if (!title) return;
+      card.title = title;
+      titleEl.textContent = title;
+      schedulePersist();
+    });
+    const onNavigated = (url: string | undefined): void => {
+      if (!url || url === card.url) return;
+      card.url = url;
+      titleEl.title = url;
+      schedulePersist();
+    };
+    view.addEventListener("did-navigate", (e) => {
+      onNavigated((e as unknown as { url?: string }).url);
+    });
+    view.addEventListener("did-navigate-in-page", (e) => {
+      const ev = e as unknown as { url?: string; isMainFrame?: boolean };
+      if (ev.isMainFrame) onNavigated(ev.url);
+    });
+    // Popups replace the page inside this card instead of opening a new window.
+    view.addEventListener("new-window", (e) => {
+      const url = (e as unknown as { url?: string }).url;
+      if (url) view.src = url;
+    });
+
+    el.addEventListener("pointerdown", (e) => {
+      if (spaceHeld || e.button !== 0) return;
+      bringToFront(card.id);
+      setFocus({ kind: "web", cardId: card.id });
+      // The guest page swallows pointer events, so while the card itself is
+      // grabbed (header or resize edge) let the host see the moves.
+      if (!(e.target as HTMLElement).closest(".board-web-body")) {
+        el.classList.add("is-interacting");
+        const release = (): void => {
+          el.classList.remove("is-interacting");
+          window.removeEventListener("pointerup", release);
+          window.removeEventListener("pointercancel", release);
+        };
+        window.addEventListener("pointerup", release);
+        window.addEventListener("pointercancel", release);
+      }
+    });
+    el.querySelector(".board-card-web-reload")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      view.reload();
+    });
+    el.querySelector(".board-card-web-external")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.onOpenExternal(card.url);
+    });
+    el.querySelector(".board-card-web-unlink")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      delete card.sourceCardId;
+      el.querySelector(".board-card-web-unlink")?.setAttribute("hidden", "");
+      updateLinks();
+      schedulePersist();
+    });
+    el.querySelector(".board-card-min")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.onToggleMinimize(card.id);
+    });
+    el.querySelector(".board-card-close")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.onCloseCard(card.id);
+    });
+    wireDrag(el, card.id);
+    wireResize(el, card.id);
+    return el;
+  }
+
   function buildArtifactCard(card: ArtifactCard): HTMLElement {
     const el = document.createElement("article");
     el.className = "board-card board-card-artifact";
@@ -4017,6 +4285,9 @@ export function createBoardPane(
         }, 400);
       },
       saveAsset: (input) => handlers.onJournalSaveAsset(card.noteId, input),
+      onOpenLink: (url) => {
+        openWebCard(url);
+      },
     });
     journalEditors.set(card.id, controller);
 
@@ -4120,7 +4391,9 @@ export function createBoardPane(
                 ? buildArtifactCard(card)
                 : card.kind === "journal"
                   ? buildJournalCard(card)
-                  : buildFlowCard(card);
+                  : card.kind === "web"
+                    ? buildWebCard(card)
+                    : buildFlowCard(card);
     cardEls.set(card.id, el);
     surface.append(el);
     layoutCard(card);
@@ -4944,6 +5217,9 @@ export function createBoardPane(
           c.kind === "artifact" && normalizeArtifactPath(c.path) === key
       );
     },
+    addWeb(url, opts) {
+      return openWebCard(url, opts);
+    },
     addJournal(input) {
       const existing = cards.find(
         (c): c is JournalCard =>
@@ -5246,6 +5522,19 @@ export function createBoardPane(
           cards.push(card);
           continue;
         }
+        if (raw.kind === "web") {
+          if (!raw.url?.trim()) continue;
+          const card: WebCard = {
+            ...raw,
+            kind: "web",
+            url: raw.url,
+            title: raw.title || webTitleFromUrl(raw.url),
+            minimized: Boolean(raw.minimized),
+            z: nextZ(),
+          };
+          cards.push(card);
+          continue;
+        }
         if (raw.kind === "journal") {
           if (!raw.noteId?.trim()) continue;
           const card: JournalCard = {
@@ -5299,6 +5588,8 @@ export function createBoardPane(
         } else if (card.kind === "artifact") {
           mountCard(card);
         } else if (card.kind === "journal") {
+          mountCard(card);
+        } else if (card.kind === "web") {
           mountCard(card);
         }
       }
@@ -5395,7 +5686,11 @@ export function createBoardPane(
           fireflies.dump(cardId);
         }
         card.minimized = minimized;
-      } else if (card.kind === "artifact" || card.kind === "journal") {
+      } else if (
+        card.kind === "artifact" ||
+        card.kind === "journal" ||
+        card.kind === "web"
+      ) {
         card.minimized = minimized;
       } else {
         return;
@@ -5514,6 +5809,8 @@ export function createBoardPane(
           });
         } else if (next.kind === "journal") {
           setFocus({ kind: "journal", cardId: next.id });
+        } else if (next.kind === "web") {
+          setFocus({ kind: "web", cardId: next.id });
         } else {
           setFocus({ kind: next.kind, cardId: next.id, tabId: next.tabId });
         }

@@ -33,6 +33,8 @@ import {
   Pencil,
   Play,
   RefreshCw,
+  Globe,
+  ExternalLink,
   RotateCcw,
   Save,
   Search,
@@ -66,6 +68,7 @@ import {
   Workflow,
   Upload,
   CircleCheck,
+  Unlink,
 } from "lucide";
 
 type IconOpts = {
@@ -102,6 +105,9 @@ export const icons = {
   chevronUp: (size = 12) => lucideSvg(ChevronUp, { size, strokeWidth: 2 }),
   search: (size = 14) => lucideSvg(Search, { size }),
   refresh: (size = 14) => lucideSvg(RefreshCw, { size }),
+  globe: (size = 14) => lucideSvg(Globe, { size }),
+  externalLink: (size = 14) => lucideSvg(ExternalLink, { size }),
+  unlink: (size = 14) => lucideSvg(Unlink, { size }),
   eye: (size = 14) => lucideSvg(Eye, { size }),
   eyeOff: (size = 14) => lucideSvg(EyeOff, { size }),
   check: (size = 12) => lucideSvg(Check, { size, strokeWidth: 2.25 }),

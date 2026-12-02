@@ -934,6 +934,17 @@ function createWindow(): void {
   // Match renderer --chrome so the caption overlay blends with the titlebar.
   const chromeBg = "#0b0d11";
   const chromeFg = "#8b95a1";
+  // Guard <webview> guests used by board web cards: no preload, no Node, http(s) only.
+  app.on("web-contents-created", (_event, contents) => {
+    contents.on("will-attach-webview", (event, webPreferences, params) => {
+      delete webPreferences.preload;
+      webPreferences.nodeIntegration = false;
+      webPreferences.contextIsolation = true;
+      webPreferences.sandbox = true;
+      if (!/^https?:\/\//i.test(params.src ?? "")) event.preventDefault();
+    });
+  });
+
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -968,6 +979,8 @@ function createWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // Board web cards render pages with <webview>.
+      webviewTag: true,
     },
   });
 

@@ -1433,7 +1433,8 @@ function getPromptTabId(cardId: string): string {
     card.kind === "flow" ||
     card.kind === "flowInspect" ||
     card.kind === "artifact" ||
-    card.kind === "journal"
+    card.kind === "journal" ||
+    card.kind === "web"
   ) {
     return "";
   }
@@ -3941,6 +3942,14 @@ function closeFlowCard(cardId: string): void {
 }
 
 board = createBoardPane(els.boardStage, {
+  onOpenExternal(url: string) {
+    void api.openExternal(url).then((res) => {
+      if (!res.ok) showToast(t("files.openFolderFail"), "error");
+    });
+  },
+  onCloseCard(cardId: string) {
+    board.removeCard(cardId);
+  },
   onFocus(focus: BoardFocus) {
     if (!focus) {
       filesFollowTabId = null;
@@ -3958,7 +3967,8 @@ board = createBoardPane(els.boardStage, {
     if (
       focus.kind === "flow" ||
       focus.kind === "artifact" ||
-      focus.kind === "journal"
+      focus.kind === "journal" ||
+      focus.kind === "web"
     ) {
       filesFollowTabId = null;
       void syncFilesPanel();
@@ -3997,7 +4007,11 @@ board = createBoardPane(els.boardStage, {
   onToggleMinimize(cardId) {
     const card = board.findCard(cardId);
     if (!card) return;
-    if (card.kind === "artifact" || card.kind === "journal") {
+    if (
+      card.kind === "artifact" ||
+      card.kind === "journal" ||
+      card.kind === "web"
+    ) {
       board.setMinimized(cardId, !card.minimized);
       return;
     }
@@ -6403,7 +6417,7 @@ function mountTabView(
   term.loadAddon(unicode11);
   term.open(el);
   attachTerminalLinkHandlers(term, {
-    onWebUrl: (href, ev) => void handleTerminalWebLink(href, ev),
+    onWebUrl: (href, ev) => void handleTerminalWebLink(href, tabId, ev),
     onPath: (text, ev) => void handleTerminalPathLink(tabId, text, ev),
   });
   patchXtermMouseForCssTransform(term);
@@ -7330,7 +7344,7 @@ function mountClaudeTabView(
   term.loadAddon(unicode11);
   term.open(el);
   attachTerminalLinkHandlers(term, {
-    onWebUrl: (href, ev) => void handleTerminalWebLink(href, ev),
+    onWebUrl: (href, ev) => void handleTerminalWebLink(href, tabId, ev),
     onPath: (text, ev) => void handleTerminalPathLink(tabId, text, ev),
   });
   patchXtermMouseForCssTransform(term);
@@ -8143,19 +8157,6 @@ async function openClaudeFromTerminal(tabId: string): Promise<void> {
   }
   tabCwds.set(tabId, cwd);
 
-  const existing = board
-    .getCards()
-    .filter(
-      (c): c is ClaudeCard => c.kind === "claude" && sameBoardCwd(c.cwd, cwd)
-    )
-    .sort((a, b) => b.z - a.z);
-  if (existing[0]) {
-    board.expandTerminal(existing[0].tabId);
-    board.focusCard(existing[0].id);
-    board.refreshLinks();
-    return;
-  }
-
   await openClaudeSession({
     cwd,
     layout: layoutBesideTerminal(tabId),
@@ -8512,12 +8513,17 @@ const filesBrowser = createFilesBrowser({
 
 async function handleTerminalWebLink(
   href: string,
+  tabId: string,
   _event: MouseEvent
 ): Promise<void> {
-  const res = await api.openExternal(href);
-  if (!res.ok) {
-    showToast(t("files.openFolderFail"), "error");
-  }
+  if (!/^https?:\/\//i.test(href)) return;
+  const source = board
+    .getCards()
+    .find(
+      (c) =>
+        (c.kind === "terminal" || c.kind === "claude") && c.tabId === tabId
+    );
+  board.addWeb(href, { sourceCardId: source?.id });
 }
 
 async function resolveTerminalPath(
@@ -8646,7 +8652,7 @@ async function handleTerminalPathLink(
   const parsed = parseTerminalLinkText(text);
   if (!parsed) return;
   if (parsed.kind === "url") {
-    await handleTerminalWebLink(parsed.href, event);
+    await handleTerminalWebLink(parsed.href, tabId, event);
     return;
   }
 

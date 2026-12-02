@@ -3660,6 +3660,21 @@ body.is-resizing-col {
   opacity: 0.55;
 }
 
+.board-link-web {
+  stroke: color-mix(in srgb, var(--text-3) 90%, transparent);
+  stroke-dasharray: 1 4;
+  stroke-linecap: round;
+  stroke-width: 1.25;
+  opacity: 0.5;
+}
+
+.board-link-web.is-active {
+  stroke: var(--text-2);
+  stroke-dasharray: 2 4;
+  stroke-width: 1.5;
+  opacity: 0.9;
+}
+
 .board-link-cwd.is-active {
   stroke: color-mix(in srgb, var(--accent) 80%, var(--text-2));
   stroke-dasharray: 4 4;
@@ -3681,6 +3696,15 @@ body.is-resizing-col {
 
 .board-link-dot.is-sub {
   fill: color-mix(in srgb, var(--text-2) 40%, var(--panel));
+}
+
+.board-link-dot.is-web {
+  fill: var(--text-3);
+  opacity: 0.6;
+}
+
+.board-card-web-unlink[hidden] {
+  display: none;
 }
 
 .board-link-dot.is-cwd {
@@ -9238,6 +9262,45 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   line-height: 1;
 }
 
+.board-card-journal .journal-toolbar button[data-tip],
+.journal-bubble-menu button[data-tip] {
+  position: relative;
+}
+
+/* Notion-style hint: small dark chip, shows after a short hover delay. */
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 6px);
+  transform: translate(-50%, -2px);
+  padding: 0.22rem 0.45rem;
+  border-radius: 6px;
+  background: #1f2228;
+  color: #f1f3f6;
+  font-size: 0.68rem;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 10060;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+  transition-delay: 0s;
+}
+
+[data-tip]:hover::after {
+  opacity: 1;
+  transform: translate(-50%, 0);
+  transition-delay: 0.35s;
+}
+
+.journal-bubble-menu button[data-tip]::after {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
 .board-card-journal .journal-toolbar button:hover {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--text);
@@ -9935,3 +9998,20 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   background: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
+
+/* Board web card: live page via <webview>. */
+.board-card-web .board-web-body {
+  padding: 0;
+  overflow: hidden;
+}
+.board-card-web .board-web-view {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+/* Guest pages swallow pointer events; disable them while the card is dragged/resized. */
+.board-card-web.is-interacting .board-web-view {
+  pointer-events: none;
+}
