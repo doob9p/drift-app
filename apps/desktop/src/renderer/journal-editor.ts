@@ -44,10 +44,19 @@ export type JournalEditorHandlers = {
 
 marked.setOptions({ gfm: true, breaks: true });
 
+/** Saved form of an empty paragraph (blank line the user typed for spacing). */
+const EMPTY_PARAGRAPH_MD = "&nbsp;";
+
 const turndown = new TurndownService({
   headingStyle: "atx",
   codeBlockStyle: "fenced",
   bulletListMarker: "-",
+  // Turndown drops blank blocks, so spacer lines vanished after reopening.
+  // Keep empty <p> as an explicit &nbsp; paragraph; mdToHtml turns it back.
+  blankReplacement: (_content, node) => {
+    if (node.nodeName === "P") return `\n\n${EMPTY_PARAGRAPH_MD}\n\n`;
+    return (node as { isBlock?: boolean }).isBlock ? "\n\n" : "";
+  },
 });
 
 /**
@@ -61,6 +70,14 @@ const pasteTurndown = new TurndownService({
   bulletListMarker: "-",
 });
 pasteTurndown.escape = (str: string) => str;
+
+// Turndown escapes "1." at line start but not "1)", which marked (GFM) also
+// reads as an ordered list — so "1) 항목" lines turned into lists on reopen.
+{
+  const baseEscape = turndown.escape.bind(turndown);
+  turndown.escape = (str: string) =>
+    baseEscape(str).replace(/^(\s*\d+)\)(?=\s)/gm, "$1\\)");
+}
 
 turndown.addRule("taskItem", {
   filter: (node) =>
@@ -99,11 +116,42 @@ function prepMarkdownOut(noteId: string, md: string): string {
 
 function mdToHtml(noteId: string, md: string): string {
   const prepared = prepMarkdownIn(noteId, md || "");
-  return marked.parse(prepared, { async: false }) as string;
+  const html = marked.parse(prepared, { async: false }) as string;
+  // Spacer paragraphs saved as &nbsp; → truly empty <p> (no stray space char).
+  // marked ends every code block with "\n"; without trimming, each reopen
+  // would add another blank line at the end of code blocks.
+  return html
+    .replace(/<p>(?:&nbsp;|\u00a0)<\/p>/g, "<p></p>")
+    .replace(/\n<\/code><\/pre>/g, "</code></pre>");
+}
+
+/**
+ * Turndown collapses whitespace, so indentation typed/pasted at the start of a
+ * line ("    1) 하위 항목") was lost on save. Pin it as no-break spaces, which
+ * survive both turndown and marked, so the line reopens indented.
+ */
+function pinLeadingIndent(html: string): string {
+  if (!/[>\n] {1,}|\t/.test(html)) return html;
+  const tpl = document.createElement("template");
+  tpl.innerHTML = html;
+  const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const text = n as Text;
+    if (text.parentElement?.closest("pre, code")) continue;
+    // Line start = first text in its block, or right after a <br>.
+    const prev = text.previousSibling;
+    const atLineStart = prev ? prev.nodeName === "BR" : true;
+    if (!atLineStart) continue;
+    const m = /^[ \t]+/.exec(text.data);
+    if (!m || m[0].length === text.data.length) continue;
+    const pinned = m[0].replace(/\t/g, "    ").replace(/ /g, "\u00a0");
+    text.data = pinned + text.data.slice(m[0].length);
+  }
+  return tpl.innerHTML;
 }
 
 function htmlToMd(noteId: string, html: string): string {
-  const md = turndown.turndown(html || "");
+  const md = turndown.turndown(pinLeadingIndent(html || ""));
   return prepMarkdownOut(noteId, md);
 }
 
@@ -643,6 +691,18 @@ export function mountJournalEditor(
       handlers.onChange(htmlToMd(noteId, ed.getHTML()));
     },
   });
+
+  // Indentation is stored as no-break spaces (see pinLeadingIndent). Copy it
+  // out as plain spaces so pasted shell commands etc. still work. Runs after
+  // ProseMirror's own copy handler has filled the clipboard.
+  const plainSpacesOnCopy = (e: ClipboardEvent) => {
+    const text = e.clipboardData?.getData("text/plain");
+    if (text && text.includes("\u00a0")) {
+      e.clipboardData!.setData("text/plain", text.replace(/\u00a0/g, " "));
+    }
+  };
+  shell.addEventListener("copy", plainSpacesOnCopy);
+  shell.addEventListener("cut", plainSpacesOnCopy);
 
   bubbleEl.querySelectorAll("[data-cmd]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
