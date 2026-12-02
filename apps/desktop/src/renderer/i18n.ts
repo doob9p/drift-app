@@ -420,7 +420,8 @@ const en: Dict = {
   "board.menu.openClaude": "Open Claude",
   "board.menu.openClaude.ssh": "Open Claude here works on local terminals only",
   "board.menu.openClaude.noCwd": "Working directory is unknown",
-  "board.menu.gatherCwd": "Gather same-folder cards",
+  "board.menu.gatherCwd": "Gather",
+  "board.menu.fitCwd": "Fit with gaps",
   "board.gatherCwdPair": "Fit same-folder cards",
   "board.gatherCwdPair.tip":
     "Fit linked terminal and Claude cards into the current view, then lock it",
@@ -622,6 +623,11 @@ const en: Dict = {
   "settings.journalBackupDone": "Journal backed up",
   "settings.journalBackupFail": "Backup failed: {error}",
   "settings.journalBackupRestore": "Restore",
+  "settings.journalBackupDelete": "Delete",
+  "settings.journalBackupDeleteConfirm":
+    "Delete this backup? This cannot be undone.",
+  "settings.journalBackupDeleteFail": "Delete failed: {error}",
+  "settings.journalBackupDeleted": "Backup deleted",
   "settings.journalBackupRestoreConfirm":
     "Replace current journal memos with this backup? Drift will snapshot the current journal first.",
   "settings.journalBackupRestoreFail": "Restore failed: {error}",
@@ -1214,7 +1220,8 @@ const ko: Dict = {
   "board.menu.openClaude": "Claude 열기",
   "board.menu.openClaude.ssh": "이 경로에서 Claude 열기는 로컬 터미널에서만 가능합니다",
   "board.menu.openClaude.noCwd": "작업 디렉터리를 알 수 없습니다",
-  "board.menu.gatherCwd": "같은 폴더 모으기",
+  "board.menu.gatherCwd": "모으기",
+  "board.menu.fitCwd": "여백 맞춰 보기",
   "board.gatherCwdPair": "같은 폴더 여백 맞춰 보기",
   "board.gatherCwdPair.tip":
     "연결된 터미널·Claude를 지금 보이는 위치에서 여백 맞춰 배치하고 뷰를 잠급니다",
@@ -1416,6 +1423,11 @@ const ko: Dict = {
   "settings.journalBackupDone": "저널을 백업했습니다",
   "settings.journalBackupFail": "백업 실패: {error}",
   "settings.journalBackupRestore": "복원",
+  "settings.journalBackupDelete": "삭제",
+  "settings.journalBackupDeleteConfirm":
+    "이 백업을 삭제할까요? 삭제한 백업은 되돌릴 수 없습니다.",
+  "settings.journalBackupDeleteFail": "삭제 실패: {error}",
+  "settings.journalBackupDeleted": "백업을 삭제했습니다",
   "settings.journalBackupRestoreConfirm":
     "현재 저널 메모를 이 백업으로 바꿀까요? 복원 전에 현재 저널을 한 번 더 스냅샷합니다.",
   "settings.journalBackupRestoreFail": "복원 실패: {error}",

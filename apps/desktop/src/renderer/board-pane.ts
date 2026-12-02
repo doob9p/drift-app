@@ -62,7 +62,8 @@ export type TerminalOverflowAction =
   | "open-claude"
   | "open-cursor"
   | "add-prompt"
-  | "gather-cwd";
+  | "gather-cwd"
+  | "fit-cwd";
 
 /** Overflow actions on Claude cards. */
 export type ClaudeOverflowAction = "send-to" | "worktree";
@@ -381,6 +382,11 @@ const TERMINAL_OVERFLOW_ITEMS: Array<{
     id: "open-claude",
     labelKey: "board.menu.openClaude",
     icon: icons.bot,
+  },
+  {
+    id: "fit-cwd",
+    labelKey: "board.menu.fitCwd",
+    icon: icons.tileFit,
   },
   {
     id: "gather-cwd",
@@ -891,11 +897,14 @@ export function createBoardPane(
       e.stopPropagation();
       const action = btn.dataset.action as TerminalOverflowAction | undefined;
       closeTerminalOverflowMenu();
-      if (action === "gather-cwd") {
+      if (action === "gather-cwd" || action === "fit-cwd") {
         const owner = cards.find(
           (c): c is TerminalCard => c.kind === "terminal" && c.tabId === tabId
         );
-        if (owner) gatherCwdLinkedRow(owner.id);
+        if (owner) {
+          if (action === "fit-cwd") gatherCwdPair(owner.id);
+          else gatherCwdLinkedRow(owner.id);
+        }
         return;
       }
       if (action === "add-prompt") {
@@ -2656,7 +2665,6 @@ export function createBoardPane(
         <span class="board-card-title"></span>
         <span class="board-card-broadcast-badge is-hidden" data-broadcast-badge aria-hidden="true"></span>
         <div class="board-card-actions">
-          <button type="button" class="icon ghost board-card-gather" data-cwd-gather data-i18n-title="board.gatherCwdPair" title="${t("board.gatherCwdPair.tip")}" aria-label="${t("board.gatherCwdPair")}">${icons.gatherPair(13)}</button>
           ${
             TERMINAL_OVERFLOW_ITEMS.length
               ? `<button type="button" class="icon ghost board-card-more" data-i18n-title="board.menu.more" title="${t("board.menu.more")}" aria-label="${t("board.menu.more")}" aria-haspopup="menu">${icons.more(13)}</button>`
@@ -2683,11 +2691,6 @@ export function createBoardPane(
       e.preventDefault();
       e.stopPropagation();
       handlers.onToggleBroadcastMember(card.tabId);
-    });
-    el.querySelector("[data-cwd-gather]")?.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      gatherCwdPair(card.id);
     });
     el.querySelector(".board-card-more")?.addEventListener("click", (e) => {
       e.preventDefault();
@@ -3004,6 +3007,14 @@ export function createBoardPane(
     menu.className = "board-overflow-menu";
     menu.setAttribute("role", "menu");
     menu.innerHTML = `
+      <button type="button" class="board-overflow-item" role="menuitem" data-action="cwd-fit">
+        <span class="board-overflow-ico" aria-hidden="true">${icons.tileFit(14)}</span>
+        <span class="board-overflow-label">${t("board.menu.fitCwd")}</span>
+      </button>
+      <button type="button" class="board-overflow-item" role="menuitem" data-action="cwd-gather">
+        <span class="board-overflow-ico" aria-hidden="true">${icons.gatherPair(14)}</span>
+        <span class="board-overflow-label">${t("board.menu.gatherCwd")}</span>
+      </button>
       <button type="button" class="board-overflow-item" role="menuitem" data-action="worktree">
         <span class="board-overflow-ico" aria-hidden="true">${icons.gitBranch(14)}</span>
         <span class="board-overflow-label">${t("claude.worktree")}</span>
@@ -3033,6 +3044,14 @@ export function createBoardPane(
       ) as HTMLElement | null;
       if (!btn?.dataset.action) return;
       closeTerminalOverflowMenu();
+      if (btn.dataset.action === "cwd-fit") {
+        gatherCwdPair(cardId);
+        return;
+      }
+      if (btn.dataset.action === "cwd-gather") {
+        gatherCwdLinkedRow(cardId);
+        return;
+      }
       handlers.onClaudeOverflowAction(
         cardId,
         btn.dataset.action as ClaudeOverflowAction
@@ -3069,7 +3088,6 @@ export function createBoardPane(
         <span class="claude-usage" data-claude-usage aria-live="polite"></span>
         <span class="board-card-status is-hidden" data-claude-status data-status="idle"></span>
         <div class="board-card-actions">
-          <button type="button" class="icon ghost board-card-gather" data-cwd-gather data-i18n-title="board.gatherCwdPair" title="${t("board.gatherCwdPair.tip")}" aria-label="${t("board.gatherCwdPair")}">${icons.gatherPair(13)}</button>
           <button type="button" class="icon ghost board-card-more" data-i18n-title="board.menu.more" title="${t("board.menu.more")}" aria-label="${t("board.menu.more")}" aria-haspopup="menu">${icons.more(13)}</button>
           <button type="button" class="icon ghost board-card-min" data-i18n-title="board.minimize" title="Minimize">${icons.chevronDown(12)}</button>
           <button type="button" class="icon ghost board-card-close" data-i18n-title="board.close" title="Close">×</button>
@@ -3226,11 +3244,6 @@ export function createBoardPane(
           openClaudeModelMenu(btn, live)
         )
     );
-    el.querySelector("[data-cwd-gather]")?.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      gatherCwdPair(card.id);
-    });
     el.querySelector(".board-card-more")!.addEventListener(
       "pointerdown",
       (e) => {

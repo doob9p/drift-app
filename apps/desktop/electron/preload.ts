@@ -783,6 +783,9 @@ export type DesktopApi = {
   restoreJournalBackup: (input: {
     path: string;
   }) => Promise<{ ok: true } | { error: string }>;
+  deleteJournalBackup: (input: {
+    path: string;
+  }) => Promise<{ ok: true } | { error: string }>;
   summarizeJournal: (
     input:
       | { mode: "note"; id: string }
@@ -1185,6 +1188,8 @@ const api: DesktopApi = {
   runJournalBackup: () => ipcRenderer.invoke("journal:backup-now"),
   restoreJournalBackup: (input) =>
     ipcRenderer.invoke("journal:backup-restore", input),
+  deleteJournalBackup: (input) =>
+    ipcRenderer.invoke("journal:backup-delete", input),
   summarizeJournal: (input) => ipcRenderer.invoke("journal:summarize", input),
   potomon: {
     state: () => ipcRenderer.invoke("potomon:state"),

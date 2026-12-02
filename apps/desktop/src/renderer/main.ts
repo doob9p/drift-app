@@ -9442,12 +9442,20 @@ async function refreshJournalBackupList(): Promise<void> {
       <span class="settings-backup-item-when">${escapeHtml(when)}</span>
       <span class="settings-backup-item-ver">${escapeHtml(ver)}</span>
     `;
+    const actions = document.createElement("span");
+    actions.className = "settings-backup-item-actions";
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "ghost settings-backup-restore";
     btn.dataset.path = entry.path;
     btn.textContent = t("settings.journalBackupRestore");
-    li.append(meta, btn);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "ghost settings-backup-delete";
+    del.dataset.path = entry.path;
+    del.textContent = t("settings.journalBackupDelete");
+    actions.append(btn, del);
+    li.append(meta, actions);
     list.append(li);
   }
 }
@@ -9573,6 +9581,41 @@ els.btnBackupNow.onclick = () => {
 };
 
 els.settingsBackupList.onclick = (e) => {
+  const delBtn = (e.target as HTMLElement).closest<HTMLButtonElement>(
+    "button.settings-backup-delete"
+  );
+  if (delBtn) {
+    const delPath = delBtn.dataset.path?.trim();
+    if (!delPath) return;
+    void (async () => {
+      const ok = await askFsConfirm({
+        title: t("settings.journalBackupDelete"),
+        body: t("settings.journalBackupDeleteConfirm"),
+        okLabel: t("settings.journalBackupDelete"),
+        cancelLabel: t("files.dialogCancel"),
+        danger: true,
+      });
+      if (!ok) return;
+      delBtn.disabled = true;
+      try {
+        const result = await api.deleteJournalBackup({ path: delPath });
+        if ("error" in result) {
+          showToast(
+            t("settings.journalBackupDeleteFail", { error: result.error }),
+            "error"
+          );
+          return;
+        }
+        await refreshJournalBackupList();
+        showToast(t("settings.journalBackupDeleted"), "info");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      } finally {
+        delBtn.disabled = false;
+      }
+    })();
+    return;
+  }
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(
     "button.settings-backup-restore"
   );

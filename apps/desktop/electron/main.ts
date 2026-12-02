@@ -94,6 +94,7 @@ import {
   detectJournalBackupCandidates,
   listJournalBackups,
   restoreJournalBackup,
+  deleteJournalBackup,
   shouldRunScheduledJournalBackup,
 } from "./journal-backup";
 import { runClaudePrint } from "./claude-print";
@@ -3583,6 +3584,15 @@ function registerIpc(): void {
         backupRoot: appSettings.journalBackupPath,
       });
     }
+  );
+
+  ipcMain.handle(
+    "journal:backup-delete",
+    async (_e, input?: { path?: string }) =>
+      deleteJournalBackup({
+        snapshotPath: typeof input?.path === "string" ? input.path : "",
+        backupRoot: appSettings.journalBackupPath,
+      })
   );
 
   ipcMain.handle("journal:list", async () => listJournalNotes());

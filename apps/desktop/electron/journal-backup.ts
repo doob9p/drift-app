@@ -218,6 +218,29 @@ export async function restoreJournalBackup(opts: {
   }
 }
 
+/** Delete one snapshot. Only direct children of the backup root named drift-journal-* are removable. */
+export async function deleteJournalBackup(opts: {
+  snapshotPath: string;
+  backupRoot?: string | null;
+}): Promise<{ ok: true } | { error: string }> {
+  const snap = path.resolve(opts.snapshotPath?.trim() || "");
+  const root = opts.backupRoot?.trim() ? path.resolve(opts.backupRoot.trim()) : "";
+  if (!snap || !root) return { error: "not_found" };
+  if (
+    path.dirname(snap) !== root ||
+    !path.basename(snap).startsWith("drift-journal-")
+  ) {
+    return { error: "invalid_backup" };
+  }
+  if (!existsSync(snap)) return { error: "not_found" };
+  try {
+    await rm(snap, { recursive: true, force: true });
+    return { ok: true };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export function shouldRunScheduledJournalBackup(lastAt: string | null | undefined): boolean {
   if (!lastAt) return true;
   const t = Date.parse(lastAt);

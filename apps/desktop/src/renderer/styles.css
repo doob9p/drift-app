@@ -2259,9 +2259,22 @@ body.is-resizing-col {
 .settings-backup-list {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0 0.35rem 0 0;
   display: grid;
   gap: 0.35rem;
+  max-height: min(260px, 36vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.settings-backup-item-actions {
+  display: flex;
+  gap: 0.3rem;
+  flex: 0 0 auto;
+}
+
+.settings-backup-delete {
+  color: var(--danger, #e06c75);
 }
 
 .settings-backup-item {
