@@ -12,6 +12,10 @@ export type TerminalCard = BoardCardBase & {
   tabId: string;
   minimized: boolean;
   title: string;
+  /** Last known local cwd — reopen shell here after quit. */
+  cwd?: string;
+  /** When set, this card was an SSH tab; reopen that session after quit. */
+  sshSessionId?: string;
 };
 
 /** Claude Code agent pane (PTY + session resume), distinct from plain terminals. */

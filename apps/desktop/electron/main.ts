@@ -296,10 +296,13 @@ function normalizeBoardSize(value: unknown): BoardSizeId {
   return "m";
 }
 
-function localPtyOpts(size?: { cols?: number; rows?: number }) {
+function localPtyOpts(size?: { cols?: number; rows?: number; cwd?: string }) {
+  const cwd =
+    typeof size?.cwd === "string" && size.cwd.trim() ? size.cwd.trim() : undefined;
   return {
     cols: size?.cols,
     rows: size?.rows,
+    cwd,
     shellKind:
       process.platform === "win32" ? appSettings.localShell : undefined,
   };
@@ -845,7 +848,14 @@ function buildApplicationMenu(): void {
         click: () => sendShortcut("broadcast-input"),
       },
       { type: "separator" },
-      { role: "reload" },
+      // Packaged: never reload — it orphans live PTYs and wipes xterm history.
+      // Dev builds keep Reload for Vite HMR / renderer iteration.
+      ...(!app.isPackaged
+        ? ([
+            { role: "reload" as const },
+            { role: "forceReload" as const },
+          ] as const)
+        : []),
       { role: "toggleDevTools" },
       { type: "separator" },
       { role: "togglefullscreen" },
@@ -963,6 +973,20 @@ function createWindow(): void {
 
   mainWindow.once("ready-to-show", () => {
     mainWindow?.show();
+  });
+
+  // Cmd/Ctrl+R and F5 still fire as browser reload even without the menu item.
+  mainWindow.webContents.on("before-input-event", (event, input) => {
+    if (!app.isPackaged) return;
+    if (input.type !== "keyDown") return;
+    const key = input.key.toLowerCase();
+    if (key === "f5") {
+      event.preventDefault();
+      return;
+    }
+    if ((input.meta || input.control) && key === "r") {
+      event.preventDefault();
+    }
   });
 
   // Allow mic for meeting recording (getUserMedia + SpeechRecognition).
@@ -1921,7 +1945,7 @@ function registerIpc(): void {
     "term:start-local",
     async (
       _e,
-      payload: { tabId: string; cols: number; rows: number }
+      payload: { tabId: string; cols: number; rows: number; cwd?: string }
     ) => {
       const tab = tabs.get(payload.tabId);
       if (!tab) return { error: "Tab not found" };
@@ -1929,10 +1953,15 @@ function registerIpc(): void {
       try {
         const cols = Math.max(2, Math.floor(payload.cols));
         const rows = Math.max(1, Math.floor(payload.rows));
-        const backend = createLocalPty(localPtyOpts({ cols, rows }));
+        const cwd =
+          typeof payload.cwd === "string" && payload.cwd.trim()
+            ? payload.cwd.trim()
+            : undefined;
+        const backend = createLocalPty(localPtyOpts({ cols, rows, cwd }));
         tab.backend = backend;
         tab.lastCols = cols;
         tab.lastRows = rows;
+        if (cwd) tab.lastCwd = cwd;
         attachBackend(tab.id, backend);
         return { ok: true as const };
       } catch (err) {

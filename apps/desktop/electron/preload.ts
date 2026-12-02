@@ -44,11 +44,12 @@ export type DesktopApi = {
   createLocalTab: () => Promise<{ tabId: string; title: string }>;
   startLocalPty: (
     tabId: string,
-    size: { cols: number; rows: number }
+    size: { cols: number; rows: number; cwd?: string }
   ) => Promise<{ ok: true } | { error: string }>;
   openLocal: (size?: {
     cols: number;
     rows: number;
+    cwd?: string;
   }) => Promise<{ tabId: string; title: string } | { error: string }>;
   openSsh: (
     sessionId: string,

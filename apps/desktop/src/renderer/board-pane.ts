@@ -402,7 +402,21 @@ export type BoardPane = {
     tabId: string;
     title: string;
     activate?: boolean;
+    cardId?: string;
+    cwd?: string;
+    sshSessionId?: string;
+    x?: number;
+    y?: number;
+    w?: number;
+    h?: number;
+    minimized?: boolean;
+    z?: number;
   }) => TerminalCard;
+  /** Stamp cwd / ssh session onto a live terminal card for quit→reopen. */
+  updateTerminalMeta: (
+    tabId: string,
+    patch: Partial<Pick<TerminalCard, "cwd" | "sshSessionId" | "title">>
+  ) => void;
   addClaude: (input: {
     tabId: string;
     title: string;
@@ -4407,32 +4421,64 @@ export function createBoardPane(
     getCards: () => cards,
     getFocus: () => focus,
     setFocus,
-    upsertTerminal({ tabId, title, activate = true }) {
+    upsertTerminal({
+      tabId,
+      title,
+      activate = true,
+      cardId,
+      cwd,
+      sshSessionId,
+      x,
+      y,
+      w,
+      h,
+      minimized,
+      z,
+    }) {
       let card = cards.find(
-        (c): c is TerminalCard => c.kind === "terminal" && c.tabId === tabId
+        (c): c is TerminalCard =>
+          c.kind === "terminal" &&
+          (c.tabId === tabId || (Boolean(cardId) && c.id === cardId))
       );
       if (!card) {
         const origin = cascadeOrigin(TERM_W, TERM_H);
         card = {
-          id: uid("term"),
+          id: cardId || uid("term"),
           kind: "terminal",
           tabId,
           title,
-          minimized: false,
-          x: origin.x,
-          y: origin.y,
-          w: TERM_W,
-          h: TERM_H,
-          z: nextZ(),
+          minimized: Boolean(minimized),
+          x: x ?? origin.x,
+          y: y ?? origin.y,
+          w: w ?? TERM_W,
+          h: h ?? TERM_H,
+          z: z ?? nextZ(),
+          cwd,
+          sshSessionId,
         };
         clampCardInWorld(card);
         cards = [...cards, card];
         mountCard(card);
       } else {
+        card.tabId = tabId;
         card.title = title;
+        if (cwd !== undefined) card.cwd = cwd || undefined;
+        if (sshSessionId !== undefined) {
+          card.sshSessionId = sshSessionId || undefined;
+        }
+        if (typeof x === "number") card.x = x;
+        if (typeof y === "number") card.y = y;
+        if (typeof w === "number") card.w = w;
+        if (typeof h === "number") card.h = h;
+        if (typeof minimized === "boolean") card.minimized = minimized;
+        if (typeof z === "number") card.z = z;
         const el = cardEls.get(card.id);
-        const titleEl = el?.querySelector(".board-card-title");
-        if (titleEl) titleEl.textContent = title;
+        if (el) {
+          el.dataset.tabId = tabId;
+          const titleEl = el.querySelector(".board-card-title");
+          if (titleEl) titleEl.textContent = title;
+          layoutCard(card);
+        }
         markMinimapDirty();
       }
       if (activate) {
@@ -4447,6 +4493,23 @@ export function createBoardPane(
       markMinimapDirty();
       schedulePersist();
       return card;
+    },
+    updateTerminalMeta(tabId, patch) {
+      const card = cards.find(
+        (c): c is TerminalCard => c.kind === "terminal" && c.tabId === tabId
+      );
+      if (!card) return;
+      if (patch.cwd !== undefined) card.cwd = patch.cwd || undefined;
+      if (patch.sshSessionId !== undefined) {
+        card.sshSessionId = patch.sshSessionId || undefined;
+      }
+      if (patch.title !== undefined) {
+        card.title = patch.title;
+        const el = cardEls.get(card.id);
+        const titleEl = el?.querySelector(".board-card-title");
+        if (titleEl) titleEl.textContent = patch.title;
+      }
+      schedulePersist();
     },
     addClaude({
       tabId,

@@ -3736,8 +3736,35 @@ function wirePromptComposer(cardId: string): void {
   };
 }
 
-function restoreSavedPrompts(saved: BoardPersistedState): void {
-  board.applyPersisted(saved, new Set(state.tabs.keys()));
+function remapPersistedTabIds(
+  saved: BoardPersistedState,
+  tabIdMap: Map<string, string>
+): BoardPersistedState {
+  if (tabIdMap.size === 0) return saved;
+  return {
+    ...saved,
+    cards: saved.cards.map((c) => {
+      if (c.kind === "prompt") {
+        const next = tabIdMap.get(c.tabId);
+        return next ? { ...c, tabId: next } : c;
+      }
+      if (c.kind === "artifact" && c.sourceTabId) {
+        const next = tabIdMap.get(c.sourceTabId);
+        return next ? { ...c, sourceTabId: next } : c;
+      }
+      return c;
+    }),
+  };
+}
+
+function restoreSavedPrompts(
+  saved: BoardPersistedState,
+  tabIdMap: Map<string, string> = new Map()
+): void {
+  board.applyPersisted(
+    remapPersistedTabIds(saved, tabIdMap),
+    new Set(state.tabs.keys())
+  );
   for (const card of board.getCards()) {
     if (card.kind !== "prompt") continue;
     attachPromptCard(card);
@@ -3750,6 +3777,49 @@ function restoreSavedPrompts(saved: BoardPersistedState): void {
     if (card.kind !== "journal") continue;
     void hydrateJournalCard(card.id);
   }
+}
+
+/**
+ * Reopen terminal cards after quit. Processes die with the app — we spawn
+ * fresh shells (same cwd / SSH session) in the saved layout.
+ * Returns oldTabId → newTabId for remapping prompts/artifacts.
+ */
+async function restoreSavedTerminals(
+  saved: BoardPersistedState
+): Promise<Map<string, string>> {
+  const tabIdMap = new Map<string, string>();
+  const terminals = saved.cards
+    .filter((c): c is TerminalCard => c.kind === "terminal")
+    .sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+  for (const raw of terminals) {
+    const layout = {
+      x: raw.x,
+      y: raw.y,
+      w: raw.w,
+      h: raw.h,
+      minimized: raw.minimized,
+      z: raw.z,
+    };
+    let newTabId: string | null = null;
+    if (raw.sshSessionId?.trim()) {
+      newTabId = await openSsh(raw.sshSessionId.trim(), {
+        title: raw.title,
+        cardId: raw.id,
+        layout,
+        activate: false,
+      });
+    } else {
+      newTabId = await openLocal({
+        cwd: raw.cwd?.trim() || undefined,
+        title: raw.title,
+        cardId: raw.id,
+        layout,
+        activate: false,
+      });
+    }
+    if (newTabId) tabIdMap.set(raw.tabId, newTabId);
+  }
+  return tabIdMap;
 }
 
 function attachPromptCard(card: PromptCard): void {
@@ -6291,9 +6361,31 @@ function closeTerminalFind(tabId: string, focusTerm = true): void {
 function mountTabView(
   tabId: string,
   title: string,
-  kind: "local" | "ssh"
+  kind: "local" | "ssh",
+  opts?: {
+    activate?: boolean;
+    cardId?: string;
+    cwd?: string;
+    sshSessionId?: string;
+    layout?: Partial<
+      Pick<TerminalCard, "x" | "y" | "w" | "h" | "minimized" | "z">
+    >;
+  }
 ): TabView {
-  board.upsertTerminal({ tabId, title, activate: true });
+  board.upsertTerminal({
+    tabId,
+    title,
+    activate: opts?.activate !== false,
+    cardId: opts?.cardId,
+    cwd: opts?.cwd,
+    sshSessionId: opts?.sshSessionId,
+    x: opts?.layout?.x,
+    y: opts?.layout?.y,
+    w: opts?.layout?.w,
+    h: opts?.layout?.h,
+    minimized: opts?.layout?.minimized,
+    z: opts?.layout?.z,
+  });
   const host = board.getTerminalHost(tabId);
   if (!host) throw new Error("Terminal host missing");
   const el = document.createElement("div");
@@ -7153,13 +7245,27 @@ async function waitFrames(n: number): Promise<void> {
   }
 }
 
-async function openLocal(): Promise<void> {
+async function openLocal(opts?: {
+  cwd?: string;
+  title?: string;
+  cardId?: string;
+  layout?: Partial<
+    Pick<TerminalCard, "x" | "y" | "w" | "h" | "minimized" | "z">
+  >;
+  activate?: boolean;
+}): Promise<string | null> {
   try {
     if (activeNav === "meetings") setNav("sessions");
     await ensureTermFont();
     const created = await api.createLocalTab();
-    const view = mountTabView(created.tabId, created.title, "local");
-    board.refreshTitles(created.tabId, created.title);
+    const title = opts?.title || created.title;
+    const view = mountTabView(created.tabId, title, "local", {
+      activate: opts?.activate !== false,
+      cardId: opts?.cardId,
+      cwd: opts?.cwd,
+      layout: opts?.layout,
+    });
+    board.refreshTitles(created.tabId, title);
     // Fit the real tab xterm, then start the PTY at that exact size — no later SIGWINCH
     // before the first prompt (that was wiping agnoster on the first long wrap).
     await waitFrames(2);
@@ -7172,18 +7278,25 @@ async function openLocal(): Promise<void> {
     view.sizeFreezeUntil = Date.now() + freezeMs;
     view.lastHostW = view.el.clientWidth;
     view.lastHostH = view.el.clientHeight;
-    const started = await api.startLocalPty(created.tabId, { cols, rows });
+    const started = await api.startLocalPty(created.tabId, {
+      cols,
+      rows,
+      cwd: opts?.cwd,
+    });
     if ("error" in started) {
       chat.addError(`Local PTY error: ${started.error}`);
       await closeTab(created.tabId, { force: true });
-      return;
+      return null;
     }
+    if (opts?.cwd) tabCwds.set(created.tabId, opts.cwd);
     scheduleOpenTerminalFitGuard(view, freezeMs);
     await api.readyTerminal(created.tabId);
+    return created.tabId;
   } catch (err) {
     chat.addError(
       `Local terminal failed: ${err instanceof Error ? err.message : String(err)}`
     );
+    return null;
   }
 }
 
@@ -7695,7 +7808,17 @@ async function handleClaudeOverflowAction(
   showToast(t("claude.sendTo.ok"), "info");
 }
 
-async function openSsh(sessionId: string): Promise<void> {
+async function openSsh(
+  sessionId: string,
+  opts?: {
+    title?: string;
+    cardId?: string;
+    layout?: Partial<
+      Pick<TerminalCard, "x" | "y" | "w" | "h" | "minimized" | "z">
+    >;
+    activate?: boolean;
+  }
+): Promise<string | null> {
   if (activeNav === "meetings") setNav("sessions");
   await ensureTermFont();
   await waitFrames(1);
@@ -7718,10 +7841,17 @@ async function openSsh(sessionId: string): Promise<void> {
   const res = await api.openSsh(sessionId, size);
   if ("error" in res) {
     chat.addError(`SSH error: ${res.error}`);
-    return;
+    return null;
   }
-  const view = mountTabView(res.tabId, res.title, "ssh");
-  board.refreshTitles(res.tabId, res.title);
+  const title = opts?.title || res.title;
+  const view = mountTabView(res.tabId, title, "ssh", {
+    activate: opts?.activate !== false,
+    cardId: opts?.cardId,
+    sshSessionId: sessionId,
+    layout: opts?.layout,
+  });
+  board.refreshTitles(res.tabId, title);
+  board.updateTerminalMeta(res.tabId, { sshSessionId: sessionId });
   view.lastCols = size.cols;
   view.lastRows = size.rows;
   const freezeMs = 2500;
@@ -7738,7 +7868,8 @@ async function openSsh(sessionId: string): Promise<void> {
     view.term.writeln(`\x1b[90mConnecting ssh ${res.label}…\x1b[0m`);
   }
   await api.readyTerminal(res.tabId);
-  setNav("files");
+  if (opts?.activate !== false) setNav("files");
+  return res.tabId;
 }
 
 /** Escape a path for the active local shell (zsh/bash or PowerShell). */
@@ -8619,6 +8750,9 @@ async function applyCwdToFiles(tabId: string, cwd: string): Promise<void> {
   const tab = state.tabs.get(tabId);
   if (!tab || !cwd) return;
   tabCwds.set(tabId, cwd);
+  if (tab.kind === "local") {
+    board.updateTerminalMeta(tabId, { cwd });
+  }
   invalidateMentionCache();
   if (state.activeTabId === tabId) updateStripPath();
   // Soft terminal↔Claude path links follow live cwd.
@@ -10334,8 +10468,13 @@ void (async () => {
     await new Promise<void>((r) => requestAnimationFrame(() => r()));
     board.setBoardSize(state.boardSize);
     await loadClaudeUsageCache();
-    await openLocal();
-    restoreSavedPrompts(savedBoard);
+    // Restore previous terminal cards (fresh shells in saved cwd/SSH layout).
+    // Only open a default local tab when the board had none.
+    const termTabIdMap = await restoreSavedTerminals(savedBoard);
+    if (termTabIdMap.size === 0) {
+      await openLocal();
+    }
+    restoreSavedPrompts(savedBoard, termTabIdMap);
     await restoreSavedClaude(savedBoard);
     applySnowOptionsToBoard();
     applyAutumnOptionsToBoard();
