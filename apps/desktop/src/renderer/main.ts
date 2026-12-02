@@ -4927,17 +4927,17 @@ board.root.addEventListener("board:refit-terminals", () => {
  * still be a few px wider than the mount. We use overflow-x:hidden, so that
  * shows up as the last column clipped mid-glyph — not a scrollbar.
  *
- * Viewport CSS keeps `scrollbar-width: thin` stable (no none→thin flip).
- * On Windows that thin bar still eats layout width; macOS/Linux overlay
- * scrollbars usually do not. Only reserve a real gutter where it matters —
- * over-reserving leaves a permanent empty strip on the right of Claude TUIs.
+ * FitAddon also subtracts `viewport.scrollBarWidth`. On macOS overlay
+ * scrollbars that value is often still ~15px even though layout is not
+ * stolen — Claude then lays out for fewer cols and leaves a fat empty
+ * strip on the right. Neutralize the bogus gutter, size to parent width,
+ * then shave only if the canvas actually overflows.
  *
  * Important: `.xterm-viewport` often grows with the screen, so scrollWidth ===
  * clientWidth even while the parent clips. Measure screen vs mount parent.
  * Never touch rows (scrollback).
  */
 function fitTerminalWithoutHScroll(tab: TabView): void {
-  tab.fit.fit();
   const termEl = tab.term.element;
   const parent = termEl?.parentElement;
   if (!termEl || !parent) return;
@@ -4945,24 +4945,33 @@ function fitTerminalWithoutHScroll(tab: TabView): void {
   const core = (
     tab.term as unknown as {
       _core?: {
+        viewport?: { scrollBarWidth?: number };
         _renderService?: { dimensions?: { css?: { cell?: { width?: number } } } };
       };
     }
   )._core;
+
+  // Overlay scrollbars (macOS/Linux) don't consume layout width. Windows thin
+  // classic bars do — keep a small reservation there only.
+  if (core?.viewport) {
+    core.viewport.scrollBarWidth = api.platform === "win32" ? 10 : 0;
+  }
+
+  tab.fit.fit();
+
   const cellW = core?._renderService?.dimensions?.css?.cell?.width ?? 0;
-  // Subpixel/canvas rounding slack. Classic thin scrollbar only on Windows.
-  const hSlackPx = 4;
-  const scrollbarGutterPx = api.platform === "win32" ? 10 : 0;
-  const usableW = Math.max(0, parent.clientWidth - hSlackPx - scrollbarGutterPx);
-  if (cellW > 0) {
-    const maxCols = Math.max(2, Math.floor(usableW / cellW));
-    if (tab.term.cols > maxCols) {
-      tab.term.resize(maxCols, tab.term.rows);
+  const parentW = parent.clientWidth;
+  // Tiny DPR/canvas slack only — do not leave a permanent empty column strip.
+  const hSlackPx = 2;
+  if (cellW > 0 && parentW > 0) {
+    const targetCols = Math.max(2, Math.floor((parentW - hSlackPx) / cellW));
+    if (tab.term.cols !== targetCols) {
+      tab.term.resize(targetCols, tab.term.rows);
     }
   }
 
   let guard = 0;
-  while (tab.term.cols > 2 && guard++ < 12) {
+  while (tab.term.cols > 2 && guard++ < 16) {
     const screen = termEl.querySelector(".xterm-screen") as HTMLElement | null;
     const used = Math.max(
       screen?.offsetWidth ?? 0,
@@ -4970,8 +4979,7 @@ function fitTerminalWithoutHScroll(tab: TabView): void {
       termEl.offsetWidth
     );
     // Layout sizes only (offset/client) — getBoundingClientRect breaks under board zoom.
-    // Keep one extra px so DPR rounding cannot paint past overflow:hidden.
-    if (used <= usableW) break;
+    if (used <= parentW) break;
     tab.term.resize(tab.term.cols - 1, tab.term.rows);
   }
 }
