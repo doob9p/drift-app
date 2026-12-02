@@ -175,7 +175,15 @@ function remasureTermMetrics(term: Terminal): void {
     term as unknown as {
       _core?: {
         _charSizeService?: { measure?: () => void };
-        _renderService?: { clear?: () => void };
+        _renderService?: {
+          clear?: () => void;
+          _renderer?: {
+            value?: {
+              _widthCache?: { clear?: () => void };
+              _setDefaultSpacing?: () => void;
+            };
+          };
+        };
       };
     }
   )._core;
@@ -184,12 +192,34 @@ function remasureTermMetrics(term: Terminal): void {
   } catch {
     /* ignore */
   }
+  // The DOM renderer caches each glyph's measured width and pads it to the
+  // cell grid with letter-spacing. It only clears that cache when the base
+  // cell size changes — so a Hangul glyph first measured before the CJK face
+  // loaded keeps a wrong width forever and pushes the row past the right edge
+  // (last column clipped). Clear it explicitly once fonts are in.
+  try {
+    const renderer = core?._renderService?._renderer?.value;
+    renderer?._widthCache?.clear?.();
+    renderer?._setDefaultSpacing?.();
+  } catch {
+    /* other renderer / internals changed */
+  }
   try {
     term.refresh(0, Math.max(0, term.rows - 1));
   } catch {
     /* disposed */
   }
 }
+
+/** Fonts that finish loading later invalidate cached glyph widths everywhere. */
+let termFontRemeasureTimer: number | undefined;
+document.fonts?.addEventListener?.("loadingdone", () => {
+  if (termFontRemeasureTimer != null) window.clearTimeout(termFontRemeasureTimer);
+  termFontRemeasureTimer = window.setTimeout(() => {
+    termFontRemeasureTimer = undefined;
+    for (const tab of state.tabs.values()) remasureTermMetrics(tab.term);
+  }, 120);
+});
 
 const splashStartedAt = performance.now();
 const SPLASH_MIN_MS = 700;
@@ -6482,6 +6512,7 @@ function mountTabView(
   wireTerminalScrollbar(el, term);
   remasureTermMetrics(term);
   window.setTimeout(() => remasureTermMetrics(term), 300);
+  window.setTimeout(() => remasureTermMetrics(term), 1500);
 
   term.onData((data) => {
     void api.writeTerminal(tabId, data);
@@ -7409,6 +7440,7 @@ function mountClaudeTabView(
   remasureTermMetrics(term);
   // Late CJK face swap after first paint — one more measure once fonts settle.
   window.setTimeout(() => remasureTermMetrics(term), 300);
+  window.setTimeout(() => remasureTermMetrics(term), 1500);
 
   term.onData((data) => {
     void api.writeTerminal(tabId, data);
