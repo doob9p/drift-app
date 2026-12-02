@@ -629,6 +629,57 @@ const ARTIFACT_W = 380;
 const ARTIFACT_H = 440;
 const JOURNAL_W = 420;
 const JOURNAL_H = 520;
+/**
+ * Injected into each web card page (no preload / no Node in guests). Reports
+ * trackpad horizontal swipes and mouse back/forward buttons to the card via
+ * console messages prefixed with __drift_nav__. A swipe is ignored when the
+ * page handles the wheel itself or something under the pointer can still
+ * scroll horizontally in that direction (carousels, wide tables, maps).
+ */
+const WEB_NAV_JS = `(() => {
+  if (window.__driftNav) return;
+  window.__driftNav = true;
+  const send = (o) => console.debug('__drift_nav__' + JSON.stringify(o));
+  const canScrollX = (start, dir) => {
+    const room = (el) => dir < 0 ? el.scrollLeft > 0 : el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    let el = start instanceof Element ? start : null;
+    while (el && el !== document.documentElement && el !== document.body) {
+      const st = getComputedStyle(el);
+      if (/(auto|scroll)/.test(st.overflowX) && el.scrollWidth > el.clientWidth + 1 && room(el)) return true;
+      el = el.parentElement;
+    }
+    const se = document.scrollingElement;
+    return !!se && se.scrollWidth > se.clientWidth + 1 && room(se);
+  };
+  let acc = 0, active = false, blocked = false, idle = 0, last = 0;
+  const finish = () => {
+    if (active && !blocked) send({ t: 'end', acc });
+    active = false; blocked = false; acc = 0;
+  };
+  window.addEventListener('wheel', (e) => {
+    if (e.ctrlKey) return;
+    clearTimeout(idle);
+    idle = setTimeout(finish, 180);
+    if (!active) {
+      const ax = Math.abs(e.deltaX), ay = Math.abs(e.deltaY);
+      if (ax < 2 || ax < ay * 1.3) return;
+      active = true; acc = 0;
+      blocked = e.defaultPrevented || canScrollX(e.target, e.deltaX);
+    }
+    if (blocked) return;
+    acc += e.deltaX;
+    const now = performance.now();
+    if (now - last > 30) { last = now; send({ t: 'move', acc }); }
+  }, { passive: true });
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 3) send({ t: 'back' });
+    else if (e.button === 4) send({ t: 'forward' });
+  }, true);
+})()`;
+
+/** Horizontal swipe distance (px of wheel delta) that commits back/forward. */
+const WEB_SWIPE_THRESHOLD = /Windows/i.test(navigator.userAgent) ? 220 : 140;
+
 /** What the Claude cursor is doing, shown as a small badge next to it. */
 export type WebAiBadge =
   | { kind: "typing" }
@@ -4252,6 +4303,7 @@ export function createBoardPane(
     canGoBack: () => boolean;
     canGoForward: () => boolean;
     setZoomFactor: (factor: number) => void;
+    executeJavaScript: (code: string) => Promise<unknown>;
     getWebContentsId: () => number;
   };
 
@@ -4313,6 +4365,7 @@ export function createBoardPane(
           <span class="board-web-ai-badge" hidden></span>
         </div>
         <div class="board-web-ai-scan" aria-hidden="true"></div>
+        <div class="board-web-swipe" hidden aria-hidden="true"></div>
         <div class="board-web-error" hidden>
           <p class="board-web-error-msg"></p>
           <button type="button" class="ghost board-web-retry">${t("board.web.retry")}</button>
@@ -4452,6 +4505,81 @@ export function createBoardPane(
       }
       rememberZoom(factor);
     };
+    // Back/forward like a browser: trackpad swipe, mouse side buttons.
+    const swipeEl = el.querySelector(".board-web-swipe") as HTMLElement;
+    let swipeSide: "back" | "forward" | null = null;
+    let swipeHideTimer: number | undefined;
+    const canGo = (dir: "back" | "forward"): boolean => {
+      try {
+        return dir === "back" ? view.canGoBack() : view.canGoForward();
+      } catch {
+        return false;
+      }
+    };
+    const goHistory = (dir: "back" | "forward"): void => {
+      if (!canGo(dir)) return;
+      if (dir === "back") view.goBack();
+      else view.goForward();
+    };
+    const hideSwipe = (): void => {
+      if (swipeHideTimer != null) window.clearTimeout(swipeHideTimer);
+      swipeHideTimer = undefined;
+      swipeEl.hidden = true;
+      swipeSide = null;
+    };
+    const showSwipe = (acc: number): void => {
+      const side = acc < 0 ? "back" : "forward";
+      if (side !== swipeSide) {
+        swipeSide = side;
+        swipeEl.dataset.side = side;
+        swipeEl.innerHTML = side === "back" ? icons.arrowLeft(16) : icons.arrowRight(16);
+      }
+      const able = canGo(side);
+      const p = Math.min(1, Math.abs(acc) / WEB_SWIPE_THRESHOLD);
+      swipeEl.hidden = false;
+      swipeEl.style.setProperty("--p", String(p));
+      swipeEl.classList.toggle("is-disabled", !able);
+      swipeEl.classList.toggle("is-ready", able && p >= 1);
+      // Fallback if the end message never arrives (page navigated mid-gesture).
+      if (swipeHideTimer != null) window.clearTimeout(swipeHideTimer);
+      swipeHideTimer = window.setTimeout(hideSwipe, 700);
+    };
+    view.addEventListener("console-message", (e) => {
+      const msg = (e as unknown as { message?: string }).message || "";
+      if (!msg.startsWith("__drift_nav__")) return;
+      let data: { t?: string; acc?: number };
+      try {
+        data = JSON.parse(msg.slice("__drift_nav__".length));
+      } catch {
+        return;
+      }
+      if (data.t === "move") {
+        showSwipe(Number(data.acc) || 0);
+      } else if (data.t === "end") {
+        const acc = Number(data.acc) || 0;
+        hideSwipe();
+        if (Math.abs(acc) >= WEB_SWIPE_THRESHOLD) goHistory(acc < 0 ? "back" : "forward");
+      } else if (data.t === "back" || data.t === "forward") {
+        goHistory(data.t);
+      }
+    });
+    view.addEventListener("dom-ready", () => {
+      view.executeJavaScript(WEB_NAV_JS).catch(() => undefined);
+    });
+    // Same history keys when the card chrome (not the page) has focus.
+    el.addEventListener("keydown", (e) => {
+      const isMac = /Mac/i.test(navigator.platform);
+      const back = isMac
+        ? e.metaKey && !e.altKey && e.key === "["
+        : e.altKey && !e.ctrlKey && e.key === "ArrowLeft";
+      const forward = isMac
+        ? e.metaKey && !e.altKey && e.key === "]"
+        : e.altKey && !e.ctrlKey && e.key === "ArrowRight";
+      if (!back && !forward) return;
+      e.preventDefault();
+      goHistory(back ? "back" : "forward");
+    });
+
     view.addEventListener("dom-ready", () => {
       if (card.zoom) {
         try {

@@ -10164,6 +10164,44 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 .board-card-web .board-web-body {
   position: relative;
 }
+/* Swipe back/forward indicator (Chrome-style edge arrow). */
+.board-card-web .board-web-swipe {
+  --p: 0;
+  position: absolute;
+  top: 50%;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-top: -20px;
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--text-2);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  pointer-events: none;
+  opacity: calc(0.35 + var(--p) * 0.65);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.board-card-web .board-web-swipe[hidden] {
+  display: none;
+}
+.board-card-web .board-web-swipe[data-side="back"] {
+  left: 8px;
+  transform: translateX(calc(-48px + var(--p) * 48px));
+}
+.board-card-web .board-web-swipe[data-side="forward"] {
+  right: 8px;
+  transform: translateX(calc(48px - var(--p) * 48px));
+}
+.board-card-web .board-web-swipe.is-ready {
+  background: var(--accent);
+  color: #fff;
+}
+.board-card-web .board-web-swipe.is-disabled {
+  opacity: 0.3;
+}
+
 /* Claude web control */
 .board-card-web .board-card-web-ai.is-active {
   color: #d97757;

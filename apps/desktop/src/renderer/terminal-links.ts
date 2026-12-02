@@ -165,8 +165,25 @@ class FilePathLinkProvider implements ILinkProvider {
       callback(undefined);
       return;
     }
-    // translateToString(true) trims right; fine for path tails.
-    const text = line.translateToString(true);
+    // Build the line text cell by cell, remembering which terminal column each
+    // UTF-16 unit came from. Wide glyphs (Hangul, CJK, emoji) take 2 cells, so a
+    // plain string index would shift the link range left by one per wide char.
+    const cols: number[] = [];
+    const widths: number[] = [];
+    let text = "";
+    for (let x = 0; x < line.length; x++) {
+      const cell = line.getCell(x);
+      if (!cell) break;
+      const width = cell.getWidth();
+      if (width === 0) continue; // trailing half of a wide glyph
+      const chars = cell.getChars() || " ";
+      for (let i = 0; i < chars.length; i++) {
+        cols.push(x);
+        widths.push(width);
+      }
+      text += chars;
+    }
+    text = text.replace(/\s+$/, "");
     const rex = new RegExp(FILE_PATH_REGEX.source, "g");
     const links: ILink[] = [];
     let match: RegExpExecArray | null;
@@ -177,19 +194,25 @@ class FilePathLinkProvider implements ILinkProvider {
       // Skip if the match is only punctuation noise
       if (matched.length < 3) continue;
 
-      let startX = match.index + 1;
+      // 0-based string index where the path starts.
+      let startIdx = match.index;
       // When we matched a leading whitespace via non-capturing, adjust:
       if (!match[1] && /^[\s(\["']/.test(match[0]) && match[0].length > matched.length) {
-        startX = match.index + (match[0].length - matched.length) + 1;
+        startIdx = match.index + (match[0].length - matched.length);
       }
       // For group-1 relative matches, find actual index of the path in the line
       if (match[1]) {
         const idx = text.indexOf(match[1], match.index);
-        if (idx >= 0) startX = idx + 1;
+        if (idx >= 0) startIdx = idx;
+      }
+      const endIdx = startIdx + matched.length - 1;
+      if (endIdx < startIdx || cols[startIdx] == null || cols[endIdx] == null) {
+        continue;
       }
 
-      const endX = startX + matched.length - 1;
-      if (endX < startX) continue;
+      // xterm ranges are 1-based, inclusive, in cells.
+      const startX = cols[startIdx]! + 1;
+      const endX = cols[endIdx]! + widths[endIdx]!;
 
       links.push({
         range: {

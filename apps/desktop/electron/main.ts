@@ -1022,7 +1022,22 @@ function createWindow(): void {
       // Page zoom keys while focus is inside a web card's page (Cmd/Ctrl + = - 0).
       contents.on("before-input-event", (event, input) => {
         if (input.type !== "keyDown") return;
-        const mod = process.platform === "darwin" ? input.meta : input.control;
+        // Browser history keys: Cmd+[ / Cmd+] (macOS), Alt+← / Alt+→ (Windows/Linux).
+        const isMac = process.platform === "darwin";
+        const navBack = isMac
+          ? input.meta && !input.alt && input.key === "["
+          : input.alt && !input.control && input.key === "ArrowLeft";
+        const navForward = isMac
+          ? input.meta && !input.alt && input.key === "]"
+          : input.alt && !input.control && input.key === "ArrowRight";
+        if (navBack || navForward) {
+          event.preventDefault();
+          const history = contents.navigationHistory;
+          if (navBack && history.canGoBack()) history.goBack();
+          if (navForward && history.canGoForward()) history.goForward();
+          return;
+        }
+        const mod = isMac ? input.meta : input.control;
         if (!mod || input.alt) return;
         let next: number;
         if (input.key === "=" || input.key === "+") {
