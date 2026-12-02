@@ -930,6 +930,17 @@ function buildApplicationMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+/** Browser-style page zoom steps for board web cards. */
+const WEB_ZOOM_LEVELS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+
+function stepWebZoom(current: number, dir: 1 | -1): number {
+  if (dir > 0) {
+    return WEB_ZOOM_LEVELS.find((l) => l > current + 0.001) ?? WEB_ZOOM_LEVELS[WEB_ZOOM_LEVELS.length - 1];
+  }
+  const lower = [...WEB_ZOOM_LEVELS].reverse().find((l) => l < current - 0.001);
+  return lower ?? WEB_ZOOM_LEVELS[0];
+}
+
 function createWindow(): void {
   const icon = loadAppIcon();
   // Match renderer --chrome so the caption overlay blends with the titlebar.
@@ -937,6 +948,30 @@ function createWindow(): void {
   const chromeFg = "#8b95a1";
   // Guard <webview> guests used by board web cards: no preload, no Node, http(s) only.
   app.on("web-contents-created", (_event, contents) => {
+    // Page zoom keys while focus is inside a web card's page (Cmd/Ctrl + = - 0).
+    if (contents.getType() === "webview") {
+      contents.on("before-input-event", (event, input) => {
+        if (input.type !== "keyDown") return;
+        const mod = process.platform === "darwin" ? input.meta : input.control;
+        if (!mod || input.alt) return;
+        let next: number;
+        if (input.key === "=" || input.key === "+") {
+          next = stepWebZoom(contents.getZoomFactor(), 1);
+        } else if (input.key === "-" || input.key === "_") {
+          next = stepWebZoom(contents.getZoomFactor(), -1);
+        } else if (input.key === "0") {
+          next = 1;
+        } else {
+          return;
+        }
+        event.preventDefault();
+        contents.setZoomFactor(next);
+        mainWindow?.webContents.send("web:zoom", {
+          webContentsId: contents.id,
+          factor: next,
+        });
+      });
+    }
     contents.on("will-attach-webview", (event, webPreferences, params) => {
       delete webPreferences.preload;
       webPreferences.nodeIntegration = false;

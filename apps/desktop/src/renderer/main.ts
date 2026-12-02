@@ -5035,6 +5035,10 @@ board.root.addEventListener("board:refit-terminals", () => {
   scheduleBoardTerminalRefit();
 });
 
+api.onWebZoom(({ webContentsId, factor }) => {
+  board.applyWebZoom(webContentsId, factor);
+});
+
 type TermCore = {
   viewport?: { scrollBarWidth?: number };
   _renderService?: { dimensions?: { css?: { cell?: { width?: number } } } };

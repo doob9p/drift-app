@@ -497,6 +497,11 @@ export type DesktopApi = {
     }) => void
   ) => () => void;
 
+  /** Page zoom changed inside a board web card (keyboard in the guest page). */
+  onWebZoom: (
+    cb: (payload: { webContentsId: number; factor: number }) => void
+  ) => () => void;
+
   getAppVersion: () => Promise<{ version: string; packaged: boolean }>;
   checkForUpdate: () => Promise<
     | {
@@ -1110,6 +1115,14 @@ const api: DesktopApi = {
     ) => cb(payload);
     ipcRenderer.on("fs:transfer-progress", listener);
     return () => ipcRenderer.removeListener("fs:transfer-progress", listener);
+  },
+  onWebZoom: (cb) => {
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      payload: { webContentsId: number; factor: number }
+    ) => cb(payload);
+    ipcRenderer.on("web:zoom", listener);
+    return () => ipcRenderer.removeListener("web:zoom", listener);
   },
 
   getAppVersion: () => ipcRenderer.invoke("updater:get-version"),

@@ -10088,7 +10088,8 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   overflow: hidden;
 }
 .board-card-web .board-web-view {
-  display: block;
+  /* Electron needs display:flex on <webview> so its inner frame fills the box. */
+  display: flex;
   width: 100%;
   height: 100%;
   border: 0;
@@ -10127,6 +10128,21 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 }
 .board-card-web .board-web-address:focus {
   border-color: var(--accent);
+}
+.board-card-web .board-web-zoom {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 0.45rem;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.board-card-web .board-web-zoom[hidden] {
+  display: none;
 }
 .board-card-web .board-web-progress {
   position: relative;

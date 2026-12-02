@@ -515,6 +515,8 @@ export type BoardPane = {
   findJournalByNoteId: (noteId: string) => JournalCard | undefined;
   /** Open (or focus) a live web card for a URL. */
   addWeb: (url: string, opts?: { sourceCardId?: string }) => WebCard;
+  /** Reflect a page zoom change made inside a web card guest (keyboard). */
+  applyWebZoom: (webContentsId: number, factor: number) => void;
   updateFlowCard: (
     cardId: string,
     patch: Partial<
@@ -601,6 +603,17 @@ const ARTIFACT_W = 380;
 const ARTIFACT_H = 440;
 const JOURNAL_W = 420;
 const JOURNAL_H = 520;
+/** Browser-style page zoom steps for web cards (kept in sync with main). */
+const WEB_ZOOM_LEVELS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+
+function stepWebZoom(current: number, dir: 1 | -1): number {
+  if (dir > 0) {
+    return WEB_ZOOM_LEVELS.find((l) => l > current + 0.001) ?? WEB_ZOOM_LEVELS[WEB_ZOOM_LEVELS.length - 1];
+  }
+  const lower = [...WEB_ZOOM_LEVELS].reverse().find((l) => l < current - 0.001);
+  return lower ?? WEB_ZOOM_LEVELS[0];
+}
+
 const WEB_W = 640;
 const WEB_H = 460;
 const CHIP_W = 200;
@@ -800,6 +813,11 @@ export function createBoardPane(
   let focus: BoardFocus = null;
   let zCounter = 1;
   const cardEls = new Map<string, HTMLElement>();
+  /** Web card id → its webview + a hook to reflect zoom changed in the guest. */
+  const webZoomSync = new Map<
+    string,
+    { view: { getWebContentsId: () => number; isConnected: boolean }; apply: (f: number) => void }
+  >();
   const journalEditors = new Map<string, JournalEditorController>();
   let camera: BoardCamera = { x: 0, y: 0, zoom: 1 };
   let boardSizeId: BoardSizeId = "m";
@@ -4146,6 +4164,8 @@ export function createBoardPane(
     goForward: () => void;
     canGoBack: () => boolean;
     canGoForward: () => boolean;
+    setZoomFactor: (factor: number) => void;
+    getWebContentsId: () => number;
   };
 
   /** Address bar input → URL. Bare words go to a web search, like a browser. */
@@ -4177,6 +4197,7 @@ export function createBoardPane(
         <button type="button" class="icon ghost board-web-forward" title="${t("board.web.forward")}" aria-label="${t("board.web.forward")}" disabled>${icons.arrowRight(13)}</button>
         <button type="button" class="icon ghost board-web-reload" title="${t("board.web.reload")}" aria-label="${t("board.web.reload")}">${icons.refresh(12)}</button>
         <input type="text" class="board-web-address" spellcheck="false" autocomplete="off" placeholder="${t("board.web.address")}" aria-label="${t("board.web.address")}" />
+        <button type="button" class="ghost board-web-zoom" title="${t("board.web.zoomReset")}" aria-label="${t("board.web.zoomReset")}" hidden>100%</button>
         <button type="button" class="icon ghost board-card-web-external" title="${t("board.web.external")}" aria-label="${t("board.web.external")}">${icons.externalLink(12)}</button>
       </div>
       <div class="board-web-progress" aria-hidden="true"></div>
@@ -4308,11 +4329,59 @@ export function createBoardPane(
       hideError();
       view.reload();
     });
-    // Cmd/Ctrl+L focuses the address bar (when the card chrome has focus).
+    // Page zoom (like a browser). The chip shows only when not 100%.
+    const zoomBtn = el.querySelector(".board-web-zoom") as HTMLButtonElement;
+    const showZoom = (factor: number): void => {
+      const pct = Math.round(factor * 100);
+      zoomBtn.textContent = `${pct}%`;
+      zoomBtn.hidden = pct === 100;
+    };
+    const rememberZoom = (factor: number): void => {
+      card.zoom = Math.abs(factor - 1) < 0.001 ? undefined : factor;
+      showZoom(factor);
+      schedulePersist();
+    };
+    const setZoom = (factor: number): void => {
+      try {
+        view.setZoomFactor(factor);
+      } catch {
+        /* guest not ready yet; dom-ready re-applies card.zoom */
+      }
+      rememberZoom(factor);
+    };
+    view.addEventListener("dom-ready", () => {
+      if (card.zoom) {
+        try {
+          view.setZoomFactor(card.zoom);
+        } catch {
+          /* ignore */
+        }
+      }
+      showZoom(card.zoom ?? 1);
+    });
+    zoomBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setZoom(1);
+    });
+    webZoomSync.set(card.id, { view, apply: rememberZoom });
+    showZoom(card.zoom ?? 1);
+
+    // Card chrome shortcuts: Cmd/Ctrl+L address bar, Cmd/Ctrl + = - 0 zoom.
     el.addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "l") {
         e.preventDefault();
         address.focus();
+      } else if (key === "=" || key === "+") {
+        e.preventDefault();
+        setZoom(stepWebZoom(card.zoom ?? 1, 1));
+      } else if (key === "-" || key === "_") {
+        e.preventDefault();
+        setZoom(stepWebZoom(card.zoom ?? 1, -1));
+      } else if (key === "0") {
+        e.preventDefault();
+        setZoom(1);
       }
     });
 
@@ -5469,6 +5538,21 @@ export function createBoardPane(
     },
     addWeb(url, opts) {
       return openWebCard(url, opts);
+    },
+    applyWebZoom(webContentsId, factor) {
+      for (const entry of webZoomSync.values()) {
+        if (!entry.view.isConnected) continue;
+        let id = -1;
+        try {
+          id = entry.view.getWebContentsId();
+        } catch {
+          continue;
+        }
+        if (id === webContentsId) {
+          entry.apply(factor);
+          return;
+        }
+      }
     },
     addJournal(input) {
       const existing = cards.find(

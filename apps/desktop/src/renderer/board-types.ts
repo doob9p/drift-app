@@ -206,6 +206,8 @@ export type WebCard = BoardCardBase & {
   minimized?: boolean;
   /** Terminal/Claude card the URL was opened from (draws a soft link). */
   sourceCardId?: string;
+  /** Page zoom factor (1 = 100%); omitted when 100%. */
+  zoom?: number;
 };
 
 export type BoardCard =
