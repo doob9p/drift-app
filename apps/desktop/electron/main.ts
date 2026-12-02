@@ -5,6 +5,8 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  net,
+  protocol,
   safeStorage,
   dialog,
   session,
@@ -69,13 +71,20 @@ import {
   type MeetingStatus,
 } from "./meetings";
 import {
+  createJournalFolder,
   createJournalNote,
+  deleteJournalFolder,
   deleteJournalNote,
   getJournalNote,
+  listJournalFolders,
   listJournalMemosInRange,
   listJournalNotes,
+  listJournalNotesByIds,
   localDateKey,
   localWeekRange,
+  renameJournalFolder,
+  resolveJournalMediaPath,
+  saveJournalAsset,
   saveJournalNote,
   upsertJournalSummary,
 } from "./journal";
@@ -3308,6 +3317,18 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("journal:list", async () => listJournalNotes());
+  ipcMain.handle("journal:folders-list", async () => listJournalFolders());
+  ipcMain.handle("journal:folder-create", async (_e, name: string) =>
+    createJournalFolder(name)
+  );
+  ipcMain.handle(
+    "journal:folder-rename",
+    async (_e, input: { id: string; name: string }) =>
+      renameJournalFolder(input.id, input.name)
+  );
+  ipcMain.handle("journal:folder-delete", async (_e, id: string) =>
+    deleteJournalFolder(id)
+  );
 
   ipcMain.handle(
     "journal:create",
@@ -3317,7 +3338,8 @@ function registerIpc(): void {
         title?: string;
         date?: string;
         kind?: "memo" | "summary";
-        range?: "day" | "week";
+        range?: "day" | "week" | "selected";
+        folderId?: string | null;
         body?: string;
       }
     ) => createJournalNote(input)
@@ -3329,7 +3351,13 @@ function registerIpc(): void {
     "journal:save",
     async (
       _e,
-      input: { id: string; title?: string; date?: string; body?: string }
+      input: {
+        id: string;
+        title?: string;
+        date?: string;
+        body?: string;
+        folderId?: string | null;
+      }
     ) => {
       const { id, ...patch } = input;
       return saveJournalNote(id, patch);
@@ -3341,19 +3369,39 @@ function registerIpc(): void {
   );
 
   ipcMain.handle(
+    "journal:save-asset",
+    async (
+      _e,
+      input: {
+        noteId: string;
+        mime: string;
+        dataBase64: string;
+        name?: string;
+      }
+    ) =>
+      saveJournalAsset(input.noteId, {
+        mime: input.mime,
+        dataBase64: input.dataBase64,
+        name: input.name,
+      })
+  );
+
+  ipcMain.handle(
     "journal:summarize",
     async (
       _e,
       input:
         | { mode: "note"; id: string }
+        | { mode: "selected"; ids: string[] }
         | { mode: "day"; date?: string }
         | { mode: "week"; date?: string }
     ) => {
       const locale = appSettings.locale;
       let prompt = "";
       let summaryDate = localDateKey();
-      let summaryRange: "day" | "week" = "day";
+      let summaryRange: "day" | "week" | "selected" = "day";
       let summaryTitle = "";
+      let summaryFolderId: string | null | undefined;
 
       if (input.mode === "note") {
         const note = await getJournalNote(input.id);
@@ -3362,6 +3410,7 @@ function registerIpc(): void {
         if (!body) return { error: "no_content" };
         summaryDate = note.meta.date;
         summaryRange = "day";
+        summaryFolderId = note.meta.folderId ?? null;
         summaryTitle =
           locale === "ko"
             ? `요약 · ${note.meta.title}`
@@ -3395,6 +3444,55 @@ function registerIpc(): void {
                 "Include:",
                 "- One-line overview",
                 "- Key points",
+                "- Follow-ups / todos",
+                "- Open questions",
+              ].join("\n");
+      } else if (input.mode === "selected") {
+        const ids = Array.isArray(input.ids) ? input.ids : [];
+        const notes = await listJournalNotesByIds(ids);
+        const withBody = notes.filter((n) => n.body.trim());
+        if (!withBody.length) return { error: "no_content" };
+        summaryDate = localDateKey();
+        summaryRange = "selected";
+        const folderIds = new Set(
+          withBody.map((n) => n.meta.folderId || "").filter(Boolean)
+        );
+        summaryFolderId =
+          folderIds.size === 1 ? [...folderIds][0] || null : null;
+        const n = withBody.length;
+        summaryTitle =
+          locale === "ko"
+            ? `선택 요약 · ${n}개`
+            : `Selection summary · ${n}`;
+        const bundle = withBody
+          .map(
+            (note) =>
+              `## ${note.meta.date} · ${note.meta.title}\n\n${note.body.trim()}`
+          )
+          .join("\n\n---\n\n");
+        prompt =
+          locale === "ko"
+            ? [
+                "선택한 업무 메모들을 한국어로 요약하세요.",
+                "마크다운만 출력하세요. 도구를 쓰지 마세요.",
+                "",
+                bundle,
+                "",
+                "포함할 내용:",
+                "- 한 줄 개요",
+                "- 메모별/테마별 핵심",
+                "- 할 일 / 후속",
+                "- 미결 사항",
+              ].join("\n")
+            : [
+                "Summarize the selected work memos.",
+                "Reply with markdown only. Do not use tools.",
+                "",
+                bundle,
+                "",
+                "Include:",
+                "- One-line overview",
+                "- Key points by memo/theme",
                 "- Follow-ups / todos",
                 "- Open questions",
               ].join("\n");
@@ -3493,15 +3591,13 @@ function registerIpc(): void {
       const summary = printed.text.trim();
       if (!summary) return { error: "empty" };
 
-      if (input.mode === "note") {
-        // Single-memo summary becomes its own summary note (openable on board).
-        const note = await getJournalNote(input.id);
-        const date = note?.meta.date || summaryDate;
+      if (input.mode === "note" || input.mode === "selected") {
         const saved = await createJournalNote({
           title: summaryTitle,
-          date,
+          date: summaryDate,
           kind: "summary",
-          range: "day",
+          range: summaryRange,
+          folderId: summaryFolderId ?? null,
           body: summary,
         });
         return { ok: true as const, note: saved };
@@ -3509,7 +3605,7 @@ function registerIpc(): void {
 
       const saved = await upsertJournalSummary({
         date: summaryDate,
-        range: summaryRange,
+        range: summaryRange as "day" | "week",
         title: summaryTitle,
         body: summary,
       });
@@ -3546,6 +3642,19 @@ function configureWinOpenSsh(): void {
   setWinOpenSshDir(dir);
 }
 
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: "drift-journal",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      bypassCSP: true,
+      stream: true,
+    },
+  },
+]);
+
 app.whenReady().then(async () => {
   const icon = loadAppIcon();
   const iconPath = existsSync(brandAsset("icon.png"))
@@ -3560,6 +3669,21 @@ app.whenReady().then(async () => {
   if (process.platform === "darwin" && icon) {
     app.dock?.setIcon(icon);
   }
+
+  protocol.handle("drift-journal", (request) => {
+    try {
+      const url = new URL(request.url);
+      const noteId = decodeURIComponent(url.hostname || "");
+      const rel = decodeURIComponent(url.pathname || "").replace(/^\/+/, "");
+      const abs = resolveJournalMediaPath(noteId, rel);
+      if (!abs || !existsSync(abs)) {
+        return new Response("Not found", { status: 404 });
+      }
+      return net.fetch(`file://${abs}`);
+    } catch {
+      return new Response("Bad request", { status: 400 });
+    }
+  });
 
   configureWinOpenSsh();
   sessionStore = new SessionStore(dataDir());

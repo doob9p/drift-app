@@ -49,6 +49,11 @@ import type {
 import { basenamePath, renderArtifactHtml } from "./artifact-preview.js";
 import { renderMarkdown } from "./markdown.js";
 import { CURSOR_API_UI_ENABLED } from "./feature-flags.js";
+import {
+  mountJournalEditor,
+  type JournalEditorController,
+} from "./journal-editor.js";
+import { askFsText } from "./files-tree.js";
 
 /** Extensible overflow actions on each terminal card (⋯ menu). */
 export type TerminalOverflowAction =
@@ -77,6 +82,11 @@ export type BoardPaneHandlers = {
     cardId: string,
     patch: { title?: string; body?: string }
   ) => void;
+  /** Persist a pasted/dropped image under the note media folder. */
+  onJournalSaveAsset: (
+    noteId: string,
+    input: { mime: string; dataBase64: string; name?: string }
+  ) => Promise<{ ok: true; relativePath: string } | { error: string }>;
   onToggleMinimize: (cardId: string) => void;
   onPromptSend: (cardId: string) => void;
   onPromptInputKeydown: (cardId: string, e: KeyboardEvent) => void;
@@ -583,19 +593,20 @@ function cardScrollSurface(target: Element): HTMLElement | null {
   if (flowInspect instanceof HTMLElement) return flowInspect;
   const artifactBody = target.closest(".artifact-body");
   if (artifactBody instanceof HTMLElement) return artifactBody;
-  const journalEdit = target.closest(".journal-editor");
-  if (journalEdit instanceof HTMLElement) return journalEdit;
-  const journalPreview = target.closest(".journal-preview");
-  if (journalPreview instanceof HTMLElement) return journalPreview;
-  // Click/wheel landed on the body chrome — prefer the visible editor pane.
+  const journalEdit =
+    target.closest(".journal-editor") ||
+    target.closest(".ProseMirror.journal-prose");
+  if (journalEdit instanceof HTMLElement) {
+    const host = journalEdit.classList.contains("journal-editor")
+      ? journalEdit
+      : journalEdit.closest(".journal-editor");
+    if (host instanceof HTMLElement) return host;
+    return journalEdit;
+  }
   const journalBody = target.closest(".journal-body");
   if (journalBody instanceof HTMLElement) {
-    const editor = journalBody.querySelector(
-      ".journal-editor:not(.hidden)"
-    );
+    const editor = journalBody.querySelector(".journal-editor");
     if (editor instanceof HTMLElement) return editor;
-    const preview = journalBody.querySelector(".journal-preview");
-    if (preview instanceof HTMLElement) return preview;
   }
   const thread = target.closest(".board-prompt-thread");
   if (thread instanceof HTMLElement) return thread;
@@ -717,6 +728,7 @@ export function createBoardPane(
   let focus: BoardFocus = null;
   let zCounter = 1;
   const cardEls = new Map<string, HTMLElement>();
+  const journalEditors = new Map<string, JournalEditorController>();
   let camera: BoardCamera = { x: 0, y: 0, zoom: 1 };
   let spaceHeld = false;
   let panning = false;
@@ -3844,30 +3856,28 @@ export function createBoardPane(
     return el;
   }
 
-  function syncJournalPreview(el: HTMLElement, body: string): void {
-    const preview = el.querySelector(".journal-preview") as HTMLElement | null;
-    if (!preview) return;
-    const trimmed = body.trim();
-    preview.innerHTML = trimmed
-      ? renderMarkdown(body)
-      : `<span class="journal-placeholder">${escapeArtifactText(t("journal.placeholder"))}</span>`;
+  function focusJournalEditor(cardId: string): void {
+    journalEditors.get(cardId)?.focus();
   }
 
-  function focusJournalEditor(cardId: string): void {
-    const el = cardEls.get(cardId);
-    const editor = el?.querySelector(
-      ".journal-editor"
-    ) as HTMLTextAreaElement | null;
-    if (!editor || editor.classList.contains("hidden")) return;
-    requestAnimationFrame(() => {
-      editor.focus({ preventScroll: true });
-      const len = editor.value.length;
-      try {
-        editor.setSelectionRange(len, len);
-      } catch {
-        /* ignore */
-      }
+  async function openJournalTitleEditor(
+    card: JournalCard,
+    el: HTMLElement
+  ): Promise<void> {
+    const titleEl = el.querySelector(".journal-title") as HTMLElement | null;
+    if (!titleEl) return;
+    const next = await askFsText({
+      title: t("journal.editTitle"),
+      initial: card.title,
+      okLabel: t("journal.editTitle"),
+      cancelLabel: t("files.dialogCancel"),
     });
+    if (next == null) return;
+    const title = next.trim() || card.title;
+    card.title = title;
+    titleEl.textContent = title;
+    handlers.onJournalChange(card.id, { title });
+    markMinimapDirty();
   }
 
   function buildJournalCard(
@@ -3879,13 +3889,12 @@ export function createBoardPane(
     el.tabIndex = -1;
     el.dataset.cardId = card.id;
     el.dataset.noteId = card.noteId;
-    el.dataset.mode = "split";
     el.innerHTML = `
       <header class="board-card-head">
         <span class="board-card-ico" aria-hidden="true">${icons.notebook(13)}</span>
-        <input type="text" class="board-card-title-input journal-title" spellcheck="false" />
+        <span class="board-card-title journal-title"></span>
         <div class="board-card-actions">
-          <button type="button" class="icon ghost journal-mode-btn" data-mode-toggle data-i18n-title="journal.previewOnly" title="${t("journal.previewOnly")}" aria-label="${t("journal.previewOnly")}">${icons.eye(12)}</button>
+          <button type="button" class="icon ghost board-card-more" data-i18n-title="board.menu.more" title="${t("board.menu.more")}" aria-label="${t("board.menu.more")}" aria-haspopup="menu">${icons.more(13)}</button>
           <button type="button" class="icon ghost board-card-min" data-i18n-title="board.minimize" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
           <button type="button" class="icon ghost board-card-close" data-i18n-title="board.close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
         </div>
@@ -3895,15 +3904,12 @@ export function createBoardPane(
         <span class="journal-kind"></span>
       </div>
       <div class="board-card-body journal-body">
-        <textarea class="journal-editor" spellcheck="true" data-i18n-placeholder="journal.placeholder" placeholder="${t("journal.placeholder")}"></textarea>
-        <div class="journal-preview"></div>
+        <div class="journal-editor"></div>
       </div>
       ${CARD_RESIZE_EDGES_HTML}
     `;
-    const titleInput = el.querySelector(
-      ".journal-title"
-    ) as HTMLInputElement;
-    titleInput.value = card.title;
+    const titleEl = el.querySelector(".journal-title") as HTMLElement;
+    titleEl.textContent = card.title;
     const dateEl = el.querySelector(".journal-date") as HTMLElement;
     dateEl.textContent = card.date;
     const kindEl = el.querySelector(".journal-kind") as HTMLElement;
@@ -3911,72 +3917,61 @@ export function createBoardPane(
       card.noteKind === "summary"
         ? t("journal.kindSummary")
         : t("journal.kindMemo");
-    const editor = el.querySelector(".journal-editor") as HTMLTextAreaElement;
-    editor.value = initialBody;
-    syncJournalPreview(el, initialBody);
-
-    const modeBtn = el.querySelector(
-      "[data-mode-toggle]"
-    ) as HTMLButtonElement;
-    const preview = el.querySelector(".journal-preview") as HTMLElement;
-
-    const setMode = (mode: "split" | "preview") => {
-      el.dataset.mode = mode;
-      const previewOnly = mode === "preview";
-      editor.classList.toggle("hidden", previewOnly);
-      preview.classList.toggle("is-solo", previewOnly);
-      modeBtn.innerHTML = previewOnly ? icons.pencil(12) : icons.eye(12);
-      const label = previewOnly
-        ? t("journal.edit")
-        : t("journal.previewOnly");
-      modeBtn.title = label;
-      modeBtn.setAttribute("aria-label", label);
-      syncJournalPreview(el, editor.value);
-      if (!previewOnly) focusJournalEditor(card.id);
-    };
-
-    modeBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      setMode(el.dataset.mode === "preview" ? "split" : "preview");
-    });
+    const host = el.querySelector(".journal-editor") as HTMLElement;
 
     let saveTimer: number | undefined;
-    const scheduleSave = () => {
-      window.clearTimeout(saveTimer);
-      saveTimer = window.setTimeout(() => {
-        handlers.onJournalChange(card.id, {
-          title: titleInput.value,
-          body: editor.value,
-        });
-      }, 400);
-    };
-    titleInput.addEventListener("input", () => {
-      const live = cards.find(
-        (c): c is JournalCard => c.kind === "journal" && c.id === card.id
-      );
-      if (live) live.title = titleInput.value;
-      scheduleSave();
-      markMinimapDirty();
+    const controller = mountJournalEditor(host, {
+      noteId: card.noteId,
+      initialMarkdown: initialBody,
+      onChange: (body) => {
+        window.clearTimeout(saveTimer);
+        saveTimer = window.setTimeout(() => {
+          handlers.onJournalChange(card.id, { body });
+        }, 400);
+      },
+      saveAsset: (input) => handlers.onJournalSaveAsset(card.noteId, input),
     });
-    titleInput.addEventListener("keydown", (e) => e.stopPropagation());
-    editor.addEventListener("input", () => {
-      scheduleSave();
-      syncJournalPreview(el, editor.value);
-    });
-    editor.addEventListener("keydown", (e) => {
+    journalEditors.set(card.id, controller);
+
+    el.querySelector(".board-card-more")!.addEventListener("click", (e) => {
       e.stopPropagation();
-      // Markdown indent — don't let Tab leave the editor for board chrome.
-      if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        const start = editor.selectionStart;
-        const end = editor.selectionEnd;
-        const insert = "  ";
-        editor.setRangeText(insert, start, end, "end");
-        editor.dispatchEvent(new Event("input", { bubbles: true }));
+      closeTerminalOverflowMenu();
+      const anchor = e.currentTarget as HTMLElement;
+      const menu = document.createElement("div");
+      menu.className = "board-overflow-menu";
+      menu.setAttribute("role", "menu");
+      menu.innerHTML = `
+        <button type="button" class="board-overflow-item" role="menuitem" data-action="edit-title">
+          <span class="board-overflow-ico" aria-hidden="true">${icons.pencil(14)}</span>
+          <span class="board-overflow-label">${t("journal.editTitle")}</span>
+        </button>`;
+      document.body.append(menu);
+      overflowMenuEl = menu;
+      const rect = anchor.getBoundingClientRect();
+      const mw = menu.offsetWidth;
+      let left = rect.right - mw;
+      let top = rect.bottom + 4;
+      left = Math.max(8, Math.min(left, window.innerWidth - mw - 8));
+      if (top + menu.offsetHeight > window.innerHeight - 8) {
+        top = Math.max(8, rect.top - menu.offsetHeight - 4);
       }
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+      menu.addEventListener("click", (ev) => {
+        const btn = (ev.target as HTMLElement).closest(
+          "[data-action]"
+        ) as HTMLButtonElement | null;
+        if (!btn) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeTerminalOverflowMenu();
+        if (btn.dataset.action === "edit-title") {
+          void openJournalTitleEditor(card, el);
+        }
+      });
+      document.addEventListener("pointerdown", onOverflowOutside, true);
+      document.addEventListener("keydown", onOverflowKeydown, true);
     });
-    // Keep IME / composition keys from bubbling to board Space/zoom handlers.
-    editor.addEventListener("keyup", (e) => e.stopPropagation());
 
     el.addEventListener("mousedown", (e) => {
       if (spaceHeld) return;
@@ -3984,10 +3979,7 @@ export function createBoardPane(
       if (target.closest("button")) return;
       bringToFront(card.id);
       setFocus({ kind: "journal", cardId: card.id });
-      if (
-        target.closest(".journal-body, .journal-preview") &&
-        !target.closest("textarea, input, a")
-      ) {
+      if (target.closest(".journal-body") && !target.closest("a")) {
         focusJournalEditor(card.id);
       }
     });
@@ -4044,6 +4036,11 @@ export function createBoardPane(
   }
 
   function removeCardEl(cardId: string): void {
+    const journal = journalEditors.get(cardId);
+    if (journal) {
+      journal.destroy();
+      journalEditors.delete(cardId);
+    }
     cardEls.get(cardId)?.remove();
     cardEls.delete(cardId);
     markMinimapDirty();
@@ -4812,10 +4809,8 @@ export function createBoardPane(
         if (input.noteKind) existing.noteKind = input.noteKind;
         const el = cardEls.get(existing.id);
         if (el) {
-          const titleInput = el.querySelector(
-            ".journal-title"
-          ) as HTMLInputElement | null;
-          if (titleInput && input.title) titleInput.value = input.title;
+          const titleEl = el.querySelector(".journal-title");
+          if (titleEl) titleEl.textContent = existing.title;
           const dateEl = el.querySelector(".journal-date");
           if (dateEl) dateEl.textContent = existing.date;
           const kindEl = el.querySelector(".journal-kind");
@@ -4826,13 +4821,7 @@ export function createBoardPane(
                 : t("journal.kindMemo");
           }
           if (input.body != null) {
-            const editor = el.querySelector(
-              ".journal-editor"
-            ) as HTMLTextAreaElement | null;
-            if (editor) {
-              editor.value = input.body;
-              syncJournalPreview(el, input.body);
-            }
+            journalEditors.get(existing.id)?.setMarkdown(input.body);
           }
         }
         bringToFront(existing.id);
@@ -4886,10 +4875,8 @@ export function createBoardPane(
       const el = cardEls.get(card.id);
       if (!el) return;
       if (content.title != null) {
-        const titleInput = el.querySelector(
-          ".journal-title"
-        ) as HTMLInputElement | null;
-        if (titleInput) titleInput.value = content.title;
+        const titleEl = el.querySelector(".journal-title");
+        if (titleEl) titleEl.textContent = content.title;
       }
       if (content.date != null) {
         const dateEl = el.querySelector(".journal-date");
@@ -4905,13 +4892,7 @@ export function createBoardPane(
         }
       }
       if (content.body != null) {
-        const editor = el.querySelector(
-          ".journal-editor"
-        ) as HTMLTextAreaElement | null;
-        if (editor) {
-          editor.value = content.body;
-          syncJournalPreview(el, content.body);
-        }
+        journalEditors.get(card.id)?.setMarkdown(content.body);
       }
       markMinimapDirty();
     },

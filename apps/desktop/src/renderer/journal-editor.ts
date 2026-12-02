@@ -1,0 +1,470 @@
+import { Editor, Extension, type Range } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import Image from "@tiptap/extension-image";
+import Placeholder from "@tiptap/extension-placeholder";
+import TaskList from "@tiptap/extension-task-list";
+import TaskItem from "@tiptap/extension-task-item";
+import Link from "@tiptap/extension-link";
+import Underline from "@tiptap/extension-underline";
+import { BubbleMenu } from "@tiptap/extension-bubble-menu";
+import { PluginKey } from "@tiptap/pm/state";
+import { Suggestion, type SuggestionProps } from "@tiptap/suggestion";
+import { marked } from "marked";
+import TurndownService from "turndown";
+import { t } from "./i18n.js";
+import { filesFromDataTransfer } from "./prompt-attachments.js";
+
+export type JournalEditorController = {
+  getMarkdown: () => string;
+  setMarkdown: (md: string) => void;
+  focus: () => void;
+  destroy: () => void;
+  getNoteId: () => string;
+};
+
+export type JournalEditorHandlers = {
+  noteId: string;
+  initialMarkdown?: string;
+  placeholder?: string;
+  onChange: (markdown: string) => void;
+  saveAsset: (input: {
+    mime: string;
+    dataBase64: string;
+    name?: string;
+  }) => Promise<{ ok: true; relativePath: string } | { error: string }>;
+  pickImage?: () => Promise<File | null>;
+};
+
+marked.setOptions({ gfm: true, breaks: true });
+
+const turndown = new TurndownService({
+  headingStyle: "atx",
+  codeBlockStyle: "fenced",
+  bulletListMarker: "-",
+});
+
+turndown.addRule("taskItem", {
+  filter: (node) =>
+    node.nodeName === "LI" &&
+    (node as HTMLElement).getAttribute("data-type") === "taskItem",
+  replacement: (content, node) => {
+    const checked =
+      (node as HTMLElement).getAttribute("data-checked") === "true" ||
+      Boolean((node as HTMLElement).querySelector("input[checked]"));
+    const text = content.replace(/^\s*\[[ xX]\]\s*/, "").trim();
+    return `- [${checked ? "x" : " "}] ${text}\n`;
+  },
+});
+
+export function mediaSrcForNote(noteId: string, relativePath: string): string {
+  const rel = relativePath.replace(/^\/+/, "");
+  return `drift-journal://${encodeURIComponent(noteId)}/${rel}`;
+}
+
+function prepMarkdownIn(noteId: string, md: string): string {
+  return md.replace(
+    /!\[([^\]]*)\]\((media\/[^)\s]+)\)/g,
+    (_m, alt: string, path: string) =>
+      `![${alt}](${mediaSrcForNote(noteId, path)})`
+  );
+}
+
+function prepMarkdownOut(noteId: string, md: string): string {
+  const enc = encodeURIComponent(noteId);
+  const re = new RegExp(
+    `drift-journal://(?:${enc}|${noteId})/(media/[^)\\s]+)`,
+    "g"
+  );
+  return md.replace(re, (_m, path: string) => path);
+}
+
+function mdToHtml(noteId: string, md: string): string {
+  const prepared = prepMarkdownIn(noteId, md || "");
+  return marked.parse(prepared, { async: false }) as string;
+}
+
+function htmlToMd(noteId: string, html: string): string {
+  const md = turndown.turndown(html || "");
+  return prepMarkdownOut(noteId, md);
+}
+
+async function fileToAssetPayload(file: File): Promise<{
+  mime: string;
+  dataBase64: string;
+  name: string;
+} | null> {
+  if (!file.type.startsWith("image/")) return null;
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+  return {
+    mime: file.type || "image/png",
+    dataBase64: btoa(bin),
+    name: file.name || "image.png",
+  };
+}
+
+type SlashItem = {
+  id: string;
+  title: string;
+  keywords: string;
+  run: (editor: Editor, range: Range) => void | Promise<void>;
+};
+
+function slashItems(
+  onPickImage: () => void | Promise<void>
+): SlashItem[] {
+  return [
+    {
+      id: "h1",
+      title: t("journal.slash.h1"),
+      keywords: "h1 heading title",
+      run: (editor, range) => {
+        editor.chain().focus().deleteRange(range).setHeading({ level: 1 }).run();
+      },
+    },
+    {
+      id: "h2",
+      title: t("journal.slash.h2"),
+      keywords: "h2 heading",
+      run: (editor, range) => {
+        editor.chain().focus().deleteRange(range).setHeading({ level: 2 }).run();
+      },
+    },
+    {
+      id: "h3",
+      title: t("journal.slash.h3"),
+      keywords: "h3 heading",
+      run: (editor, range) => {
+        editor.chain().focus().deleteRange(range).setHeading({ level: 3 }).run();
+      },
+    },
+    {
+      id: "bullet",
+      title: t("journal.slash.bullet"),
+      keywords: "bullet list ul",
+      run: (editor, range) => {
+        editor.chain().focus().deleteRange(range).toggleBulletList().run();
+      },
+    },
+    {
+      id: "ordered",
+      title: t("journal.slash.ordered"),
+      keywords: "numbered ordered ol",
+      run: (editor, range) => {
+        editor.chain().focus().deleteRange(range).toggleOrderedList().run();
+      },
+    },
+    {
+      id: "todo",
+      title: t("journal.slash.todo"),
+      keywords: "todo task checkbox",
+      run: (editor, range) => {
+        editor.chain().focus().deleteRange(range).toggleTaskList().run();
+      },
+    },
+    {
+      id: "quote",
+      title: t("journal.slash.quote"),
+      keywords: "quote blockquote",
+      run: (editor, range) => {
+        editor.chain().focus().deleteRange(range).toggleBlockquote().run();
+      },
+    },
+    {
+      id: "code",
+      title: t("journal.slash.code"),
+      keywords: "code block",
+      run: (editor, range) => {
+        editor.chain().focus().deleteRange(range).toggleCodeBlock().run();
+      },
+    },
+    {
+      id: "hr",
+      title: t("journal.slash.divider"),
+      keywords: "divider hr horizontal",
+      run: (editor, range) => {
+        editor.chain().focus().deleteRange(range).setHorizontalRule().run();
+      },
+    },
+    {
+      id: "image",
+      title: t("journal.slash.image"),
+      keywords: "image picture photo",
+      run: async (editor, range) => {
+        editor.chain().focus().deleteRange(range).run();
+        await onPickImage();
+      },
+    },
+  ];
+}
+
+function createSlashExtension(
+  getItems: () => SlashItem[]
+): Extension {
+  return Extension.create({
+    name: "journalSlash",
+    addProseMirrorPlugins() {
+      const editor = this.editor;
+      return [
+        Suggestion<SlashItem, SlashItem>({
+          editor,
+          char: "/",
+          pluginKey: new PluginKey("journalSlash"),
+          startOfLine: false,
+          allowSpaces: false,
+          items: ({ query }) => {
+            const q = query.toLowerCase().trim();
+            return getItems().filter(
+              (item) =>
+                !q ||
+                item.title.toLowerCase().includes(q) ||
+                item.keywords.includes(q)
+            );
+          },
+          command: ({ editor: ed, range, props }) => {
+            void props.run(ed, range);
+          },
+          render: () => {
+            let root: HTMLDivElement | null = null;
+            let unmount: (() => void) | null = null;
+            let selected = 0;
+            let latest: SuggestionProps<SlashItem, SlashItem> | null = null;
+
+            const paint = () => {
+              if (!root || !latest) return;
+              const items = latest.items;
+              selected = Math.max(0, Math.min(selected, items.length - 1));
+              root.innerHTML = items.length
+                ? items
+                    .map(
+                      (item, i) =>
+                        `<button type="button" class="journal-slash-item${i === selected ? " is-active" : ""}" data-i="${i}">${escapeHtml(item.title)}</button>`
+                    )
+                    .join("")
+                : `<div class="journal-slash-empty">${escapeHtml(t("journal.slash.empty"))}</div>`;
+              root.querySelectorAll("[data-i]").forEach((btn) => {
+                btn.addEventListener("mousedown", (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const i = Number((btn as HTMLElement).dataset.i);
+                  const item = items[i];
+                  if (item && latest) latest.command(item);
+                });
+              });
+            };
+
+            return {
+              onStart: (props) => {
+                latest = props;
+                selected = 0;
+                root = document.createElement("div");
+                root.className = "journal-slash-menu";
+                root.addEventListener("keydown", (e) => e.stopPropagation());
+                root.addEventListener("keyup", (e) => e.stopPropagation());
+                paint();
+                unmount = props.mount(root);
+              },
+              onUpdate: (props) => {
+                latest = props;
+                paint();
+              },
+              onKeyDown: ({ event }) => {
+                if (!latest) return false;
+                if (event.key === "ArrowDown") {
+                  selected += 1;
+                  paint();
+                  return true;
+                }
+                if (event.key === "ArrowUp") {
+                  selected -= 1;
+                  paint();
+                  return true;
+                }
+                if (event.key === "Enter") {
+                  const item = latest.items[selected];
+                  if (item) latest.command(item);
+                  return true;
+                }
+                if (event.key === "Escape") {
+                  return true;
+                }
+                return false;
+              },
+              onExit: () => {
+                unmount?.();
+                unmount = null;
+                root = null;
+                latest = null;
+              },
+            };
+          },
+        }),
+      ];
+    },
+  });
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function buildBubbleMenu(): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "journal-bubble-menu";
+  el.innerHTML = `
+    <button type="button" data-cmd="bold" title="Bold"><b>B</b></button>
+    <button type="button" data-cmd="italic" title="Italic"><i>I</i></button>
+    <button type="button" data-cmd="strike" title="Strike"><s>S</s></button>
+    <button type="button" data-cmd="code" title="Code">&lt;/&gt;</button>
+    <button type="button" data-cmd="underline" title="Underline"><u>U</u></button>
+    <button type="button" data-cmd="link" title="Link">Link</button>
+  `;
+  el.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  el.addEventListener("keydown", (e) => e.stopPropagation());
+  return el;
+}
+
+export function mountJournalEditor(
+  host: HTMLElement,
+  handlers: JournalEditorHandlers
+): JournalEditorController {
+  let noteId = handlers.noteId;
+  const bubbleEl = buildBubbleMenu();
+  document.body.append(bubbleEl);
+
+  const insertImageFile = async (file: File) => {
+    const payload = await fileToAssetPayload(file);
+    if (!payload) return;
+    const saved = await handlers.saveAsset(payload);
+    if (!("ok" in saved) || !saved.ok) return;
+    const src = mediaSrcForNote(noteId, saved.relativePath);
+    editor.chain().focus().setImage({ src, alt: file.name }).run();
+  };
+
+  const pickAndInsert = async () => {
+    if (handlers.pickImage) {
+      const file = await handlers.pickImage();
+      if (file) await insertImageFile(file);
+      return;
+    }
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (file) void insertImageFile(file);
+    };
+    input.click();
+  };
+
+  const items = () => slashItems(pickAndInsert);
+
+  const editor = new Editor({
+    element: host,
+    extensions: [
+      StarterKit.configure({
+        heading: { levels: [1, 2, 3] },
+      }),
+      Underline,
+      Link.configure({ openOnClick: false, autolink: true }),
+      Image.configure({ allowBase64: false }),
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      Placeholder.configure({
+        placeholder:
+          handlers.placeholder || t("journal.placeholder"),
+      }),
+      BubbleMenu.configure({
+        element: bubbleEl,
+      }),
+      createSlashExtension(items),
+    ],
+    content: mdToHtml(noteId, handlers.initialMarkdown || ""),
+    editorProps: {
+      attributes: {
+        class: "journal-prose",
+        spellcheck: "true",
+      },
+      handleDOMEvents: {
+        keydown: (_view, event) => {
+          event.stopPropagation();
+          return false;
+        },
+        keyup: (_view, event) => {
+          event.stopPropagation();
+          return false;
+        },
+      },
+      handlePaste: (_view, event) => {
+        const files = filesFromDataTransfer(event.clipboardData);
+        const images = files.filter((f) => f.type.startsWith("image/"));
+        if (!images.length) return false;
+        event.preventDefault();
+        void (async () => {
+          for (const file of images) await insertImageFile(file);
+        })();
+        return true;
+      },
+      handleDrop: (_view, event) => {
+        const files = filesFromDataTransfer(event.dataTransfer);
+        const images = files.filter((f) => f.type.startsWith("image/"));
+        if (!images.length) return false;
+        event.preventDefault();
+        void (async () => {
+          for (const file of images) await insertImageFile(file);
+        })();
+        return true;
+      },
+    },
+    onUpdate: ({ editor: ed }) => {
+      handlers.onChange(htmlToMd(noteId, ed.getHTML()));
+    },
+  });
+
+  bubbleEl.querySelectorAll("[data-cmd]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const cmd = (btn as HTMLElement).dataset.cmd;
+      if (cmd === "bold") editor.chain().focus().toggleBold().run();
+      if (cmd === "italic") editor.chain().focus().toggleItalic().run();
+      if (cmd === "strike") editor.chain().focus().toggleStrike().run();
+      if (cmd === "code") editor.chain().focus().toggleCode().run();
+      if (cmd === "underline") editor.chain().focus().toggleUnderline().run();
+      if (cmd === "link") {
+        const prev = editor.getAttributes("link").href as string | undefined;
+        const href = window.prompt(t("journal.linkPrompt"), prev || "https://");
+        if (href === null) return;
+        if (!href.trim()) {
+          editor.chain().focus().unsetLink().run();
+          return;
+        }
+        editor.chain().focus().setLink({ href: href.trim() }).run();
+      }
+    });
+  });
+
+  return {
+    getMarkdown: () => htmlToMd(noteId, editor.getHTML()),
+    setMarkdown: (md) => {
+      editor.commands.setContent(mdToHtml(noteId, md), { emitUpdate: false });
+    },
+    focus: () => {
+      requestAnimationFrame(() => editor.commands.focus("end"));
+    },
+    destroy: () => {
+      editor.destroy();
+      bubbleEl.remove();
+    },
+    getNoteId: () => noteId,
+  };
+}

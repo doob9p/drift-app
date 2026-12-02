@@ -11,8 +11,10 @@ export type JournalMeta = {
   /** Local calendar date YYYY-MM-DD */
   date: string;
   kind: JournalNoteKind;
-  /** For summary notes: day or week rollup. */
-  range?: "day" | "week";
+  /** For summary notes: day or week rollup / selection. */
+  range?: "day" | "week" | "selected";
+  /** Optional sidebar folder. */
+  folderId?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -22,12 +24,23 @@ export type JournalNote = {
   body: string;
 };
 
+export type JournalFolder = {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 function journalRoot(): string {
   return path.join(app.getPath("userData"), "drift", "journal");
 }
 
 function noteDir(id: string): string {
   return path.join(journalRoot(), id);
+}
+
+function foldersFile(): string {
+  return path.join(journalRoot(), "folders.json");
 }
 
 async function ensureRoot(): Promise<void> {
@@ -75,12 +88,32 @@ function defaultMemoTitle(date: string): string {
   return `Memo ${date}`;
 }
 
+function safeNoteId(id: string): string | null {
+  const t = id.trim();
+  if (!t || t.includes("/") || t.includes("\\") || t.includes("..")) return null;
+  return t;
+}
+
+export function resolveJournalMediaPath(
+  noteId: string,
+  relative: string
+): string | null {
+  const id = safeNoteId(noteId);
+  if (!id) return null;
+  const rel = relative.replace(/^\/+/, "").replace(/\\/g, "/");
+  if (!rel.startsWith("media/") || rel.includes("..")) return null;
+  const abs = path.resolve(noteDir(id), rel);
+  const root = path.resolve(noteDir(id), "media");
+  if (!abs.startsWith(root + path.sep) && abs !== root) return null;
+  return abs;
+}
+
 export async function listJournalNotes(): Promise<JournalMeta[]> {
   await ensureRoot();
   const ids = await readdir(journalRoot()).catch(() => [] as string[]);
   const items: JournalMeta[] = [];
   for (const id of ids) {
-    if (id.startsWith(".")) continue;
+    if (id.startsWith(".") || id === "folders.json") continue;
     const meta = await readJson<JournalMeta>(
       path.join(noteDir(id), "meta.json")
     );
@@ -94,11 +127,66 @@ export async function listJournalNotes(): Promise<JournalMeta[]> {
   return items;
 }
 
+export async function listJournalFolders(): Promise<JournalFolder[]> {
+  await ensureRoot();
+  const raw = await readJson<JournalFolder[]>(foldersFile());
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((f) => f && typeof f.id === "string" && typeof f.name === "string")
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function writeFolders(folders: JournalFolder[]): Promise<void> {
+  await ensureRoot();
+  await writeText(foldersFile(), JSON.stringify(folders, null, 2));
+}
+
+export async function createJournalFolder(name: string): Promise<JournalFolder> {
+  const trimmed = name.trim() || "Folder";
+  const folders = await listJournalFolders();
+  const now = new Date().toISOString();
+  const folder: JournalFolder = {
+    id: newId(),
+    name: trimmed,
+    createdAt: now,
+    updatedAt: now,
+  };
+  folders.push(folder);
+  await writeFolders(folders);
+  return folder;
+}
+
+export async function renameJournalFolder(
+  id: string,
+  name: string
+): Promise<JournalFolder | null> {
+  const folders = await listJournalFolders();
+  const hit = folders.find((f) => f.id === id);
+  if (!hit) return null;
+  hit.name = name.trim() || hit.name;
+  hit.updatedAt = new Date().toISOString();
+  await writeFolders(folders);
+  return hit;
+}
+
+export async function deleteJournalFolder(id: string): Promise<{ ok: true }> {
+  const folders = (await listJournalFolders()).filter((f) => f.id !== id);
+  await writeFolders(folders);
+  const notes = await listJournalNotes();
+  for (const meta of notes) {
+    if (meta.folderId === id) {
+      await saveJournalNote(meta.id, { folderId: null });
+    }
+  }
+  return { ok: true };
+}
+
 export async function createJournalNote(input?: {
   title?: string;
   date?: string;
   kind?: JournalNoteKind;
-  range?: "day" | "week";
+  range?: "day" | "week" | "selected";
+  folderId?: string | null;
   body?: string;
 }): Promise<JournalNote> {
   await ensureRoot();
@@ -115,11 +203,14 @@ export async function createJournalNote(input?: {
       (kind === "summary"
         ? input?.range === "week"
           ? `Week summary ${date}`
-          : `Day summary ${date}`
+          : input?.range === "selected"
+            ? `Selection summary ${date}`
+            : `Day summary ${date}`
         : defaultMemoTitle(date)),
     date,
     kind,
     range: kind === "summary" ? input?.range || "day" : undefined,
+    folderId: input?.folderId ?? null,
     createdAt: now,
     updatedAt: now,
   };
@@ -129,7 +220,9 @@ export async function createJournalNote(input?: {
 }
 
 export async function getJournalNote(id: string): Promise<JournalNote | null> {
-  const dir = noteDir(id);
+  const safe = safeNoteId(id);
+  if (!safe) return null;
+  const dir = noteDir(safe);
   const meta = await readJson<JournalMeta>(path.join(dir, "meta.json"));
   if (!meta) return null;
   return {
@@ -144,6 +237,7 @@ export async function saveJournalNote(
     title?: string;
     date?: string;
     body?: string;
+    folderId?: string | null;
   }
 ): Promise<JournalNote | null> {
   const current = await getJournalNote(id);
@@ -155,6 +249,9 @@ export async function saveJournalNote(
     date: patch.date?.trim() || current.meta.date,
     updatedAt: new Date().toISOString(),
   };
+  if ("folderId" in patch) {
+    meta.folderId = patch.folderId ?? null;
+  }
   if (patch.body != null) {
     await writeText(path.join(dir, "body.md"), patch.body);
   }
@@ -163,8 +260,41 @@ export async function saveJournalNote(
 }
 
 export async function deleteJournalNote(id: string): Promise<{ ok: true }> {
-  await rm(noteDir(id), { recursive: true, force: true });
+  const safe = safeNoteId(id);
+  if (safe) await rm(noteDir(safe), { recursive: true, force: true });
   return { ok: true };
+}
+
+const MIME_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+export async function saveJournalAsset(
+  noteId: string,
+  input: { mime: string; dataBase64: string; name?: string }
+): Promise<{ ok: true; relativePath: string } | { error: string }> {
+  const safe = safeNoteId(noteId);
+  if (!safe) return { error: "invalid_id" };
+  const note = await getJournalNote(safe);
+  if (!note) return { error: "not_found" };
+  const mime = (input.mime || "image/png").toLowerCase();
+  const ext = MIME_EXT[mime] || "bin";
+  const mediaDir = path.join(noteDir(safe), "media");
+  await mkdir(mediaDir, { recursive: true });
+  const fileName = `${newId()}.${ext}`;
+  const abs = path.join(mediaDir, fileName);
+  try {
+    await writeFile(abs, Buffer.from(input.dataBase64, "base64"));
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+  return { ok: true, relativePath: `media/${fileName}` };
 }
 
 /** Memos (not summary notes) whose date is in [from, to] inclusive. */
@@ -178,6 +308,17 @@ export async function listJournalMemosInRange(
     if (meta.kind !== "memo") continue;
     if (meta.date < from || meta.date > to) continue;
     const note = await getJournalNote(meta.id);
+    if (note) out.push(note);
+  }
+  return out;
+}
+
+export async function listJournalNotesByIds(
+  ids: string[]
+): Promise<JournalNote[]> {
+  const out: JournalNote[] = [];
+  for (const id of ids) {
+    const note = await getJournalNote(id);
     if (note) out.push(note);
   }
   return out;
@@ -224,3 +365,5 @@ export async function upsertJournalSummary(opts: {
     body: opts.body,
   });
 }
+
+export { journalRoot, noteDir };

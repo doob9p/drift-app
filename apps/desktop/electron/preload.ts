@@ -672,7 +672,8 @@ export type DesktopApi = {
       title: string;
       date: string;
       kind: "memo" | "summary";
-      range?: "day" | "week";
+      range?: "day" | "week" | "selected";
+      folderId?: string | null;
       createdAt: string;
       updatedAt: string;
     }>
@@ -681,7 +682,8 @@ export type DesktopApi = {
     title?: string;
     date?: string;
     kind?: "memo" | "summary";
-    range?: "day" | "week";
+    range?: "day" | "week" | "selected";
+    folderId?: string | null;
     body?: string;
   }) => Promise<{
     meta: {
@@ -689,7 +691,8 @@ export type DesktopApi = {
       title: string;
       date: string;
       kind: "memo" | "summary";
-      range?: "day" | "week";
+      range?: "day" | "week" | "selected";
+      folderId?: string | null;
       createdAt: string;
       updatedAt: string;
     };
@@ -701,7 +704,8 @@ export type DesktopApi = {
       title: string;
       date: string;
       kind: "memo" | "summary";
-      range?: "day" | "week";
+      range?: "day" | "week" | "selected";
+      folderId?: string | null;
       createdAt: string;
       updatedAt: string;
     };
@@ -712,22 +716,47 @@ export type DesktopApi = {
     title?: string;
     date?: string;
     body?: string;
+    folderId?: string | null;
   }) => Promise<{
     meta: {
       id: string;
       title: string;
       date: string;
       kind: "memo" | "summary";
-      range?: "day" | "week";
+      range?: "day" | "week" | "selected";
+      folderId?: string | null;
       createdAt: string;
       updatedAt: string;
     };
     body: string;
   } | null>;
   deleteJournalNote: (id: string) => Promise<{ ok: true }>;
+  listJournalFolders: () => Promise<
+    Array<{ id: string; name: string; createdAt: string; updatedAt: string }>
+  >;
+  createJournalFolder: (
+    name: string
+  ) => Promise<{ id: string; name: string; createdAt: string; updatedAt: string }>;
+  renameJournalFolder: (input: {
+    id: string;
+    name: string;
+  }) => Promise<{
+    id: string;
+    name: string;
+    createdAt: string;
+    updatedAt: string;
+  } | null>;
+  deleteJournalFolder: (id: string) => Promise<{ ok: true }>;
+  saveJournalAsset: (input: {
+    noteId: string;
+    mime: string;
+    dataBase64: string;
+    name?: string;
+  }) => Promise<{ ok: true; relativePath: string } | { error: string }>;
   summarizeJournal: (
     input:
       | { mode: "note"; id: string }
+      | { mode: "selected"; ids: string[] }
       | { mode: "day"; date?: string }
       | { mode: "week"; date?: string }
   ) => Promise<
@@ -739,13 +768,14 @@ export type DesktopApi = {
             title: string;
             date: string;
             kind: "memo" | "summary";
-            range?: "day" | "week";
+            range?: "day" | "week" | "selected";
+            folderId?: string | null;
             createdAt: string;
             updatedAt: string;
           };
           body: string;
         };
-        runId: string;
+        runId?: string;
       }
     | { error: string; runId?: string }
   >;
@@ -1106,6 +1136,13 @@ const api: DesktopApi = {
   getJournalNote: (id) => ipcRenderer.invoke("journal:get", id),
   saveJournalNote: (input) => ipcRenderer.invoke("journal:save", input),
   deleteJournalNote: (id) => ipcRenderer.invoke("journal:delete", id),
+  listJournalFolders: () => ipcRenderer.invoke("journal:folders-list"),
+  createJournalFolder: (name) =>
+    ipcRenderer.invoke("journal:folder-create", name),
+  renameJournalFolder: (input) =>
+    ipcRenderer.invoke("journal:folder-rename", input),
+  deleteJournalFolder: (id) => ipcRenderer.invoke("journal:folder-delete", id),
+  saveJournalAsset: (input) => ipcRenderer.invoke("journal:save-asset", input),
   summarizeJournal: (input) => ipcRenderer.invoke("journal:summarize", input),
   potomon: {
     state: () => ipcRenderer.invoke("potomon:state"),

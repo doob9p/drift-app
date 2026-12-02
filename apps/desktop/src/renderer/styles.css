@@ -4441,16 +4441,14 @@ body.is-resizing-col {
   padding: 0;
 }
 
-/* Same overlay scrollbar behavior as .terminal-host */
+/* Same overlay scrollbar behavior as .terminal-host.
+   Keep thin width stable (not none→thin on hover): flipping scrollbar-width
+   steals layout px and clips the last Claude/TUI column. Fit reserves this
+   gutter in fitTerminalWithoutHScroll. */
 .board-term-host .xterm-viewport {
-  scrollbar-width: none;
+  scrollbar-width: thin;
   /* Fit/NF subpixel slack — never show a horizontal bar inside the card. */
   overflow-x: hidden;
-}
-
-.board-term-host .term-can-scroll:hover .xterm-viewport,
-.board-term-host .term-scrolling .xterm-viewport {
-  scrollbar-width: thin;
 }
 
 .board-term-host .xterm-viewport::-webkit-scrollbar {
@@ -5098,15 +5096,10 @@ body.is-resizing-editor {
   padding: 0;
 }
 
-/* Overlay scrollbar: hidden unless content overflows and user hovers/scrolls. */
+/* Stable thin gutter — avoid none→thin width steal (same as .board-term-host). */
 .terminal-host .xterm-viewport {
-  scrollbar-width: none;
-  overflow-x: hidden;
-}
-
-.terminal-host .term-can-scroll:hover .xterm-viewport,
-.terminal-host .term-scrolling .xterm-viewport {
   scrollbar-width: thin;
+  overflow-x: hidden;
 }
 
 .terminal-host .xterm-viewport::-webkit-scrollbar {
@@ -7389,25 +7382,20 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   gap: 0.45rem;
 }
 
-.journal-tool-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.35rem;
-}
-
-.journal-tool-row .ghost {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.3rem;
-  height: 30px;
-  font-size: 0.72rem;
-}
-
-.journal-tool-row .ghost.is-busy,
+#btn-journal-select.is-busy,
 .journal-list-sum.is-busy {
   opacity: 0.55;
   cursor: wait;
+}
+
+#btn-journal-select.is-picking {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+#btn-journal-select.is-active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .journal-list-empty {
@@ -7424,7 +7412,7 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 .journal-list {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 0.55rem;
   padding: 0 0.55rem 1rem;
   overflow: auto;
   min-height: 0;
@@ -7435,19 +7423,20 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   align-items: baseline;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0 0.35rem 0.35rem;
+  padding: 0.2rem 0.35rem 0.25rem;
 }
 
 .journal-day-label {
-  font-size: 0.72rem;
-  font-weight: 650;
-  color: var(--text);
+  font-size: 0.68rem;
+  font-weight: 550;
+  color: var(--text-3);
 }
 
 .journal-day-key {
-  font-size: 0.65rem;
+  font-size: 0.62rem;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
+  opacity: 0.75;
 }
 
 .journal-day-list {
@@ -7456,39 +7445,207 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: 0.1rem;
 }
 
 .journal-list-item {
   display: grid;
-  grid-template-columns: 1fr auto auto;
-  align-items: stretch;
+  grid-template-columns: auto minmax(0, 1fr) 28px 28px 28px;
+  align-items: center;
   border-radius: 9px;
-  border: 1px solid transparent;
-  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
+  min-height: 34px;
+}
+
+.journal-list-item.is-dragging {
+  opacity: 0.45;
+}
+
+.journal-list-item.is-selected {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .journal-list-item.active {
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--panel-2));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .journal-list-item:hover {
-  border-color: color-mix(in srgb, var(--text) 14%, transparent);
+  background: var(--hover);
+}
+
+.journal-list-check,
+.journal-folder-check {
+  display: grid;
+  place-items: center;
+  width: 1.45rem;
+  flex-shrink: 0;
+  padding: 0 0.05rem 0 0.2rem;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.journal-list-item:hover .journal-list-check,
+.journal-list.is-selecting .journal-list-check,
+.journal-folder-head:hover .journal-folder-check,
+.journal-unfiled-head:hover .journal-folder-check,
+.journal-list.is-selecting .journal-folder-check {
+  opacity: 1;
+}
+
+.journal-list-check input,
+.journal-folder-check input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.journal-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.journal-folder-head,
+.journal-unfiled-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+  min-width: 0;
+  padding: 0.28rem 0.35rem;
+  border-radius: 9px;
+}
+
+.journal-folder-head:hover,
+.journal-folder-head:focus-within,
+.journal-unfiled-head:hover,
+.journal-unfiled-head:focus-within {
+  background: var(--elevated);
+}
+
+.journal-folder.is-active-folder > .journal-folder-head {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.journal-folder-head.is-drop-target,
+.journal-unfiled-head.is-drop-target {
+  background: color-mix(in srgb, var(--accent) 18%, var(--elevated));
+  outline: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.journal-folder-head:hover,
+.journal-folder-head:focus-within {
+  padding-right: 3.4rem;
+}
+
+.journal-folder-toggle {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.journal-folder.is-collapsed .journal-folder-toggle {
+  transform: rotate(-90deg);
+}
+
+.journal-folder-name {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0.15rem 0.1rem;
+}
+
+.journal-folder-count {
+  flex: 0 0 auto;
+  font-size: 0.65rem;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  padding-right: 0.15rem;
+}
+
+.journal-folder-actions {
+  position: absolute;
+  right: 0.2rem;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.05rem;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--elevated) 28%,
+    var(--elevated) 100%
+  );
+  padding-left: 0.4rem;
+}
+
+.journal-folder-head:hover .journal-folder-actions,
+.journal-folder-head:focus-within .journal-folder-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.journal-folder-body {
+  padding: 0 0 0.1rem 0.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.journal-folder.is-collapsed .journal-folder-body {
+  display: none;
+}
+
+.journal-folder-empty {
+  padding: 0.4rem 0.55rem;
+  font-size: 0.72rem;
+  color: var(--text-3);
+}
+
+.journal-unfiled-head .journal-day-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-2);
 }
 
 .journal-list-main {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   align-items: flex-start;
-  gap: 0.15rem;
+  gap: 0.12rem;
   min-width: 0;
-  padding: 0.45rem 0.55rem;
+  min-height: 34px;
+  padding: 0.35rem 0.5rem;
   border: 0;
   background: transparent;
   color: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: grab;
   border-radius: 9px 0 0 9px;
 }
 
@@ -7508,6 +7665,7 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 }
 
 .journal-list-sum,
+.journal-list-move,
 .journal-list-del {
   border: 0;
   background: transparent;
@@ -7519,8 +7677,13 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 
 .journal-list-item:hover .journal-list-sum,
 .journal-list-item:hover .journal-list-del,
+.journal-list-item:hover .journal-list-move,
 .journal-list-item.active .journal-list-sum,
-.journal-list-item.active .journal-list-del {
+.journal-list-item.active .journal-list-del,
+.journal-list-item.active .journal-list-move,
+.journal-list.is-selecting .journal-list-sum,
+.journal-list.is-selecting .journal-list-del,
+.journal-list.is-selecting .journal-list-move {
   opacity: 1;
 }
 
@@ -7529,9 +7692,51 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
+.journal-list-move:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
 .journal-list-del:hover {
   color: #f0a0a8;
   background: rgba(217, 120, 132, 0.12);
+}
+
+.journal-move-menu {
+  position: fixed;
+  z-index: 10060;
+  min-width: 160px;
+  max-width: 240px;
+  max-height: 280px;
+  overflow: auto;
+  padding: 0.3rem;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.journal-move-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.4rem 0.55rem;
+  cursor: pointer;
+}
+
+.journal-move-item:hover {
+  background: var(--hover);
+}
+
+.journal-move-item.is-current {
+  color: var(--accent);
+  font-weight: 650;
 }
 
 .meeting-pane {
@@ -8707,6 +8912,9 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 .board-card-journal .journal-title {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -8744,52 +8952,162 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   overflow: hidden;
 }
 
-.board-card-journal .journal-editor,
-.board-card-journal .journal-preview {
-  flex: 1 1 50%;
-  /* height:0 + flex-grow: force a bounded box so overflow scrolls
-     (textarea otherwise grows with content and the board steals wheel). */
+.board-card-journal .journal-editor {
+  flex: 1;
   min-height: 0;
   height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0.7rem 0.8rem 0.85rem;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: 0.82rem;
-  line-height: 1.5;
-  resize: none;
-  outline: none;
+  padding: 0.55rem 0.75rem 0.85rem;
   box-sizing: border-box;
 }
 
-.board-card-journal .journal-editor {
+.board-card-journal .journal-prose {
+  outline: none;
+  min-height: 100%;
+  color: var(--text);
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+
+.board-card-journal .journal-prose > * + * {
+  margin-top: 0.45em;
+}
+
+.board-card-journal .journal-prose h1 {
+  font-size: 1.55rem;
+  font-weight: 700;
+  line-height: 1.25;
+  margin: 0.4em 0 0.25em;
+}
+
+.board-card-journal .journal-prose h2 {
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 0.35em 0 0.2em;
+}
+
+.board-card-journal .journal-prose h3 {
+  font-size: 1.05rem;
+  font-weight: 650;
+  margin: 0.3em 0 0.15em;
+}
+
+.board-card-journal .journal-prose ul,
+.board-card-journal .journal-prose ol {
+  padding-left: 1.25rem;
+}
+
+.board-card-journal .journal-prose ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0.15rem;
+}
+
+.board-card-journal .journal-prose ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+
+.board-card-journal .journal-prose blockquote {
+  margin: 0;
+  padding: 0.15rem 0.7rem;
+  border-left: 3px solid color-mix(in srgb, #6aa9ff 55%, var(--border));
+  color: var(--text-2);
+}
+
+.board-card-journal .journal-prose pre {
+  margin: 0;
+  padding: 0.55rem 0.65rem;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--term) 88%, #000 8%);
+  overflow: auto;
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 0.78rem;
-  tab-size: 2;
-  field-sizing: fixed;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
 
-.board-card-journal .journal-preview {
-  background: color-mix(in srgb, var(--term) 88%, #6aa9ff 4%);
+.board-card-journal .journal-prose img {
+  max-width: 100%;
+  border-radius: 8px;
+  display: block;
 }
 
-.board-card-journal .journal-preview.is-solo {
-  flex: 1 1 auto;
-}
-
-.board-card-journal .journal-placeholder {
+.board-card-journal .journal-prose p.is-editor-empty:first-child::before,
+.board-card-journal .journal-prose .is-empty::before {
   color: var(--text-3);
-  font-size: 0.78rem;
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
 }
 
 .board-card-journal.is-minimized .journal-meta,
-.board-card-journal.is-minimized .journal-body,
-.board-card-journal.is-minimized .journal-mode-btn {
+.board-card-journal.is-minimized .journal-body {
   display: none;
+}
+
+.journal-slash-menu {
+  z-index: 10050;
+  min-width: 180px;
+  max-width: 260px;
+  max-height: 280px;
+  overflow: auto;
+  padding: 0.3rem;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.journal-slash-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  border-radius: 7px;
+  padding: 0.4rem 0.55rem;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.journal-slash-item:hover,
+.journal-slash-item.is-active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.journal-slash-empty {
+  padding: 0.45rem 0.55rem;
+  color: var(--text-3);
+  font-size: 0.74rem;
+}
+
+.journal-bubble-menu {
+  z-index: 10050;
+  display: flex;
+  gap: 0.15rem;
+  padding: 0.25rem;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.3);
+}
+
+.journal-bubble-menu button {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  border-radius: 6px;
+  min-width: 28px;
+  height: 28px;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.journal-bubble-menu button:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .flow-inspect-body .flow-detail-console {
