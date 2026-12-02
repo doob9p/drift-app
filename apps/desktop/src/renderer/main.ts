@@ -4922,6 +4922,28 @@ board.root.addEventListener("board:refit-terminals", () => {
   scheduleBoardTerminalRefit();
 });
 
+type TermCore = {
+  viewport?: { scrollBarWidth?: number };
+  _renderService?: { dimensions?: { css?: { cell?: { width?: number } } } };
+};
+
+function termCore(tab: TabView): TermCore | undefined {
+  return (tab.term as unknown as { _core?: TermCore })._core;
+}
+
+function termCellWidth(tab: TabView): number {
+  return termCore(tab)?._renderService?.dimensions?.css?.cell?.width ?? 0;
+}
+
+/** How many cols the mount can hold right now (FitAddon scrollbar aside). */
+function termTargetCols(tab: TabView): number {
+  const parent = tab.term.element?.parentElement;
+  const cellW = termCellWidth(tab);
+  if (!parent || cellW <= 0) return tab.term.cols;
+  // Tiny DPR/canvas slack only — do not leave a permanent empty column strip.
+  return Math.max(2, Math.floor((parent.clientWidth - 2) / cellW));
+}
+
 /**
  * FitAddon floors parent/cell sizes; with Meslo NF / DPR the screen canvas can
  * still be a few px wider than the mount. We use overflow-x:hidden, so that
@@ -4942,14 +4964,7 @@ function fitTerminalWithoutHScroll(tab: TabView): void {
   const parent = termEl?.parentElement;
   if (!termEl || !parent) return;
 
-  const core = (
-    tab.term as unknown as {
-      _core?: {
-        viewport?: { scrollBarWidth?: number };
-        _renderService?: { dimensions?: { css?: { cell?: { width?: number } } } };
-      };
-    }
-  )._core;
+  const core = termCore(tab);
 
   // Overlay scrollbars (macOS/Linux) don't consume layout width. Windows thin
   // classic bars do — keep a small reservation there only.
@@ -4959,12 +4974,10 @@ function fitTerminalWithoutHScroll(tab: TabView): void {
 
   tab.fit.fit();
 
-  const cellW = core?._renderService?.dimensions?.css?.cell?.width ?? 0;
+  const cellW = termCellWidth(tab);
   const parentW = parent.clientWidth;
-  // Tiny DPR/canvas slack only — do not leave a permanent empty column strip.
-  const hSlackPx = 2;
   if (cellW > 0 && parentW > 0) {
-    const targetCols = Math.max(2, Math.floor((parentW - hSlackPx) / cellW));
+    const targetCols = Math.max(2, Math.floor((parentW - 2) / cellW));
     if (tab.term.cols !== targetCols) {
       tab.term.resize(targetCols, tab.term.rows);
     }
@@ -4984,15 +4997,39 @@ function fitTerminalWithoutHScroll(tab: TabView): void {
   }
 }
 
+/**
+ * After open we probe/fit before the board card finishes layout, then freeze
+ * SIGWINCH so Claude's first prompt stays stable. The freeze used to also
+ * swallow the real (wider) host size from ResizeObserver — Claude kept the
+ * probe width and left a fat empty strip on the right. Allow grow-only fits
+ * during the freeze, and one forced catch-up after it ends.
+ */
+function scheduleOpenTerminalFitGuard(tab: TabView, freezeMs: number): void {
+  const delays = [120, 400, 900, freezeMs + 50];
+  for (const ms of delays) {
+    window.setTimeout(() => {
+      if (!state.tabs.has(tab.id)) return;
+      const target = termTargetCols(tab);
+      // Only act when clearly underfitted — avoid shrink churn / prompt rewrite.
+      if (target > tab.term.cols + 1) {
+        syncTerminalSize(tab, { force: true });
+      }
+    }, ms);
+  }
+}
+
 /** Keep xterm + PTY sizes locked together — never resize one without the other. */
 function syncTerminalSize(tab: TabView, opts?: { force?: boolean }): void {
   if (!isTabTerminalExpanded(tab.id)) return;
-  if (
+  const frozen =
     !opts?.force &&
     tab.sizeFreezeUntil != null &&
-    Date.now() < tab.sizeFreezeUntil
-  ) {
-    return;
+    Date.now() < tab.sizeFreezeUntil;
+  if (frozen) {
+    // Grow-only during freeze: opening often starts from a probe size smaller
+    // than the real card. Shrinking still waits — that is what rewrites Claude.
+    const target = termTargetCols(tab);
+    if (target <= tab.term.cols + 1) return;
   }
   // FitAddon measures term.element.parent (= tab.el). If the box did not
   // change, skip fit entirely — mid-keystroke redraw makes glyphs look
@@ -7100,13 +7137,17 @@ async function openLocal(): Promise<void> {
     const rows = Math.max(5, view.term.rows);
     view.lastCols = cols;
     view.lastRows = rows;
-    view.sizeFreezeUntil = Date.now() + 2500;
+    const freezeMs = 2500;
+    view.sizeFreezeUntil = Date.now() + freezeMs;
+    view.lastHostW = view.el.clientWidth;
+    view.lastHostH = view.el.clientHeight;
     const started = await api.startLocalPty(created.tabId, { cols, rows });
     if ("error" in started) {
       chat.addError(`Local PTY error: ${started.error}`);
       await closeTab(created.tabId, { force: true });
       return;
     }
+    scheduleOpenTerminalFitGuard(view, freezeMs);
     await api.readyTerminal(created.tabId);
   } catch (err) {
     chat.addError(
@@ -7252,9 +7293,12 @@ async function openClaudeSession(input: {
     if (activeNav === "meetings") setNav("sessions");
     await ensureTermFont();
 
+    // Match default / restored card box — the old fixed 800×400 probe left a
+    // permanent right gutter whenever the real Claude card was wider.
+    const probeW = Math.max(320, Math.round(input.layout?.w ?? 720));
+    const probeH = Math.max(160, Math.round(input.layout?.h ?? 420));
     const probeEl = document.createElement("div");
-    probeEl.style.cssText =
-      "position:fixed;left:-9999px;top:0;width:800px;height:400px;visibility:hidden;";
+    probeEl.style.cssText = `position:fixed;left:-9999px;top:0;width:${probeW}px;height:${probeH}px;visibility:hidden;`;
     document.body.append(probeEl);
     const probeTerm = new Terminal(createTermTheme());
     const probeFit = new FitAddon();
@@ -7307,12 +7351,16 @@ async function openClaudeSession(input: {
     });
     view.lastCols = cols;
     view.lastRows = rows;
-    view.sizeFreezeUntil = Date.now() + 2500;
-    await waitFrames(2);
+    const freezeMs = 2500;
+    view.sizeFreezeUntil = Date.now() + freezeMs;
+    await waitFrames(3);
     fitTerminalWithoutHScroll(view);
     view.lastCols = view.term.cols;
     view.lastRows = view.term.rows;
+    view.lastHostW = view.el.clientWidth;
+    view.lastHostH = view.el.clientHeight;
     await api.resizeTerminal(opened.tabId, view.term.cols, view.term.rows);
+    scheduleOpenTerminalFitGuard(view, freezeMs);
     await api.readyTerminal(opened.tabId);
     void api.updateClaudeSession({ cardId: card.id, title: card.title });
     tabCwds.set(opened.tabId, opened.cwd);
@@ -7619,7 +7667,7 @@ async function openSsh(sessionId: string): Promise<void> {
   await waitFrames(1);
   const probeEl = document.createElement("div");
   probeEl.style.cssText =
-    "position:fixed;left:-9999px;top:0;width:800px;height:400px;visibility:hidden;";
+    "position:fixed;left:-9999px;top:0;width:720px;height:420px;visibility:hidden;";
   document.body.append(probeEl);
   const probeTerm = new Terminal(createTermTheme());
   const probeFit = new FitAddon();
@@ -7642,7 +7690,16 @@ async function openSsh(sessionId: string): Promise<void> {
   board.refreshTitles(res.tabId, res.title);
   view.lastCols = size.cols;
   view.lastRows = size.rows;
-  view.sizeFreezeUntil = Date.now() + 2500;
+  const freezeMs = 2500;
+  view.sizeFreezeUntil = Date.now() + freezeMs;
+  await waitFrames(2);
+  fitTerminalWithoutHScroll(view);
+  view.lastCols = view.term.cols;
+  view.lastRows = view.term.rows;
+  view.lastHostW = view.el.clientWidth;
+  view.lastHostH = view.el.clientHeight;
+  await api.resizeTerminal(res.tabId, view.term.cols, view.term.rows);
+  scheduleOpenTerminalFitGuard(view, freezeMs);
   if (res.label) {
     view.term.writeln(`\x1b[90mConnecting ssh ${res.label}…\x1b[0m`);
   }
