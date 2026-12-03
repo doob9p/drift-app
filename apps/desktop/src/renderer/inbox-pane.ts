@@ -22,7 +22,7 @@ type QaItem = {
 type State = {
   conn: "unconfigured" | "connecting" | "online" | "offline" | "error" | "hidden";
   connError: string | null;
-  server: { source: "env" | "saved" | "potomon" | "none"; url: string | null; tokenSaved: boolean };
+  server: { source: "env" | "saved" | "none"; url: string | null; tokenSaved: boolean; version: string | null };
   prefs: { name: string; channels: Channel[]; prefix: string; notify: boolean; badge: boolean; hidden: boolean; answerFolders: Array<{ cwd: string; channel: Channel }>; lastCwdByChannel: Partial<Record<Channel, string>> };
   entries: Entry[];
   presence: Person[];
@@ -132,20 +132,31 @@ export function mountInboxPane(opts: {
   try { const w = Number(localStorage.getItem(W_KEY)); if (w >= 380) opts.stageHost.style.width = `${w}px`; } catch { /* 저장소 없음 */ }
   const grip = opts.stageHost.querySelector("[data-ib-grip]") as HTMLElement;
   grip.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
     ev.preventDefault();
     grip.setPointerCapture(ev.pointerId);
     const parent = opts.stageHost.parentElement!.getBoundingClientRect();
     const move = (e: PointerEvent) => {
+      // pointerup을 놓친 경우(창 밖에서 뗌 등) 버튼이 안 눌려 있으면 끝낸다
+      if ((e.buttons & 1) === 0) { end(); return; }
       const w = Math.round(Math.max(380, Math.min(parent.width - 120, parent.right - e.clientX)));
       opts.stageHost.style.width = `${w}px`;
     };
-    const up = () => {
+    let done = false;
+    const end = () => {
+      if (done) return;
+      done = true;
       grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", end);
+      grip.removeEventListener("pointercancel", end);
+      grip.removeEventListener("lostpointercapture", end);
+      if (grip.hasPointerCapture(ev.pointerId)) grip.releasePointerCapture(ev.pointerId);
       try { localStorage.setItem(W_KEY, String(parseInt(opts.stageHost.style.width, 10))); } catch { /* 저장소 없음 */ }
     };
     grip.addEventListener("pointermove", move);
-    grip.addEventListener("pointerup", up, { once: true });
-    grip.addEventListener("pointercancel", up, { once: true });
+    grip.addEventListener("pointerup", end);
+    grip.addEventListener("pointercancel", end);
+    grip.addEventListener("lostpointercapture", end);
   });
   function markTarget(cardId: string | null) {
     document.querySelectorAll(".board-card.is-ib-target").forEach((el) => el.classList.remove("is-ib-target"));
@@ -700,6 +711,7 @@ export function mountInboxPane(opts: {
           <div class="ib-set-server-form" data-s-form>
             <label><span>주소</span><input type="url" data-s-url placeholder="https://… (사내 수신함 서버)" /></label>
             <label><span>토큰</span><input type="password" data-s-token autocomplete="off" /></label>
+            <label><span>버전 <small>— 접속자 목록과 서버에 보낼 버전. 비우면 Drift 앱 버전</small></span><input type="text" data-s-version maxlength="40" autocomplete="off" /></label>
             <div class="ib-set-row"><button type="button" class="primary" data-s-save>저장하고 연결</button><button type="button" class="ghost" data-s-cancel>취소</button></div>
           </div>
         </div>
@@ -714,7 +726,7 @@ export function mountInboxPane(opts: {
     $s<HTMLInputElement>("[data-s-badge]").addEventListener("change", (e) => void api.setPrefs({ badge: (e.target as HTMLInputElement).checked }));
     $s<HTMLInputElement>("[data-s-hidden]").addEventListener("change", (e) => void api.setPrefs({ hidden: (e.target as HTMLInputElement).checked }));
     $s("[data-s-save]").addEventListener("click", async () => {
-      const r = await api.setServerConfig($s<HTMLInputElement>("[data-s-url]").value, $s<HTMLInputElement>("[data-s-token]").value);
+      const r = await api.setServerConfig($s<HTMLInputElement>("[data-s-url]").value, $s<HTMLInputElement>("[data-s-token]").value, $s<HTMLInputElement>("[data-s-version]").value);
       if (r?.error) return showToast("서버 설정을 저장하지 못했습니다", "error", { detail: r.error });
       $s<HTMLInputElement>("[data-s-token]").value = "";
       editingServer = false;
@@ -724,6 +736,7 @@ export function mountInboxPane(opts: {
     $s("[data-s-edit]").addEventListener("click", () => {
       editingServer = true;
       $s<HTMLInputElement>("[data-s-url]").value = st?.server.url ?? "";
+      $s<HTMLInputElement>("[data-s-version]").value = st?.server.version ?? "";
       paintSettings();
       $s<HTMLInputElement>("[data-s-url]").focus();
     });
@@ -757,7 +770,7 @@ export function mountInboxPane(opts: {
       if (focused !== url && !url.value) url.value = st.server.url ?? "";
       $s("[data-s-sum]").hidden = showForm;
       $s("[data-s-form]").hidden = !showForm;
-      $s("[data-s-sumurl]").textContent = st.server.url ?? "";
+      $s("[data-s-sumurl]").textContent = `${st.server.url ?? ""}${st.server.version ? ` · 버전 ${st.server.version}` : ""}`;
       $s("[data-s-cancel]").hidden = !configured;
       $s<HTMLInputElement>("[data-s-token]").placeholder = configured ? "바꿀 때만 넣으세요" : "";
       $s("[data-s-source]").textContent = st.server.source === "env" ? "— 환경변수 설정을 쓰는 중" : configured ? "" : "— 아직 설정 안 됨";

@@ -348,9 +348,6 @@
 }
 
 /* 접속: 입력란 전체 너비, 버튼은 그 아래 전체 너비 */
-.pt-connect { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.pt-connect .pt-input,
-.pt-connect .pt-btn-block { width: 100%; }
 .pt-btn-block { height: 32px; }
 
 .pt-notice {
@@ -889,10 +886,6 @@ body:has(.potomon-invite-toast:not([hidden])) .pt-toast {
 
 /* 서버 설정 입력 */
 .pt-setup { display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--panel-2); border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); }
-.pt-setup .pt-input { width: 100%; }
-.pt-setup-title { font-size: 13px; font-weight: 650; color: var(--text); }
-.pt-server-info { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.pt-server-info.hidden { display: none; }
 
 /* ── 게임 창: 보드 위에 떠 있는 창 (potomon-float.ts) ── */
 .pt-win {

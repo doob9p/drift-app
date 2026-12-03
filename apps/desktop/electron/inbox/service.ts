@@ -77,7 +77,7 @@ export type InboxConn = "unconfigured" | "connecting" | "online" | "offline" | "
 export type InboxState = {
   conn: InboxConn;
   connError: string | null;
-  server: { source: "env" | "saved" | "potomon" | "none"; url: string | null; tokenSaved: boolean };
+  server: { source: "env" | "saved" | "none"; url: string | null; tokenSaved: boolean; version: string | null };
   prefs: InboxPrefs;
   entries: InboxEntry[];
   presence: InboxPerson[];
@@ -137,7 +137,7 @@ export function createInboxService(opts: {
   let directs = readJSON<Array<{ ch: InboxChannel; name: string; from: string; at: number }>>(directFile, [])
     .filter((d) => isChannel(d.ch) && Date.now() - d.at < KEEP_MS);
 
-  // ── 서버 설정: 환경변수 > 수신함 설정 > PoTomon 설정 ──
+  // ── 서버 설정: 환경변수 > 수신함 설정. PoTomon 도 이 설정을 쓴다(shared.config) ──
   const serverFile = path.join(dir, "server-config.json");
   const potomonFile = path.join(opts.dataDir, "potomon", "server-config.json");
   let runtime: ServerConfig = { url: null, path: DEFAULT_SOCKET_PATH, token: null, version: null };
@@ -158,18 +158,24 @@ export function createInboxService(opts: {
       tokenSaved = true;
       return;
     }
-    for (const [file, source] of [[serverFile, "saved"], [potomonFile, "potomon"]] as const) {
-      const saved = readJSON<any>(file, null);
-      if (typeof saved?.url !== "string" || typeof saved?.tokenEnc !== "string") continue;
-      const token = await decrypt(saved.tokenEnc);
-      if (!token) continue;
+    // 예전에 PoTomon 탭에서 저장한 설정이 있으면 수신함 설정으로 한 번 옮긴다(이제 PoTomon 은 수신함 설정을 따른다)
+    if (!fs.existsSync(serverFile)) {
+      const old = readJSON<any>(potomonFile, null);
+      if (typeof old?.url === "string" && typeof old?.tokenEnc === "string") {
+        writeJSON(serverFile, { url: old.url.replace(/\/+$/, ""), path: DEFAULT_SOCKET_PATH, tokenEnc: old.tokenEnc, ...(typeof old.version === "string" && old.version.trim() ? { version: old.version.trim() } : {}) });
+      }
+    }
+    try { if (fs.existsSync(serverFile)) fs.unlinkSync(potomonFile); } catch { /* 없음 */ }
+    const saved = readJSON<any>(serverFile, null);
+    const token = typeof saved?.url === "string" && typeof saved?.tokenEnc === "string" ? await decrypt(saved.tokenEnc) : null;
+    if (token) {
       runtime = {
         url: saved.url,
         path: typeof saved.path === "string" && saved.path ? saved.path : DEFAULT_SOCKET_PATH,
         token,
         version: typeof saved.version === "string" && saved.version.trim() ? saved.version.trim() : null,
       };
-      serverSource = source;
+      serverSource = "saved";
       tokenSaved = true;
       return;
     }
@@ -207,7 +213,7 @@ export function createInboxService(opts: {
 
   const snapshot = (): InboxState => ({
     conn, connError,
-    server: { source: serverSource, url: runtime.url, tokenSaved },
+    server: { source: serverSource, url: runtime.url, tokenSaved, version: runtime.version },
     prefs, entries, presence, loading, listError, checkedAt,
     qa: qaItems, qaError,
   });
@@ -230,6 +236,9 @@ export function createInboxService(opts: {
   let helloExtra: Record<string, unknown> = {};
   const socketListeners: Array<() => void> = [];
   const socketChanged = () => { for (const cb of socketListeners) { try { cb(); } catch { /* 무시 */ } } };
+  /** 서버 설정(주소·토큰·버전)이 바뀌면 PoTomon 에 알린다 */
+  const configListeners: Array<() => void> = [];
+  const configChanged = () => { for (const cb of configListeners) { try { cb(); } catch { /* 무시 */ } } };
   function hello() {
     if (!sock?.connected) return;
     sock.emit("hello", {
@@ -252,6 +261,7 @@ export function createInboxService(opts: {
 
   async function connect() {
     await resolveConfig();
+    configChanged();
     disconnect(false);
     if (!runtime.url || !runtime.token) {
       conn = "unconfigured";
@@ -896,17 +906,19 @@ export function createInboxService(opts: {
     else if (chsChanged) await refresh();
   }
 
-  async function setServerConfig(url: string, token: string, socketPath?: string) {
+  /** version: 접속자 목록·서버에 보낼 버전. 비우면 Drift 앱 버전 */
+  async function setServerConfig(url: string, token: string, version?: string) {
     const u = String(url || "").trim().replace(/\/+$/, "");
     if (!/^https?:\/\//.test(u)) return { error: "주소는 https:// 로 시작해야 합니다" };
-    const prev = readJSON<any>(serverFile, null) ?? readJSON<any>(potomonFile, null);
+    const prev = readJSON<any>(serverFile, null);
     let tokenEnc: string | null = typeof prev?.tokenEnc === "string" ? prev.tokenEnc : null;
     if (token && token.trim()) {
       if (!(await safeStorage.isAsyncEncryptionAvailable())) return { error: "이 PC 에서는 토큰을 안전하게 저장할 수 없습니다" };
       tokenEnc = (await safeStorage.encryptStringAsync(token.trim())).toString("base64");
     }
     if (!tokenEnc) return { error: "토큰을 넣어 주세요" };
-    writeJSON(serverFile, { url: u, path: (socketPath || "").trim() || DEFAULT_SOCKET_PATH, tokenEnc });
+    const ver = String(version ?? "").trim().slice(0, 40);
+    writeJSON(serverFile, { url: u, path: typeof prev?.path === "string" && prev.path ? prev.path : DEFAULT_SOCKET_PATH, tokenEnc, ...(ver ? { version: ver } : {}) });
     await connect();
     return { ok: true };
   }
@@ -927,7 +939,12 @@ export function createInboxService(opts: {
     /** PoTomon 과 소켓 같이 쓰기 (potomon/service.ts SharedSocket) */
     shared: {
       get: () => (sock && runtime.url ? { sock, url: runtime.url } : null),
+      /** 지금 서버 설정 (PoTomon 이 자기 소켓을 열 때도 이 값을 쓴다) */
+      config: () => ({ ...runtime }),
       onChange: (cb: () => void) => { socketListeners.push(cb); },
+      onConfigChange: (cb: () => void) => { configListeners.push(cb); },
+      name: () => prefs.name.trim(),
+      hidden: () => prefs.hidden,
       setHelloExtra: (extra: Record<string, unknown> | null) => { helloExtra = extra ?? {}; hello(); },
     },
   };
@@ -945,7 +962,7 @@ export function registerInboxIpc(ipcMain: Electron.IpcMain, svc: InboxService) {
   ipcMain.handle("inbox:sessions", () => svc.sessions());
   ipcMain.handle("inbox:upload", (_e, req: any) => svc.upload(req ?? {}));
   ipcMain.handle("inbox:set-prefs", (_e, p: any) => svc.setPrefs(p ?? {}));
-  ipcMain.handle("inbox:config-set", (_e, url: string, token: string, socketPath?: string) => svc.setServerConfig(url, token, socketPath));
+  ipcMain.handle("inbox:config-set", (_e, url: string, token: string, version?: string) => svc.setServerConfig(url, token, version));
   ipcMain.handle("inbox:config-clear", () => svc.clearServerConfig());
   ipcMain.handle("inbox:ask", (_e, channel: string, question: string) => svc.askChannel(null, "수신함", { channel, question }));
   ipcMain.handle("inbox:deliver-text", (_e, cardId: string, text: string, run: boolean) => svc.deliverText(String(cardId), String(text ?? ""), run === true));

@@ -1,7 +1,7 @@
 // PoTomon 서비스 (메인 프로세스). Patchbay 의 potomon/ipc.js 를 옮겼다.
 //   성장: companion(알·파티·도감·아이템·체육관·챔피언) + usage(Claude 로그의 토큰 → 성장). Patchbay 와 같은 규칙.
 //   대전: 원격(socket.io /patchbay, ptm:* 프로토콜) + 이 PC 안의 AI 대전(야생·체육관·챔피언).
-//   서버 설정은 환경변수로 받는다(토큰을 코드에 넣지 않는다):
+//   서버 설정은 수신함 설정(설정 › 수신함)을 따른다. 개발용으로 환경변수가 있으면 그것을 쓴다:
 //     DRIFT_POTOMON_URL, DRIFT_POTOMON_PATH(기본 /wannassong/socket.io), DRIFT_POTOMON_TOKEN
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
@@ -40,8 +40,16 @@ type ConnStatus = "offline" | "connecting" | "checking" | "online" | "error";
 export type SharedSocket = {
   /** 지금 수신함 소켓과 그 서버 주소 (숨김·미설정이면 null) */
   get: () => { sock: Socket; url: string } | null;
+  /** 수신함 서버 설정 (주소·경로·토큰·버전). PoTomon 은 이 설정을 따른다 */
+  config: () => PotomonConfig;
   /** 수신함 소켓이 바뀌면(새로 붙음·끊음·숨김) 부른다 */
   onChange: (cb: () => void) => void;
+  /** 수신함 서버 설정이 바뀌면 부른다 */
+  onConfigChange: (cb: () => void) => void;
+  /** 수신함 이름 (설정 › 수신함). 비면 익명 */
+  name: () => string;
+  /** 수신함 숨김이면 PoTomon 도 참여하지 않는다 */
+  hidden: () => boolean;
   /** 수신함 hello 에 PoTomon 표시를 얹는다. null = 뺀다 */
   setHelloExtra: (extra: Record<string, unknown> | null) => void;
 };
@@ -70,46 +78,24 @@ export function createPotomonService(opts: {
   const dir = path.join(opts.dataDir, "potomon");
   fs.mkdirSync(path.join(dir, "sprites"), { recursive: true });
 
-  // ── 서버 설정 ── 환경변수(개발용)가 있으면 그것을 쓰고, 없으면 설정 화면에서 저장한 값을 쓴다.
-  // 토큰은 safeStorage 로 암호화해 server-config.json 에 두고, 렌더러에는 토큰 값이 아니라 저장 여부만 보낸다.
-  const serverFile = path.join(dir, "server-config.json");
+  // ── 서버 설정 ── 환경변수(개발용)가 있으면 그것을 쓰고, 없으면 수신함 설정을 따른다(설정 › 수신함).
   const envConfig: PotomonConfig = opts.config ?? readConfig();
   const DEFAULT_PATH = "/wannassong/socket.io";
   let runtime: PotomonConfig = { url: null, path: DEFAULT_PATH, token: null, version: null };
-  let serverSource: "env" | "saved" | "none" = "none";
-  let savedUrl: string | null = null;
-  let savedTokenSaved = false;
-  let savedVersion: string | null = null;
-  const normalizeVersion = (v: unknown): string | null => {
-    const s = String(v ?? "").trim().slice(0, 40);
-    return s || null;
-  };
   /** Patchbay hello 등으로 보낼 클라 버전. 설정값이 있으면 그걸, 없으면 Drift 앱 버전. */
   const clientVersion = () => runtime.version || appVersion;
-  async function resolveConfig() {
+  function resolveConfig() {
     if (envConfig.url && envConfig.token) {
       runtime = { ...envConfig, version: envConfig.version ?? null };
-      serverSource = "env";
-      savedVersion = null;
       return;
     }
-    let saved: any = null;
-    try { saved = JSON.parse(fs.readFileSync(serverFile, "utf8")); } catch { /* 저장된 설정 없음 */ }
-    savedUrl = typeof saved?.url === "string" ? saved.url : null;
-    savedTokenSaved = typeof saved?.tokenEnc === "string";
-    savedVersion = normalizeVersion(saved?.version);
-    if (savedUrl && savedTokenSaved && (await safeStorage.isAsyncEncryptionAvailable())) {
-      try {
-        const r = await safeStorage.decryptStringAsync(Buffer.from(saved.tokenEnc, "base64"));
-        runtime = { url: savedUrl, path: DEFAULT_PATH, token: r.result, version: savedVersion };
-        serverSource = "saved";
-        return;
-      } catch { /* 복호화 실패 → 다시 설정해야 한다 */ }
+    const c = opts.shared?.config();
+    if (c?.url && c.token) {
+      runtime = { url: c.url, path: c.path || DEFAULT_PATH, token: c.token, version: c.version ?? null };
+      return;
     }
     runtime = { url: null, path: DEFAULT_PATH, token: null, version: null };
-    serverSource = "none";
   }
-  const configReady = resolveConfig();
 
   // ── 데이터 ──
   const api = createPokeAPI({ fetch: globalThis.fetch, cacheDir: path.join(dir, "pokeapi"), isMega: mega.isMega } as any);
@@ -188,7 +174,6 @@ export function createPotomonService(opts: {
   let sock: Socket | null = null;
   /** 수신함 소켓을 빌려 쓰는 중이면 그 이벤트를 떼는 함수 */
   let detachShared: (() => void) | null = null;
-  let lastName = "";
   let relay: ReturnType<typeof createRelay> | null = null;
   let connStatus: ConnStatus = "offline";
   let connError: string | null = null;
@@ -281,12 +266,12 @@ export function createPotomonService(opts: {
     return true;
   }
 
-  async function connect(name: string): Promise<{ ok: true } | { error: string }> {
+  async function connect(): Promise<{ ok: true } | { error: string }> {
     if (pcHidden()) return { error: "이 PC에서는 포켓몬 대전을 쓸 수 없어요" };
-    await configReady;
-    if (!runtime.url || !runtime.token) return { error: "대전 서버를 먼저 설정해 주세요" };
+    resolveConfig();
+    if (!runtime.url || !runtime.token) return { error: "설정 › 수신함에서 서버를 먼저 설정해 주세요" };
     if (sock) return { ok: true };
-    lastName = name;
+    const name = opts.shared?.name() ?? "";
     setConn("connecting");
     // 수신함이 같은 서버에 붙어 있으면 그 소켓을 빌린다(접속자 목록에 한 번만 보이게)
     const shared = opts.shared?.get();
@@ -604,13 +589,7 @@ export function createPotomonService(opts: {
       presence, lives,
       battle: relay?.state() ?? null,
       configured: !!(runtime.url && runtime.token),
-      server: {
-        source: serverSource,
-        url: runtime.url ?? savedUrl,
-        tokenSaved: savedTokenSaved || serverSource === "env",
-        version: serverSource === "env" ? clientVersion() : (savedVersion ?? runtime.version),
-        effectiveVersion: clientVersion(),
-      },
+      inboxHidden: opts.shared?.hidden() ?? false,
       companion: companionView(),
       sprayPlans: canSpray() ? sprayPlans : [],
     };
@@ -728,53 +707,22 @@ export function createPotomonService(opts: {
     return assets.speciesName(id);
   }
 
-  // 설정 화면에서 주소·토큰·버전을 저장한다. 토큰은 비워 두면 이전 토큰을 그대로 쓴다.
-  async function setServerConfig(url: string, token: string, version?: string): Promise<{ ok: true } | { error: string }> {
-    let u: URL;
-    try { u = new URL(String(url ?? "").trim()); } catch { return { error: "서버 주소 형식이 올바르지 않아요" }; }
-    const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
-    if (u.protocol !== "https:" && !(local && u.protocol === "http:")) return { error: "서버 주소는 https:// 로 시작해야 해요" };
-    let prev: any = {};
-    try { prev = JSON.parse(fs.readFileSync(serverFile, "utf8")); } catch { /* 이전 설정 없음 */ }
-    let tokenEnc: string | null = typeof prev?.tokenEnc === "string" ? prev.tokenEnc : null;
-    const newToken = String(token ?? "").trim();
-    if (newToken) {
-      if (!(await safeStorage.isAsyncEncryptionAvailable())) return { error: "이 PC에서는 토큰을 안전하게 저장할 수 없어요" };
-      tokenEnc = (await safeStorage.encryptStringAsync(newToken)).toString("base64");
-    }
-    if (!tokenEnc) return { error: "토큰을 입력해 주세요" };
-    const ver = normalizeVersion(version);
-    const tmp = `${serverFile}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ url: u.href, tokenEnc, ...(ver ? { version: ver } : {}) }), { mode: 0o600 });
-    fs.renameSync(tmp, serverFile);
-    await resolveConfig();
-    pushState();
-    return { ok: true };
+  resolveConfig();
+  // 수신함 서버 설정이 바뀌면 화면의 "설정됨" 상태를 다시 그린다(붙어 있으면 아래 onChange 가 다시 붙인다)
+  opts.shared?.onConfigChange(() => { resolveConfig(); pushState(); });
+  // 따로 접속하지 않는다: 수신함 소켓이 붙어 있으면 그 소켓으로 바로 참여하고, 수신함이 숨김·미설정이면 빠진다.
+  // (개발용 환경변수 서버만 자기 소켓을 연다)
+  function autoJoin() {
+    if (sock) disconnect();
+    if (pcHidden()) return;
+    if ((envConfig.url && envConfig.token) || opts.shared?.get()) void connect();
   }
-  // 저장된 설정을 지운다 (환경변수 설정은 지우지 않는다)
-  async function clearServerConfig(): Promise<{ ok: true }> {
-    disconnect();
-    try { fs.unlinkSync(serverFile); } catch { /* 없으면 그대로 */ }
-    await resolveConfig();
-    pushState();
-    return { ok: true };
-  }
-  void configReady.then(() => pushState());
-  // 수신함 소켓이 바뀌면(새로 붙음·숨김·설정 변경) 붙어 있던 PoTomon 을 다시 붙인다 → 빌릴 수 있으면 빌리고, 아니면 자기 소켓
-  opts.shared?.onChange(() => {
-    if (!sock) return;
-    const name = lastName;
-    disconnect();
-    void connect(name);
-  });
+  opts.shared?.onChange(autoJoin);
+  autoJoin();
 
   return {
     snapshot,
     pcHidden,
-    setServerConfig,
-    clearServerConfig,
-    connect,
-    disconnect,
     /** 화면 이름표에 있는 동작만 실행한다 */
     async act(name: string, args: unknown[]): Promise<any> {
       if (!Object.hasOwn(ACTS, name)) return { error: "없는 동작입니다" };
@@ -796,11 +744,6 @@ export type PotomonService = ReturnType<typeof createPotomonService>;
 export function registerPotomonIpc(ipcMain: { handle: Function; on: Function }, svc: PotomonService) {
   ipcMain.handle("potomon:state", () => svc.snapshot());
   ipcMain.handle("potomon:hidden-pc", () => svc.pcHidden());
-  ipcMain.handle("potomon:connect", (_e: unknown, name: string) => svc.connect(String(name ?? "")));
-  ipcMain.handle("potomon:disconnect", () => svc.disconnect());
-  ipcMain.handle("potomon:config-set", (_e: unknown, url: string, token: string, version?: string) =>
-    svc.setServerConfig(url, token, version));
-  ipcMain.handle("potomon:config-clear", () => svc.clearServerConfig());
   ipcMain.handle("potomon:act", async (_e: unknown, name: string, ...args: unknown[]) => {
     try { return await svc.act(String(name), args); }
     catch (e) { return { error: (e as Error).message || "처리하지 못했습니다" }; }

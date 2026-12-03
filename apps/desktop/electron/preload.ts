@@ -889,7 +889,8 @@ export type InboxBridge = {
   sessions: () => Promise<Array<{ cardId: string; title: string; cwd: string; status: string }>>;
   upload: (req: { channels: string[]; name: string; text: string; to?: string[] }) => Promise<any>;
   setPrefs: (p: Record<string, unknown>) => Promise<void>;
-  setServerConfig: (url: string, token: string, socketPath?: string) => Promise<any>;
+  /** version: 접속자 목록·서버에 보낼 버전 (비우면 Drift 앱 버전). 토큰을 비우면 이전 토큰을 쓴다 */
+  setServerConfig: (url: string, token: string, version?: string) => Promise<any>;
   clearServerConfig: () => Promise<any>;
   /** 다른 팀 채널에 묻기 (답은 [질문·답] 탭에 온다) */
   ask: (channel: string, question: string) => Promise<{ result: string; id?: string } | { error: string }>;
@@ -903,15 +904,9 @@ export type InboxBridge = {
 // 포켓몬 게임 탭 (electron/potomon/service.ts 와 짝). 동작은 act(이름, ...인자) 하나로 부른다(서버가 이름표를 확인한다).
 export type PotomonBridge = {
   state: () => Promise<any>;
-  connect: (name: string) => Promise<any>;
-  disconnect: () => Promise<any>;
   act: (name: string, ...args: unknown[]) => Promise<any>;
   /** 숨김 IP PC 인지 (이 PC 에서는 게임을 보이지 않는다) */
   hiddenPc: () => Promise<boolean>;
-  /** 대전 서버 주소·토큰을 저장한다 (토큰은 암호화 저장). 토큰을 비우면 이전 토큰을 쓴다. */
-  setServerConfig: (url: string, token: string, version?: string) => Promise<any>;
-  /** 저장된 대전 서버 설정을 지운다 */
-  clearServerConfig: () => Promise<any>;
   sprite: (speciesID: number, shiny: boolean, back: boolean) => Promise<string | null>;
   speciesName: (speciesID: number) => Promise<string | null>;
   choose: (move: number) => void;
@@ -1324,7 +1319,7 @@ const api: DesktopApi = {
     sessions: () => ipcRenderer.invoke("inbox:sessions"),
     upload: (req) => ipcRenderer.invoke("inbox:upload", req),
     setPrefs: (p) => ipcRenderer.invoke("inbox:set-prefs", p),
-    setServerConfig: (url, token, socketPath) => ipcRenderer.invoke("inbox:config-set", url, token, socketPath),
+    setServerConfig: (url, token, version) => ipcRenderer.invoke("inbox:config-set", url, token, version),
     clearServerConfig: () => ipcRenderer.invoke("inbox:config-clear"),
     ask: (channel, question) => ipcRenderer.invoke("inbox:ask", channel, question),
     qaRefresh: () => ipcRenderer.invoke("inbox:qa-refresh"),
@@ -1337,12 +1332,8 @@ const api: DesktopApi = {
   },
   potomon: {
     state: () => ipcRenderer.invoke("potomon:state"),
-    connect: (name) => ipcRenderer.invoke("potomon:connect", name),
-    disconnect: () => ipcRenderer.invoke("potomon:disconnect"),
     act: (name, ...args) => ipcRenderer.invoke("potomon:act", name, ...args),
     hiddenPc: () => ipcRenderer.invoke("potomon:hidden-pc"),
-    setServerConfig: (url, token, version) => ipcRenderer.invoke("potomon:config-set", url, token, version),
-    clearServerConfig: () => ipcRenderer.invoke("potomon:config-clear"),
     sprite: (speciesID, shiny, back) => ipcRenderer.invoke("potomon:sprite", speciesID, shiny, back),
     speciesName: (speciesID) => ipcRenderer.invoke("potomon:species-name", speciesID),
     choose: (move) => ipcRenderer.send("potomon:choose", move),

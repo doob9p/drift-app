@@ -5785,7 +5785,7 @@ const battleWindow = createPotomonBattleWindow({
 // 게임 허브 창: 보드 위에 떠 있는 창. 처음 열 때 탭을 만들고, 열 때마다 목록을 새로 가져온다.
 gameWindow = createPotomonWindow({
   mountBody: (el) => {
-    potomonTab = mountPotomonTab(el);
+    potomonTab = mountPotomonTab(el, { openSettings: () => openSettingsModal("inbox") });
     potomonTab.mountArena(battleWindow);
     potomonTab.onArenaDismiss(() => {
       battleWindow.close();
