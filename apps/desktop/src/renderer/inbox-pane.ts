@@ -375,7 +375,7 @@ export function mountInboxPane(opts: {
       : `<div class="msg-body md">${renderMarkdown(strip(e.parts[0].text))}</div>`;
     const path = e.bundle ? `묶음 · ${e.parts.map((p) => `${p.ch}/${p.name}`).join(", ")}` : `inbox/${e.parts[0].ch}/${e.parts[0].name}`;
     stageEl.innerHTML = `
-      <div class="ib-stage-bar"><code title="${esc(path)}">${esc(path)}</code><span>j / k 이동 · Enter 실행 · E 넣기만</span><button type="button" class="icon ghost ib-close" data-ib-close title="닫기 (Esc)" aria-label="닫기">${icons.close(14)}</button></div>
+      <div class="ib-stage-bar"><code title="${esc(path)}">${esc(path)}</code><button type="button" class="icon ghost ib-close" data-ib-close title="닫기 (Esc)" aria-label="닫기">${icons.close(14)}</button></div>
       <div class="ib-stage-scroll">
         <article class="ib-doc">
           <h1 class="ib-doc-title">${esc(e.bundle ? `묶음 · ${e.title}` : e.title)}</h1>
@@ -396,9 +396,8 @@ export function mountInboxPane(opts: {
             <span class="ib-sess-text"><b>${esc(s.title)}${s.cardId === rec ? `<em>추천</em>` : ""}</b><small>${esc(s.cwd.replace(/^\/Users\/[^/]+/, "~"))} · ${sessionState(s.status)}</small></span>
           </button>`).join("")}</div>` : ""}
         <div class="ib-actions">
-          <button type="button" class="ib-run" data-ib-run ${cur ? "" : "disabled"}>${icons.play(13)}실행</button>
-          <button type="button" class="ib-put" data-ib-put ${cur ? "" : "disabled"}>넣기만</button>
-          <span class="ib-actions-hint">실행 = 입력칸에 넣고 바로 보냄 · 넣기만 = 입력칸에만 넣음</span>
+          <button type="button" class="ib-run" data-ib-run title="입력칸에 넣고 바로 보냅니다" ${cur ? "" : "disabled"}>${icons.play(13)}실행</button>
+          <button type="button" class="ib-put" data-ib-put title="입력칸에만 넣습니다" ${cur ? "" : "disabled"}>넣기만</button>
         </div>
       </div>`;
     stageEl.querySelectorAll<HTMLButtonElement>("[data-card]").forEach((b) => {
@@ -540,7 +539,7 @@ export function mountInboxPane(opts: {
     void api.refresh();
   });
 
-  // ── 키보드: j/k 이동, Enter 실행, E 넣기만 ──
+  // ── 키보드: ↑↓ 이동 (실행·넣기만은 버튼으로만) ──
   window.addEventListener("keydown", (ev) => {
     if (!active || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const t = ev.target as HTMLElement | null;
@@ -551,17 +550,15 @@ export function mountInboxPane(opts: {
       const items = qaVisible();
       const k = items.findIndex((q) => q.id === qaSel);
       const go = (n?: QaItem) => { if (n) { qaSel = n.id; setOpen(true); renderList(); renderStage(); } };
-      if (ev.key === "j" || ev.key === "ArrowDown") { ev.preventDefault(); go(items[Math.min(items.length - 1, k + 1)]); }
-      else if (ev.key === "k" || ev.key === "ArrowUp") { ev.preventDefault(); go(items[Math.max(0, k - 1)]); }
+      if (ev.key === "ArrowDown") { ev.preventDefault(); go(items[Math.min(items.length - 1, k + 1)]); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault(); go(items[Math.max(0, k - 1)]); }
       else if (ev.key === "/") { ev.preventDefault(); $l<HTMLInputElement>("[data-ib-q]").focus(); }
       return;
     }
     const list = visible();
     const i = list.findIndex((e) => e.id === selId);
-    if (ev.key === "j" || ev.key === "ArrowDown") { ev.preventDefault(); const n = list[Math.min(list.length - 1, i + 1)]; if (n) select(n.id); }
-    else if (ev.key === "k" || ev.key === "ArrowUp") { ev.preventDefault(); const n = list[Math.max(0, i - 1)]; if (n) select(n.id); }
-    else if (ev.key === "Enter" && selId && open) { ev.preventDefault(); void deliver(true); }
-    else if ((ev.key === "e" || ev.key === "E") && selId && open) { ev.preventDefault(); void deliver(false); }
+    if (ev.key === "ArrowDown") { ev.preventDefault(); const n = list[Math.min(list.length - 1, i + 1)]; if (n) select(n.id); }
+    else if (ev.key === "ArrowUp") { ev.preventDefault(); const n = list[Math.max(0, i - 1)]; if (n) select(n.id); }
     else if (ev.key === "/") { ev.preventDefault(); $l<HTMLInputElement>("[data-ib-q]").focus(); }
   });
 
@@ -705,8 +702,7 @@ export function mountInboxPane(opts: {
           <div class="ib-set-sub">서버 <small data-s-source></small></div>
           <div class="ib-set-row ib-set-server-sum" data-s-sum>
             <span class="ib-set-url" data-s-sumurl></span>
-            <button type="button" class="ghost" data-s-reconnect>다시 연결</button>
-            <button type="button" class="ghost" data-s-edit>바꾸기</button>
+            <button type="button" class="ghost" data-s-edit>수정</button>
           </div>
           <div class="ib-set-server-form" data-s-form>
             <label><span>주소</span><input type="url" data-s-url placeholder="https://… (사내 수신함 서버)" /></label>
@@ -745,7 +741,6 @@ export function mountInboxPane(opts: {
       $s<HTMLInputElement>("[data-s-token]").value = "";
       paintSettings();
     });
-    $s("[data-s-reconnect]").addEventListener("click", () => void api.reconnect());
     $s("[data-s-folder-add]").addEventListener("click", async () => {
       const dir = await window.cursorTerm.pickDirectory({ title: "질문에 답할 프로젝트 폴더" });
       if (!dir || !st) return;
