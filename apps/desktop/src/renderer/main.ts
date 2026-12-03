@@ -7641,7 +7641,7 @@ async function openClaudeSession(input: {
     // Match default / restored card box — the old fixed 800×400 probe left a
     // permanent right gutter whenever the real Claude card was wider.
     const probeW = Math.max(320, Math.round(input.layout?.w ?? 720));
-    const probeH = Math.max(160, Math.round(input.layout?.h ?? 420));
+    const probeH = Math.max(160, Math.round(input.layout?.h ?? 630));
     const probeEl = document.createElement("div");
     probeEl.style.cssText = `position:fixed;left:-9999px;top:0;width:${probeW}px;height:${probeH}px;visibility:hidden;`;
     document.body.append(probeEl);
@@ -8024,7 +8024,7 @@ async function openSsh(
   await waitFrames(1);
   const probeEl = document.createElement("div");
   probeEl.style.cssText =
-    "position:fixed;left:-9999px;top:0;width:720px;height:420px;visibility:hidden;";
+    "position:fixed;left:-9999px;top:0;width:720px;height:630px;visibility:hidden;";
   document.body.append(probeEl);
   const probeTerm = new Terminal(createTermTheme());
   const probeFit = new FitAddon();

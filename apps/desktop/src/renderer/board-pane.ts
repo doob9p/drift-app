@@ -619,7 +619,7 @@ function uid(prefix: string): string {
 }
 
 const TERM_W = 720;
-const TERM_H = 420;
+const TERM_H = 630;
 const PROMPT_W = 380;
 const PROMPT_H = 520;
 const SUB_PROMPT_W = 320;
