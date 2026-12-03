@@ -915,3 +915,240 @@ button.ib-foot-count[aria-expanded="true"] {
   line-height: 1.55;
   color: var(--text-3);
 }
+
+/* ── 지시서 / 질문·답 탭 ── */
+.ib-tabs {
+  flex: 1;
+  display: flex;
+  gap: 2px;
+}
+.ib-tabs button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 0.8rem;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ib-tabs button.on {
+  background: var(--elevated);
+  color: var(--text);
+  font-weight: 650;
+}
+.ib-tab-n {
+  font-size: 0.68rem;
+  color: var(--warn);
+}
+.ib-head .hidden,
+.ib-tools .hidden {
+  display: none;
+}
+.ib-qa-arrow {
+  font-size: 0.7rem;
+  color: var(--text-3);
+}
+.ib-qa-state {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.68rem;
+  color: var(--text-2);
+}
+.ib-qa-state.ok { color: var(--ok); }
+.ib-qa-state.warn { color: var(--warn); }
+
+/* ── 질문·답 대화 ── */
+.ib-thread {
+  max-width: 780px;
+  display: grid;
+  gap: 18px;
+}
+.ib-bubble {
+  display: flex;
+  gap: 12px;
+}
+.ib-bubble-ico {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.ib-bubble-body {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+.ib-bubble-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  color: var(--text-2);
+}
+.ib-bubble-meta b {
+  color: var(--text);
+  font-weight: 600;
+}
+.ib-bubble-text {
+  padding: 12px 14px;
+  border-radius: 4px 12px 12px 12px;
+  background: var(--elevated);
+  font-size: 0.86rem;
+  line-height: 1.7;
+}
+.ib-bubble-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ib-bubble-actions select {
+  width: auto;
+  max-width: 320px;
+  height: 32px;
+  padding: 0 8px;
+  font-size: 0.76rem;
+  border: 1px solid var(--line-strong);
+}
+.ib-bubble-actions .ib-put {
+  height: 32px;
+}
+.ib-qa-wait {
+  margin-left: 42px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  font-size: 0.78rem;
+  color: var(--text-2);
+}
+
+/* ── 질문 입력칸 ── */
+.ib-ask {
+  flex: 0 0 auto;
+  display: grid;
+  gap: 8px;
+  padding: 12px 20px 14px;
+  border-top: 1px solid var(--line-strong);
+  background: var(--panel);
+}
+.ib-ask-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.74rem;
+  color: var(--text-2);
+}
+.ib-ask-top label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ib-ask-top select {
+  width: auto;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 0.74rem;
+  border: 1px solid var(--line-strong);
+}
+.ib-ask-hint {
+  margin-left: auto;
+}
+.ib-ask-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.ib-ask-text {
+  flex: 1;
+  display: flex;
+}
+.ib-ask-text textarea {
+  resize: none;
+  border: 1px solid var(--line-strong);
+  background: #0f1217;
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+.ib-ask-row .primary {
+  height: 40px;
+  padding: 0 18px;
+}
+
+/* ── 설정 › 답할 폴더 ── */
+.ib-set-answer {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-strong);
+}
+.ib-set-folders {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.ib-set-folders li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 10px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+}
+.ib-set-folder {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+}
+.ib-set .ib-set-folders select {
+  width: 84px;
+  height: 30px;
+  min-height: 30px;
+}
+.ib-set-folders li.ib-set-empty {
+  display: block;
+  font-size: 0.74rem;
+  color: var(--text-2);
+}
+.ib-set-row .ib-set-note {
+  margin: 0;
+  align-self: center;
+}
+.ib-set-row .ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 긴 폴더 경로가 설정 칸을 옆으로 밀지 않게 */
+.settings-pane[data-settings-pane="inbox"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.ib-set,
+.ib-set-answer,
+.ib-set-server,
+.ib-set-folders {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.ib-set-folders li {
+  min-width: 0;
+}

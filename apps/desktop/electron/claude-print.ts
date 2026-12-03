@@ -16,6 +16,8 @@ export async function runClaudePrint(opts: {
   cwd?: string;
   /** Soft timeout; default 3 minutes. */
   timeoutMs?: number;
+  /** Allow only read tools (Read, Grep, Glob) so Claude can look at the folder's code without changing it. No session is saved. */
+  readOnlyTools?: boolean;
 }): Promise<ClaudePrintResult> {
   const cli = detectClaudeCli();
   if (!cli.ok) {
@@ -40,7 +42,8 @@ export async function runClaudePrint(opts: {
         "text",
         // Disable tools + auto-deny prompts so -p cannot hang waiting for TTY.
         "--tools",
-        "",
+        opts.readOnlyTools ? "Read,Grep,Glob" : "",
+        ...(opts.readOnlyTools ? ["--no-session-persistence"] : []),
         "--permission-mode",
         "dontAsk",
         "--permission-prompts",

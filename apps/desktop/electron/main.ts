@@ -289,6 +289,11 @@ function ensureClaudeHost(): ClaudeHost {
       const rec = claudeSessions.get(fromCardId);
       return inboxService.sendFromSession(rec?.cwd ?? "", rec?.title ?? "Claude", body);
     },
+    askChannel: async (fromCardId, body) => {
+      if (!inboxService) return { error: "수신함이 아직 준비되지 않았습니다" };
+      const rec = claudeSessions.get(fromCardId);
+      return inboxService.askChannel(fromCardId, rec?.title ?? "Claude", body);
+    },
   });
   return claudeHost;
 }

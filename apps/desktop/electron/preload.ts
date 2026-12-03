@@ -891,6 +891,11 @@ export type InboxBridge = {
   setPrefs: (p: Record<string, unknown>) => Promise<void>;
   setServerConfig: (url: string, token: string, socketPath?: string) => Promise<any>;
   clearServerConfig: () => Promise<any>;
+  /** 다른 팀 채널에 묻기 (답은 [질문·답] 탭에 온다) */
+  ask: (channel: string, question: string) => Promise<{ result: string; id?: string } | { error: string }>;
+  qaRefresh: () => Promise<any>;
+  /** 글을 Claude 카드 입력칸에 넣는다. run = Enter 까지 */
+  deliverText: (cardId: string, text: string, run: boolean) => Promise<{ ok: true } | { error: string }>;
   onEvent: (cb: (ev: string, data: any) => void) => () => void;
 };
 
@@ -1321,6 +1326,9 @@ const api: DesktopApi = {
     setPrefs: (p) => ipcRenderer.invoke("inbox:set-prefs", p),
     setServerConfig: (url, token, socketPath) => ipcRenderer.invoke("inbox:config-set", url, token, socketPath),
     clearServerConfig: () => ipcRenderer.invoke("inbox:config-clear"),
+    ask: (channel, question) => ipcRenderer.invoke("inbox:ask", channel, question),
+    qaRefresh: () => ipcRenderer.invoke("inbox:qa-refresh"),
+    deliverText: (cardId, text, run) => ipcRenderer.invoke("inbox:deliver-text", cardId, text, run),
     onEvent: (cb) => {
       const handler = (_e: unknown, msg: { ev: string; data: unknown }) => cb(msg.ev, msg.data);
       ipcRenderer.on("inbox:event", handler);

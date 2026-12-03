@@ -47,6 +47,11 @@ const TOOLS = [
     bundle: { type: "string", description: "(3) 묶음 이름. 받는 쪽에 제목처럼 보인다. 예: \\"결제\\"" },
     items: { type: "array", description: "(3) 묶을 것들. {path, channel} 또는 {title, text, channel}", items: { type: "object", properties: { path: { type: "string" }, title: { type: "string" }, text: { type: "string" }, channel: { type: "string", enum: ["aos", "ios", "web", "back"] } }, required: ["channel"] } },
   } } },
+  { name: "ask_channel", description: "다른 팀 채널(aos, ios, web, back)에 질문하고 답을 기다린다. 그 채널을 답할 폴더로 정한 팀원 PC 에서 일회용 Claude 가 그 팀 프로젝트 코드를 읽기만 하고 답한다(예: aos 가 back 에 \\"포인트 API 응답에 만료일 필드 있나요?\\"). 지금 답할 PC 가 없어도 서버가 24시간 맡아 두었다가, 답할 PC 가 켜지면 답해 이 세션 입력칸에 넣어 준다(그때는 바로 돌아온다). 답할 PC 가 있으면 기본 5분 기다리고, 넘으면 답이 올 때 입력칸에 넣어 준다. 상대는 맥락을 모르므로 무엇을 왜 묻는지, 관련 API·화면 이름을 구체적으로 쓴다.", inputSchema: { type: "object", properties: {
+    channel: { type: "string", enum: ["aos", "ios", "web", "back"], description: "물어볼 채널" },
+    question: { type: "string", description: "질문. 상대가 맥락 없이 이해하게 구체적으로" },
+    timeout_sec: { type: "number", description: "답을 기다릴 최대 시간(초), 기본 300" },
+  }, required: ["channel", "question"] } },
   { name: "web_list", description: "List web (browser) cards on the Drift board with id, title, URL and whether AI control is on.", inputSchema: { type: "object", properties: {} } },
   { name: "web_open", description: "Open a URL in a Drift board web card the user can watch (linked to this session). Pass card to navigate an existing card instead. Cards you open have AI control on.", inputSchema: { type: "object", properties: { url: { type: "string", description: "http(s) URL" }, card: { type: "string", description: "Existing web card id or title to navigate (optional)" } }, required: ["url"] } },
   { name: "web_snapshot", description: "Read the current page of a web card: URL, title, visible text, and numbered interactive elements (refs) currently in view. Call this before clicking or typing, and again after the page changes.", inputSchema: { type: "object", properties: { card: { type: "string", description: "Web card id or title; defaults to the card linked to this session" } } } },
@@ -76,6 +81,16 @@ async function handle(msg) {
       const r = await call("POST", "send", { session: args.session, message: args.message, wait: args.wait_for_reply === true });
       if (r.error) return reply(id, text(r.error, true));
       return reply(id, text(r.reply ?? r.result ?? "sent"));
+    }
+    if (params?.name === "ask_channel") {
+      // 오래 기다릴 때 Claude Code 가 진행 없음으로 끊지 않게 30초마다 진행 알림(progressToken 을 준 경우만)
+      const tok = params?._meta?.progressToken;
+      let n = 0;
+      const t0 = Date.now();
+      const tick = tok !== undefined && setInterval(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: tok, progress: ++n, message: args.channel + " 채널 답 기다리는 중 (" + Math.round((Date.now() - t0) / 1000) + "초)" } }) + "\\n"), 30000);
+      const r = await call("POST", "ask", { channel: args.channel, question: args.question, timeout: args.timeout_sec });
+      if (tick) clearInterval(tick);
+      return reply(id, r.error ? text(r.error, true) : text(r.result || "asked"));
     }
     if (params?.name === "send_to_inbox") {
       const r = await call("POST", "inbox", { path: args.path, title: args.title, text: args.text, channels: args.channels, to: args.to, bundle: args.bundle, items: args.items });
@@ -176,6 +191,8 @@ type ClaudeHostDeps = {
   ) => Promise<{ text?: string; image?: { data: string; mimeType: string }; error?: string }>;
   /** MCP send_to_inbox: 이 카드의 폴더 기준으로 수신함에 보낸다 (electron/inbox/service.ts) */
   sendToInbox?: (fromCardId: string, body: unknown) => Promise<{ result: string } | { error: string }>;
+  /** MCP ask_channel: 다른 팀 채널에 묻고 답을 기다린다 */
+  askChannel?: (fromCardId: string, body: unknown) => Promise<{ result: string } | { error: string }>;
 };
 
 const STATUSLINE_RELAY_SOURCE = `const http = require("node:http");
@@ -751,6 +768,16 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
           return;
         }
         sendJson(res, 200, { result: "sent" });
+        return;
+      }
+      if (route === "ask" && req.method === "POST") {
+        if (!deps.askChannel) {
+          sendJson(res, 501, { error: "이 Drift 빌드에는 수신함이 없습니다" });
+          return;
+        }
+        let body: unknown = {};
+        try { body = JSON.parse((await readBody(req)) || "{}"); } catch { sendJson(res, 400, { error: "요청을 읽지 못했습니다" }); return; }
+        sendJson(res, 200, await deps.askChannel(cardId, body));
         return;
       }
       if (route === "inbox" && req.method === "POST") {

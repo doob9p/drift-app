@@ -13,17 +13,23 @@ type Entry = {
   id: string; title: string; from: string; bundle: string | null; direct: boolean; at: number;
   chs: Channel[]; parts: Part[]; unread: boolean; handled: Handled | null;
 };
-type Person = { id: string; name: string; mine: boolean; version: string; channels: Channel[]; state: "idle" | "working" | "away" };
+type Person = { id: string; name: string; mine: boolean; version: string; channels: Channel[]; answers: Channel[]; state: "idle" | "working" | "away" };
+type QaItem = {
+  id: string; to: Channel; question: string; from: string; at: number;
+  answer: string | null; by: string | null; answeredAt: number | null; mine: boolean; answering: boolean;
+};
 type State = {
   conn: "unconfigured" | "connecting" | "online" | "offline" | "error" | "hidden";
   connError: string | null;
   server: { source: "env" | "saved" | "potomon" | "none"; url: string | null; tokenSaved: boolean };
-  prefs: { name: string; channels: Channel[]; prefix: string; notify: boolean; badge: boolean; hidden: boolean; lastCwdByChannel: Partial<Record<Channel, string>> };
+  prefs: { name: string; channels: Channel[]; prefix: string; notify: boolean; badge: boolean; hidden: boolean; answerFolders: Array<{ cwd: string; channel: Channel }>; lastCwdByChannel: Partial<Record<Channel, string>> };
   entries: Entry[];
   presence: Person[];
   loading: boolean;
   listError: string | null;
   checkedAt: number;
+  qa: QaItem[];
+  qaError: string | null;
 };
 type Session = { cardId: string; title: string; cwd: string; status: string };
 type Filter = "all" | "unread" | "direct" | "handled";
@@ -75,12 +81,18 @@ export function mountInboxPane(opts: {
   let sessions: Session[] = [];
   let pickedCard: string | null = null;
   let presOpen = false;
+  // 질문·답 탭
+  let tab: "mail" | "qa" = "mail";
+  let qaSel: string | null = null;
+  let qaCh: Channel = "back";
+  let qaDraft = "";
+  let qaSending = false;
   const settingsRenderers: Array<() => void> = [];
 
   // ── 목록(왼쪽) 뼈대 ──
   opts.listHost.innerHTML = `
     <div class="ib-head">
-      <span class="ib-head-title">수신함</span>
+      <div class="ib-tabs" role="tablist" aria-label="수신함 보기" data-ib-tabs></div>
       <button type="button" class="icon ghost" data-ib-markall title="모두 읽음으로" aria-label="모두 읽음으로">${icons.check(14)}</button>
       <button type="button" class="icon ghost" data-ib-refresh title="새 지시서 확인" aria-label="새 지시서 확인">${icons.refresh(14)}</button>
     </div>
@@ -98,7 +110,7 @@ export function mountInboxPane(opts: {
   $l("[data-ib-refresh]").addEventListener("click", async (e) => {
     const b = e.currentTarget as HTMLButtonElement;
     b.classList.add("is-spinning");
-    try { await api.refresh(); } finally { b.classList.remove("is-spinning"); }
+    try { await (tab === "qa" ? api.qaRefresh() : api.refresh()); } finally { b.classList.remove("is-spinning"); }
   });
   $l("[data-ib-markall]").addEventListener("click", () => void api.markAllRead());
 
@@ -124,6 +136,13 @@ export function mountInboxPane(opts: {
     });
   };
   const selected = (): Entry | null => st?.entries.find((e) => e.id === selId) ?? null;
+  const qaVisible = (): QaItem[] => (st?.qa ?? []).filter((q) => !query || `${q.question} ${q.from} ${q.answer ?? ""} ${q.by ?? ""}`.toLowerCase().includes(query));
+  const firstLine = (t: string) => (t || "").split("\n").map((l) => l.trim()).find(Boolean)?.replace(/[#*`>|]/g, "") ?? "";
+  /** "이름 / 세션" → 이름 (세션) */
+  const shortFrom = (f: string) => { const [who, ...rest] = String(f || "?").split(" / "); return rest.length ? `${who} (${rest.join(" / ")})` : who; };
+  const qaStateHtml = (q: QaItem) => q.answering ? `<span class="ib-qa-state warn"><i class="ib-dot ib-dot-warn"></i>내 PC 가 답하는 중</span>`
+    : q.answer != null ? `<span class="ib-qa-state ok"><i class="ib-dot ib-dot-ok"></i>답 옴${q.by ? ` · ${esc(shortFrom(q.by))}` : ""}</span>`
+      : `<span class="ib-qa-state off"><i class="ib-dot ib-dot-off"></i>답 기다리는 중</span>`;
 
   function select(id: string | null) {
     selId = id;
@@ -138,6 +157,21 @@ export function mountInboxPane(opts: {
   // ── 그리기: 목록 ──
   function renderList() {
     if (!st) return;
+    const waitingQa = st.qa.filter((q) => q.mine && !q.answer).length;
+    $l("[data-ib-tabs]").innerHTML = (["mail", "qa"] as const).map((k) =>
+      `<button type="button" role="tab" aria-selected="${tab === k}" class="${tab === k ? "on" : ""}" data-tab="${k}">${k === "mail" ? "지시서" : "질문·답"}${k === "qa" && waitingQa ? `<span class="ib-tab-n" title="답 기다리는 내 질문">${waitingQa}</span>` : ""}</button>`).join("");
+    $l("[data-ib-tabs]").querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((b) => {
+      b.onclick = () => {
+        tab = b.dataset.tab as "mail" | "qa";
+        if (tab === "qa") void api.qaRefresh();
+        renderList();
+        renderStage();
+      };
+    });
+    $l("[data-ib-markall]").classList.toggle("hidden", tab === "qa");
+    $l("[data-ib-filters]").classList.toggle("hidden", tab === "qa");
+    $l("[data-ib-chs]").classList.toggle("hidden", tab === "qa");
+    $l<HTMLInputElement>("[data-ib-q]").placeholder = tab === "qa" ? "질문·답 검색" : "제목·보낸 사람 검색";
     const counts: Record<Filter, number> = {
       all: st.entries.length,
       unread: st.entries.filter((e) => e.unread).length,
@@ -169,9 +203,29 @@ export function mountInboxPane(opts: {
       (setup.querySelector("[data-ib-open-settings]") as HTMLButtonElement).onclick = () => opts.openSettings();
     }
 
-    const list = visible();
     const ul = $l<HTMLUListElement>("[data-ib-list]");
     const top = ul.scrollTop;
+    if (tab === "qa") {
+      const items = qaVisible();
+      ul.innerHTML = items.length
+        ? items.map((q) => `
+        <li role="option" aria-selected="${q.id === qaSel}">
+          <button type="button" class="ib-row${q.id === qaSel ? " sel" : ""}" data-qa="${esc(q.id)}">
+            <span class="ib-row-top">
+              <span class="ib-row-title">${esc(firstLine(q.question) || "(빈 질문)")}</span>
+              <span class="ib-row-ago">${ago(q.at)}</span>
+            </span>
+            <span class="ib-row-meta">
+              <span class="ib-row-from">${esc(shortFrom(q.from))}</span><span class="ib-qa-arrow" aria-label="에서">→</span>${chip(q.to)}
+              ${qaStateHtml(q)}
+            </span>
+          </button>
+        </li>`).join("")
+        : `<li class="ib-empty">${st.qaError ? esc(st.qaError) : query ? "이 조건에 맞는 질문이 없습니다" : "최근 3일 동안 오간 질문이 없습니다.<br>아래 입력칸이나 Claude 카드의 ask_channel 로 다른 팀에 물어볼 수 있습니다."}</li>`;
+      ul.scrollTop = top;
+      ul.querySelectorAll<HTMLButtonElement>("[data-qa]").forEach((b) => { b.onclick = () => { qaSel = b.dataset.qa!; renderList(); renderStage(); void loadSessions(); }; });
+    } else {
+    const list = visible();
     ul.innerHTML = list.length
       ? list.map((e) => `
         <li role="option" aria-selected="${e.id === selId}">
@@ -193,6 +247,7 @@ export function mountInboxPane(opts: {
       : `<li class="ib-empty">${st.loading ? "불러오는 중…" : st.listError ? `목록을 읽지 못했습니다: ${esc(st.listError)}` : st.entries.length ? "이 조건에 맞는 지시서가 없습니다" : "최근 3일 동안 받은 지시서가 없습니다"}</li>`;
     ul.scrollTop = top;
     ul.querySelectorAll<HTMLButtonElement>("[data-id]").forEach((b) => { b.onclick = () => select(b.dataset.id!); });
+    }
 
     const dotCls = st.conn === "online" ? "ok" : st.conn === "connecting" ? "warn" : st.conn === "unconfigured" || st.conn === "hidden" ? "off" : "err";
     const connText = st.conn === "hidden" ? "숨김 · 다른 사람에게 안 보임 · 1분마다 확인"
@@ -238,6 +293,7 @@ export function mountInboxPane(opts: {
     return sessions.find((s) => s.status !== "running")?.cardId ?? sessions[0]?.cardId ?? null;
   }
   function renderStage() {
+    if (tab === "qa") return renderQaStage();
     const e = selected();
     if (!e) {
       stageEl.innerHTML = `<div class="ib-stage-empty">${icons.inbox(28)}<p>${st?.entries.length ? "왼쪽에서 지시서를 고르세요" : "받은 지시서가 여기에 보입니다"}</p></div>`;
@@ -285,6 +341,84 @@ export function mountInboxPane(opts: {
     (stageEl.querySelector("[data-ib-put]") as HTMLButtonElement).onclick = () => void deliver(false);
   }
 
+  function renderQaStage() {
+    if (!st) return;
+    const q = st.qa.find((x) => x.id === qaSel) ?? null;
+    const answerers = (c: Channel) => st!.presence.filter((p) => !p.mine && p.answers.includes(c)).length;
+    const canAsk = st.conn === "online";
+    const thread = !q
+      ? `<div class="ib-stage-empty">${icons.inbox(28)}<p>왼쪽에서 질문을 고르거나, 아래에서 다른 팀에 물어보세요</p></div>`
+      : `<div class="ib-stage-scroll"><div class="ib-thread">
+          <article class="ib-bubble">
+            <span class="ib-bubble-ico ib-ch-${esc(q.to)}" aria-hidden="true">Q</span>
+            <div class="ib-bubble-body">
+              <div class="ib-bubble-meta"><b>${esc(shortFrom(q.from))}</b> → ${chip(q.to)} · ${clock(q.at)}${q.mine ? ` <span class="ib-tag">내 질문</span>` : ""}</div>
+              <div class="ib-bubble-text msg-body md">${renderMarkdown(q.question)}</div>
+            </div>
+          </article>
+          ${q.answer != null ? `
+          <article class="ib-bubble">
+            <span class="ib-bubble-ico ib-ch-${esc(q.to)}" aria-hidden="true">A</span>
+            <div class="ib-bubble-body">
+              <div class="ib-bubble-meta"><b>${esc(shortFrom(q.by ?? "?"))}</b>${q.answeredAt ? ` · ${clock(q.answeredAt)}` : ""}</div>
+              <div class="ib-bubble-text msg-body md">${renderMarkdown(q.answer)}</div>
+              <div class="ib-bubble-actions">
+                ${sessions.length ? `<select data-qa-card aria-label="넣을 Claude 세션">${sessions.map((s) => `<option value="${esc(s.cardId)}">${esc(s.title)} · ${esc(s.cwd.replace(/^\/Users\/[^/]+/, "~"))}</option>`).join("")}</select>
+                <button type="button" class="ib-put" data-qa-put>Claude 세션에 넣기</button>` : `<span class="ib-actions-hint">보드에 Claude 카드를 열면 답을 세션에 넣을 수 있습니다</span>`}
+              </div>
+            </div>
+          </article>` : `<div class="ib-qa-wait">${q.answering ? "이 PC 가 답할 폴더의 코드를 읽고 답하는 중입니다…" : `답을 기다리는 중 · 지금 ${q.to} 에 답할 PC ${answerers(q.to)}대${answerers(q.to) ? "" : " (켜지면 서버가 맡아 둔 질문에 답합니다, 24시간)"}`}</div>`}
+        </div></div>`;
+    stageEl.innerHTML = `
+      <div class="ib-stage-bar"><span>${q ? `${esc(shortFrom(q.from))} → ${esc(q.to)} · 질문·답` : "질문·답"}</span><span>다른 팀 PC 의 Claude 가 그 팀 코드를 읽고 답합니다</span></div>
+      ${thread}
+      <form class="ib-ask" data-qa-form>
+        <div class="ib-ask-top">
+          <span>새 질문</span>
+          <label>받는 채널 <select data-qa-ch>${CHANNELS.map((c) => `<option value="${c}"${c === qaCh ? " selected" : ""}>${c}</option>`).join("")}</select></label>
+          <span class="ib-ask-hint" data-qa-hint></span>
+        </div>
+        <div class="ib-ask-row">
+          <label class="ib-ask-text"><span class="ib-sr">질문 내용</span><textarea rows="2" data-qa-text placeholder="무엇을 왜 묻는지, API·화면 이름을 구체적으로 쓰면 답이 정확해집니다" ${canAsk ? "" : "disabled"}>${esc(qaDraft)}</textarea></label>
+          <button type="submit" class="primary" data-qa-send ${canAsk && qaDraft.trim() && !qaSending ? "" : "disabled"}>묻기</button>
+        </div>
+      </form>`;
+    const hint = stageEl.querySelector("[data-qa-hint]") as HTMLElement;
+    const paintHint = () => {
+      const n = answerers(qaCh);
+      hint.textContent = !canAsk ? (st!.conn === "hidden" ? "숨김 중에는 물을 수 없습니다" : "서버에 연결되어 있지 않습니다")
+        : n ? `지금 ${qaCh} 에 답할 PC ${n}대` : `지금 ${qaCh} 에 답할 PC 가 없습니다 · 서버가 24시간 맡아 둡니다`;
+    };
+    paintHint();
+    const ta = stageEl.querySelector("[data-qa-text]") as HTMLTextAreaElement;
+    const sendBtn = stageEl.querySelector("[data-qa-send]") as HTMLButtonElement;
+    (stageEl.querySelector("[data-qa-ch]") as HTMLSelectElement).onchange = (ev) => { qaCh = (ev.target as HTMLSelectElement).value as Channel; paintHint(); };
+    ta.oninput = () => { qaDraft = ta.value; sendBtn.disabled = !canAsk || !qaDraft.trim() || qaSending; };
+    ta.onkeydown = (ev) => { if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); (stageEl.querySelector("[data-qa-form]") as HTMLFormElement).requestSubmit(); } };
+    (stageEl.querySelector("[data-qa-form]") as HTMLFormElement).onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (!qaDraft.trim() || qaSending) return;
+      qaSending = true;
+      sendBtn.disabled = true;
+      const r = await api.ask(qaCh, qaDraft.trim());
+      qaSending = false;
+      if ("error" in r) { showToast("질문을 보내지 못했습니다", "error", { detail: r.error }); renderQaStage(); return; }
+      qaDraft = "";
+      if (r.id) qaSel = r.id;
+      showToast(`${qaCh} 채널에 물었습니다`, "ok", { detail: r.result });
+      renderList();
+      renderQaStage();
+    };
+    const put = stageEl.querySelector("[data-qa-put]") as HTMLButtonElement | null;
+    if (put && q) put.onclick = async () => {
+      const card = (stageEl.querySelector("[data-qa-card]") as HTMLSelectElement).value;
+      const text = `[${q.to} 채널 답변 · ${q.by ?? "?"}] 질문: ${firstLine(q.question)}\n\n${q.answer ?? ""}`;
+      const r = await api.deliverText(card, text, false);
+      if ("error" in r) showToast("세션에 넣지 못했습니다", "error", { detail: r.error });
+      else showToast("답을 세션 입력칸에 넣었습니다", "ok");
+    };
+  }
+
   async function deliver(run: boolean) {
     const e = selected();
     if (!e) return;
@@ -315,7 +449,7 @@ export function mountInboxPane(opts: {
     else if (ev === "toast") showToast(data.message, data.kind);
     else if (ev === "arrived") {
       showToast(`새 지시서: ${data.title}${data.from ? ` (${data.from})` : ""}`, "info", {
-        action: { label: "보기", onClick: () => { opts.show(); select(data.id); } },
+        action: { label: "보기", onClick: () => { tab = "mail"; opts.show(); select(data.id); } },
       });
     }
   });
@@ -326,6 +460,15 @@ export function mountInboxPane(opts: {
     if (!active || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const t = ev.target as HTMLElement | null;
     if (t && (t.closest("input, textarea, select, [contenteditable='true'], .xterm") || document.querySelector(".modal-backdrop:not(.hidden), .ib-modal"))) return;
+    if (tab === "qa") {
+      const items = qaVisible();
+      const k = items.findIndex((q) => q.id === qaSel);
+      const go = (n?: QaItem) => { if (n) { qaSel = n.id; renderList(); renderStage(); } };
+      if (ev.key === "j" || ev.key === "ArrowDown") { ev.preventDefault(); go(items[Math.min(items.length - 1, k + 1)]); }
+      else if (ev.key === "k" || ev.key === "ArrowUp") { ev.preventDefault(); go(items[Math.max(0, k - 1)]); }
+      else if (ev.key === "/") { ev.preventDefault(); $l<HTMLInputElement>("[data-ib-q]").focus(); }
+      return;
+    }
     const list = visible();
     const i = list.findIndex((e) => e.id === selId);
     if (ev.key === "j" || ev.key === "ArrowDown") { ev.preventDefault(); const n = list[Math.min(list.length - 1, i + 1)]; if (n) select(n.id); }
@@ -466,6 +609,11 @@ export function mountInboxPane(opts: {
           <label class="ib-check"><input type="checkbox" data-s-hidden />숨김 — 다른 사람 접속자 목록에 나를 보이지 않기</label>
           <p class="ib-set-note">숨김이면 서버에 붙어 있지 않고 1분마다 지시서를 확인합니다. 실시간 알림, 접속자 목록, 나에게만 보낸 지시서는 꺼지고, 보내기·처리 알림 때만 잠깐 붙습니다.</p>
         </div>
+        <div class="ib-set-answer">
+          <div class="ib-set-sub">답할 폴더 <small>— 그 채널로 질문이 오면 이 PC 가 폴더 코드를 읽기만 해서 답합니다</small></div>
+          <ul class="ib-set-folders" data-s-folders></ul>
+          <div class="ib-set-row"><button type="button" class="ghost" data-s-folder-add>${icons.folderPlus(13)} 폴더 추가</button><span class="ib-set-note" data-s-folder-note></span></div>
+        </div>
         <div class="ib-set-server">
           <div class="ib-set-sub">서버 <small data-s-source></small></div>
           <label><span>주소</span><input type="url" data-s-url placeholder="https://… (사내 수신함 서버)" /></label>
@@ -489,6 +637,13 @@ export function mountInboxPane(opts: {
     });
     $s("[data-s-clear]").addEventListener("click", async () => { await api.clearServerConfig(); showToast("수신함 서버 설정을 지웠습니다", "ok"); });
     $s("[data-s-reconnect]").addEventListener("click", () => void api.reconnect());
+    $s("[data-s-folder-add]").addEventListener("click", async () => {
+      const dir = await window.cursorTerm.pickDirectory({ title: "질문에 답할 프로젝트 폴더" });
+      if (!dir || !st) return;
+      if (st.prefs.answerFolders.some((f) => f.cwd === dir)) return showToast("이미 추가한 폴더입니다", "info");
+      const ch = st.prefs.channels[0] ?? "back";
+      void api.setPrefs({ answerFolders: [...st.prefs.answerFolders, { cwd: dir, channel: ch }] });
+    });
 
     const paintSettings = () => {
       if (!st) return;
@@ -514,6 +669,24 @@ export function mountInboxPane(opts: {
           void api.setPrefs({ channels: next });
         };
       });
+      const folders = st.prefs.answerFolders;
+      $s("[data-s-folders]").innerHTML = folders.length
+        ? folders.map((f, i) => `<li>
+            <span class="ib-set-folder" title="${esc(f.cwd)}">${esc(f.cwd.replace(/^\/Users\/[^/]+/, "~"))}</span>
+            <select data-fi="${i}" aria-label="이 폴더가 답할 채널">${CHANNELS.map((c) => `<option value="${c}"${c === f.channel ? " selected" : ""}>${c}</option>`).join("")}</select>
+            <button type="button" class="icon ghost" data-fdel="${i}" aria-label="이 폴더 빼기">${icons.close(12)}</button>
+          </li>`).join("")
+        : `<li class="ib-set-empty">아직 없습니다. 내 프로젝트 폴더를 추가하면 다른 팀 질문에 자동으로 답합니다.</li>`;
+      $s("[data-s-folders]").querySelectorAll<HTMLSelectElement>("[data-fi]").forEach((sel) => {
+        sel.onchange = () => {
+          const next = folders.map((f, i) => (i === Number(sel.dataset.fi) ? { ...f, channel: sel.value as Channel } : f));
+          void api.setPrefs({ answerFolders: next });
+        };
+      });
+      $s("[data-s-folders]").querySelectorAll<HTMLButtonElement>("[data-fdel]").forEach((b) => {
+        b.onclick = () => void api.setPrefs({ answerFolders: folders.filter((_, i) => i !== Number(b.dataset.fdel)) });
+      });
+      $s("[data-s-folder-note]").textContent = folders.length && st.conn === "hidden" ? "숨김 중에는 질문을 받지 못합니다" : folders.length ? "읽기 도구(Read·Grep·Glob)만 쓰고 파일은 고치지 않습니다" : "";
       const c = st.conn;
       const cls = c === "online" ? "ok" : c === "connecting" ? "warn" : c === "unconfigured" || c === "hidden" ? "off" : "err";
       const head = c === "hidden" ? "숨김" : c === "online" ? "연결됨" : c === "connecting" ? "연결하는 중…" : c === "unconfigured" ? "서버 설정 필요" : c === "error" ? "연결 안 됨" : "연결 끊김";

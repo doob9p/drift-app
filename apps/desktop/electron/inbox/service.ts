@@ -10,6 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Notification, app, net, powerMonitor, safeStorage } from "electron";
 import { io, type Socket } from "socket.io-client";
+import { runClaudePrint } from "../claude-print";
 
 export const INBOX_CHANNELS = ["aos", "ios", "web", "back"] as const;
 export type InboxChannel = (typeof INBOX_CHANNELS)[number];
@@ -28,6 +29,8 @@ export type InboxPrefs = {
   badge: boolean;
   /** 숨김: 소켓을 붙여 두지 않아 다른 사람 접속자 목록에 안 보인다. 목록은 HTTP 로 1분마다 */
   hidden: boolean;
+  /** 답할 폴더: 그 채널로 질문이 오면 이 PC 가 그 폴더 코드를 읽기만 해서 답한다(ask_channel) */
+  answerFolders: Array<{ cwd: string; channel: InboxChannel }>;
   /** 채널마다 마지막으로 지시서를 넣은 Claude 세션 폴더 → 다음에 추천 */
   lastCwdByChannel: Partial<Record<InboxChannel, string>>;
 };
@@ -52,7 +55,23 @@ export type InboxPerson = {
   mine: boolean;
   version: string;
   channels: InboxChannel[];
+  /** 이 사람 PC 가 답하는 채널(답할 폴더) */
+  answers: InboxChannel[];
   state: "idle" | "working" | "away";
+};
+export type QaItem = {
+  id: string;
+  to: InboxChannel;
+  question: string;
+  from: string;
+  at: number;
+  answer: string | null;
+  by: string | null;
+  answeredAt: number | null;
+  /** 이 PC 에서 물은 것 */
+  mine: boolean;
+  /** 이 PC 가 지금 답하는 중 */
+  answering: boolean;
 };
 export type InboxConn = "unconfigured" | "connecting" | "online" | "offline" | "error" | "hidden";
 export type InboxState = {
@@ -65,6 +84,8 @@ export type InboxState = {
   loading: boolean;
   listError: string | null;
   checkedAt: number;
+  qa: QaItem[];
+  qaError: string | null;
 };
 export type InboxSession = { cardId: string; tabId: string; title: string; cwd: string; status: string };
 
@@ -98,6 +119,9 @@ export function createInboxService(opts: {
     notify: rawPrefs.notify !== false,
     badge: rawPrefs.badge !== false,
     hidden: rawPrefs.hidden === true,
+    answerFolders: Array.isArray(rawPrefs.answerFolders)
+      ? rawPrefs.answerFolders.filter((f: any) => typeof f?.cwd === "string" && isChannel(f?.channel))
+      : [],
     lastCwdByChannel: rawPrefs.lastCwdByChannel && typeof rawPrefs.lastCwdByChannel === "object" ? rawPrefs.lastCwdByChannel : {},
   };
   const savePrefs = () => writeJSON(prefsFile, prefs);
@@ -177,12 +201,15 @@ export function createInboxService(opts: {
   const ownSent = new Map<string, number>();
   const markOwnSent = (ch: string, name: string) => ownSent.set(`${ch}/${name}`, Date.now());
   let notifiedIds = new Set<string>();
+  let qaItems: QaItem[] = [];
+  let qaError: string | null = null;
   let firstLoad = true;
 
   const snapshot = (): InboxState => ({
     conn, connError,
     server: { source: serverSource, url: runtime.url, tokenSaved },
     prefs, entries, presence, loading, listError, checkedAt,
+    qa: qaItems, qaError,
   });
   const pushState = () => {
     opts.send("inbox:event", { ev: "state", data: snapshot() });
@@ -207,14 +234,20 @@ export function createInboxService(opts: {
     if (!sock?.connected) return;
     sock.emit("hello", {
       name: prefs.name.trim(),
-      sessions: prefs.channels.length ? [{ name: "수신함", channels: prefs.channels, qa: "", state: "idle" }] : [],
+      sessions: [
+        ...(prefs.channels.length ? [{ name: "수신함", channels: prefs.channels, qa: "", state: "idle" }] : []),
+        // 답할 폴더: 서버가 "그 채널에 답할 세션" 으로 센다(질문한 쪽에 바로 기다릴지 알려 준다)
+        ...prefs.answerFolders.map((f) => ({ name: path.basename(f.cwd), channels: [], qa: f.channel, state: answeringIds.size ? "working" : "idle" })),
+      ],
       potomon: false, duel: false, duelTeam: false, critters: [],
       ...helloExtra,
       user: os.userInfo().username, host: os.hostname(), version: runtime.version || `drift-${opts.appVersion}`,
     });
   }
   function subscribe() {
-    if (sock?.connected) sock.emit("subscribe", [...prefs.channels].sort());
+    // qa:<채널> = 이 PC 가 그 채널 질문에 답한다
+    const qaChs = [...new Set(prefs.answerFolders.map((f) => `qa:${f.channel}`))];
+    if (sock?.connected) sock.emit("subscribe", [...prefs.channels, ...qaChs].sort());
   }
 
   async function connect() {
@@ -251,6 +284,7 @@ export function createInboxService(opts: {
       hello();
       pushState();
       void loadHandled();
+      void loadQa();
       void refresh();
     });
     s.on("disconnect", () => {
@@ -274,6 +308,8 @@ export function createInboxService(opts: {
       }
       void refresh();
     });
+    s.on("question", (q: any) => void onQuestion(q, q?.sid === s.id));
+    s.on("answer", (a: any) => onAnswer(a));
     s.on("inbox:handled", (r: any) => {
       if (r?.channel && r?.name) {
         handled.set(`${r.channel}/${r.name}`, { channel: r.channel, name: r.name, by: String(r.by || "?"), how: String(r.how || ""), at: Number(r.at) || Date.now() });
@@ -301,6 +337,7 @@ export function createInboxService(opts: {
       mine: p?.id === myId,
       version: String(p?.version || ""),
       channels: chs,
+      answers: [...new Set(ss.map((x) => x?.qa))].filter(isChannel),
       state: working ? "working" : p?.away ? "away" : "idle",
     };
   }
@@ -577,6 +614,17 @@ export function createInboxService(opts: {
     return { ok: true };
   }
 
+  /** 아무 글이나 Claude 카드 입력칸에 (질문·답 탭의 "세션에 넣기") */
+  function deliverText(cardId: string, text: string, run: boolean): { ok: true } | { error: string } {
+    const s = opts.listClaudeSessions().find((x) => x.cardId === cardId);
+    if (!s) return { error: "그 Claude 세션이 닫혔습니다" };
+    const msg = String(text ?? "").trim();
+    if (!msg) return { error: "넣을 내용이 없습니다" };
+    if (!opts.writeToTab(s.tabId, `\x1b[200~${msg.replace(/\r?\n/g, "\r")}\x1b[201~`)) return { error: "세션 터미널에 쓸 수 없습니다" };
+    if (run) setTimeout(() => opts.writeToTab(s.tabId, "\r"), 300);
+    return { ok: true };
+  }
+
   function sessions() {
     return opts.listClaudeSessions().map((s) => ({ cardId: s.cardId, title: s.title, cwd: s.cwd, status: s.status }));
   }
@@ -686,8 +734,146 @@ export function createInboxService(opts: {
     return { result: `${f.name} 을(를) 수신함 ${done.map((c) => `inbox/${c}/`).join(", ")} 에 보냈습니다.${who}${r.failed.length ? ` 실패: ${r.failed.join(" / ")}` : ""}` };
   }
 
+  // ── 질문·답 (Patchbay 와 같은 서버 프로토콜: ask / question / claim / answer / qa:list) ──
+  const answeringIds = new Set<string>();
+  const qaSeen = new Set<string>();
+  /** 내가(카드가) 물은 질문: 답을 기다리는 중이면 done, 아니면 늦게 온 답을 넣을 카드 */
+  const qaWaits = new Map<string, { cardId: string | null; done?: (a: any) => void }>();
+  const firstLine = (t: string) => (t || "").split("\n").map((l) => l.trim()).find(Boolean)?.replace(/[#*`>|]/g, "").slice(0, 80) ?? "";
+  const QA_PROMPT = (q: { from: string; to: string; question: string }) =>
+    `다른 팀(${q.from})이 ${q.to} 채널로 이 프로젝트에 대해 질문했습니다.\n`
+    + "이 폴더의 코드를 읽고 사실대로 짧고 정확하게 답하세요. 파일 경로·API·필드 이름을 근거로 붙이고, 모르면 모른다고 하세요. 파일은 고치지 않습니다.\n\n"
+    + `질문:\n${q.question}`;
+
+  function upsertQa(x: Partial<QaItem> & { id: string }) {
+    const i = qaItems.findIndex((q) => q.id === x.id);
+    const base: QaItem = i >= 0 ? qaItems[i] : { id: x.id, to: "back", question: "", from: "", at: Date.now(), answer: null, by: null, answeredAt: null, mine: false, answering: false };
+    const next = { ...base, ...Object.fromEntries(Object.entries(x).filter(([, v]) => v !== undefined)) } as QaItem;
+    if (i >= 0) qaItems[i] = next; else qaItems.unshift(next);
+    // 최근 3일만
+    qaItems = qaItems.filter((q) => Date.now() - q.at < KEEP_MS).sort((a, b) => b.at - a.at).slice(0, 200);
+  }
+  async function loadQa() {
+    const r = await ack("qa:list", {}, 10_000);
+    if (r?.error || !Array.isArray(r?.items)) { qaError = r?.error ? String(r.error) : "질문·답 기록이 없는 서버입니다"; pushState(); return; }
+    qaError = null;
+    for (const q of r.items) {
+      if (!q?.id || !isChannel(q.to)) continue;
+      upsertQa({
+        id: String(q.id), to: q.to, question: String(q.question || ""), from: String(q.from || ""),
+        at: Number(q.at) || Date.now(), answer: q.answer != null ? String(q.answer) : null,
+        by: q.by != null ? String(q.by) : null, answeredAt: Number(q.answeredAt) || null,
+      });
+    }
+    pushState();
+  }
+
+  async function onQuestion(q: any, mine: boolean) {
+    if (!q?.id || !isChannel(q.to)) return;
+    const id = String(q.id);
+    // 채널 방과 전체 방에 둘 다 있으면 같은 질문이 두 번 온다
+    if (qaSeen.has(`q${id}`)) return;
+    qaSeen.add(`q${id}`);
+    upsertQa({ id, to: q.to, question: String(q.question || ""), from: String(q.from || ""), at: Number(q.at) || Date.now(), mine: mine || undefined });
+    pushState();
+    if (mine) return;
+    const folder = prefs.answerFolders.find((f) => f.channel === q.to && fs.existsSync(f.cwd));
+    if (!folder) return;
+    // 여러 PC 가 받으면 서버가 한 PC 에만 답하게 한다
+    const claim = await ack("claim", { id }, 10_000);
+    if (claim?.ok !== true) return;
+    answeringIds.add(id);
+    upsertQa({ id, answering: true });
+    hello();
+    pushState();
+    toast(`${q.from || "다른 팀"} → ${q.to} 질문에 ${path.basename(folder.cwd)} 폴더로 답하는 중`);
+    const r = await runClaudePrint({ prompt: QA_PROMPT({ from: String(q.from || "?"), to: q.to, question: String(q.question || "") }), cwd: folder.cwd, timeoutMs: 10 * 60_000, readOnlyTools: true });
+    const text = r.ok ? r.text : `(자동 답변 실패: ${r.error === "claude_not_found" ? "이 PC 에서 claude 를 찾지 못했습니다" : r.error})`;
+    const by = `${myName()} / ${path.basename(folder.cwd)}`;
+    sock?.emit("answer", { id, text, by });
+    answeringIds.delete(id);
+    upsertQa({ id, answering: false, answer: text, by, answeredAt: Date.now() });
+    hello();
+    pushState();
+    toast(r.ok ? `${q.to} 질문에 답했습니다 (${q.from || "?"})` : `${q.to} 질문에 답하지 못했습니다`, r.ok ? "ok" : "error");
+  }
+
+  function onAnswer(a: any) {
+    if (!a?.id) return;
+    const id = String(a.id);
+    if (qaSeen.has(`a${id}`)) return;
+    qaSeen.add(`a${id}`);
+    upsertQa({
+      id, answer: String(a.text ?? ""), by: a.by != null ? String(a.by) : null, answeredAt: Date.now(),
+      ...(isChannel(a.to) ? { to: a.to } : {}), ...(a.question ? { question: String(a.question) } : {}), ...(a.from ? { from: String(a.from) } : {}),
+    });
+    pushState();
+    const w = qaWaits.get(id);
+    if (w) {
+      qaWaits.delete(id);
+      if (w.done) w.done(a);
+      else if (w.cardId) void deliverLate(w.cardId, a);
+      else toast(`${a.to} 채널에서 답이 왔습니다: ${firstLine(a.question || "")}`, "ok");
+      return;
+    }
+    // 앱을 다시 켜서 기다림이 없을 때: 서버가 "이 PC 질문의 답" 이라고 표시한 것만, 질문한 카드를 이름으로 찾아 넣는다
+    if (a.forYou) {
+      const name = String(a.from || "").split(" / ").slice(1).join(" / ");
+      const s = opts.listClaudeSessions().find((x) => x.title === name);
+      if (s) void deliverLate(s.cardId, a);
+    }
+  }
+  /** 늦게 온 답을 질문한 카드 입력칸에 넣고 실행한다. 카드가 일하는 중이면 끝날 때까지 기다린다(최대 30분) */
+  async function deliverLate(cardId: string, a: any) {
+    const head = `[${a.to} 채널 답변 · ${a.by || "알 수 없음"}] 아까 한 질문: ${firstLine(a.question || "")}`;
+    const msg = `${head}\n\n${String(a.text ?? "").trim()}`;
+    const until = Date.now() + 30 * 60_000;
+    while (Date.now() < until) {
+      const s = opts.listClaudeSessions().find((x) => x.cardId === cardId);
+      if (!s) return;
+      if (s.status !== "running") {
+        if (opts.writeToTab(s.tabId, `\x1b[200~${msg.replace(/\r?\n/g, "\r")}\x1b[201~`)) setTimeout(() => opts.writeToTab(s.tabId, "\r"), 300);
+        toast(`${a.to} 채널 답을 ${s.title} 세션에 넣었습니다`, "ok");
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+
+  /** 질문하기. cardId 가 있으면(카드의 ask_channel) 답을 기다려 돌려주고, 늦으면 그 카드 입력칸에 넣는다 */
+  async function askChannel(cardId: string | null, askerName: string, body: any): Promise<{ result: string; id?: string } | { error: string }> {
+    const to = String(body?.channel || "");
+    if (!isChannel(to)) return { error: `channel 은 ${INBOX_CHANNELS.join(", ")} 중에서 고르세요.` };
+    const question = String(body?.question || "").trim();
+    if (!question) return { error: "질문(question)이 비었습니다." };
+    if (conn === "hidden") return { error: "수신함이 숨김 상태라 질문할 수 없습니다(답을 받으려면 서버에 붙어 있어야 합니다). 사용자에게 숨김을 꺼 달라고 하세요." };
+    if (!sock?.connected) return { error: "수신함 서버에 연결되어 있지 않습니다" };
+    const from = `${myName()} / ${askerName}`;
+    const r = await ack("ask", { to, question, from });
+    if (r?.error) return { error: String(r.error) };
+    const id = String(r.id);
+    qaSeen.add(`q${id}`);
+    upsertQa({ id, to, question, from, at: Date.now(), mine: true });
+    pushState();
+    if (cardId) toast(`${askerName} 세션이 ${to} 채널에 질문했습니다. 답을 기다립니다`);
+    if (r.listeners === 0) {
+      qaWaits.set(id, { cardId });
+      return { id, result: `지금 ${to} 채널에 답할 세션이 없어 서버에 맡겨 두었습니다(24시간). 그쪽에서 ${to} 를 답할 폴더로 정한 PC 가 켜지면 답해서 ${cardId ? "이 세션 입력칸에 넣어 드립니다" : "[질문·답] 탭에 보입니다"}.` };
+    }
+    if (!cardId) { qaWaits.set(id, { cardId: null }); return { id, result: `${to} 채널에 물었습니다. 답이 오면 [질문·답] 탭에 보입니다.` }; }
+    const timeoutMs = Math.min(Math.max(Number(body?.timeout) || 300, 10), 1800) * 1000;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        qaWaits.set(id, { cardId });
+        resolve({ id, result: `${timeoutMs / 1000}초 안에 ${to} 쪽 답이 오지 않았습니다. 답이 오면 이 세션 입력칸에 넣어 드립니다.` });
+      }, timeoutMs);
+      qaWaits.set(id, { cardId, done: (a) => { clearTimeout(timer); resolve({ id, result: `[${a.to} 답변 · ${a.by || "알 수 없음"}]\n${a.text}` }); } });
+    });
+  }
+
   async function setPrefs(next: Partial<InboxPrefs>) {
     const chsChanged = next.channels && next.channels.join() !== prefs.channels.join();
+    const foldersChanged = Array.isArray(next.answerFolders);
     const hiddenChanged = typeof next.hidden === "boolean" && next.hidden !== prefs.hidden;
     prefs = {
       ...prefs,
@@ -697,11 +883,15 @@ export function createInboxService(opts: {
       ...(typeof next.notify === "boolean" ? { notify: next.notify } : {}),
       ...(typeof next.badge === "boolean" ? { badge: next.badge } : {}),
       ...(typeof next.hidden === "boolean" ? { hidden: next.hidden } : {}),
+      ...(Array.isArray(next.answerFolders)
+        ? { answerFolders: next.answerFolders.filter((f) => typeof f?.cwd === "string" && f.cwd.trim() && isChannel(f?.channel)).map((f) => ({ cwd: f.cwd, channel: f.channel })).slice(0, 20) }
+        : {}),
     };
     savePrefs();
     subscribe();
     hello();
     pushState();
+    if (foldersChanged) { subscribe(); hello(); }
     if (hiddenChanged) await connect();
     else if (chsChanged) await refresh();
   }
@@ -733,6 +923,7 @@ export function createInboxService(opts: {
     refresh: async () => { await refresh(); return snapshot(); },
     reconnect: connect,
     markRead, markAllRead, deliver, sessions, upload, sendFromSession, setPrefs, setServerConfig, clearServerConfig,
+    askChannel, loadQa, deliverText,
     /** PoTomon 과 소켓 같이 쓰기 (potomon/service.ts SharedSocket) */
     shared: {
       get: () => (sock && runtime.url ? { sock, url: runtime.url } : null),
@@ -756,4 +947,7 @@ export function registerInboxIpc(ipcMain: Electron.IpcMain, svc: InboxService) {
   ipcMain.handle("inbox:set-prefs", (_e, p: any) => svc.setPrefs(p ?? {}));
   ipcMain.handle("inbox:config-set", (_e, url: string, token: string, socketPath?: string) => svc.setServerConfig(url, token, socketPath));
   ipcMain.handle("inbox:config-clear", () => svc.clearServerConfig());
+  ipcMain.handle("inbox:ask", (_e, channel: string, question: string) => svc.askChannel(null, "수신함", { channel, question }));
+  ipcMain.handle("inbox:deliver-text", (_e, cardId: string, text: string, run: boolean) => svc.deliverText(String(cardId), String(text ?? ""), run === true));
+  ipcMain.handle("inbox:qa-refresh", async () => { await svc.loadQa(); return svc.state(); });
 }
