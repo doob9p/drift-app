@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
+import type { PipelineRun, PipelineStageKey } from "./pipelines";
 import type {
   AgentEvent,
   ApprovalDecision,
@@ -69,6 +70,10 @@ export type DesktopApi = {
     title?: string;
     cols?: number;
     rows?: number;
+    /** Single-line prompt submitted when the new session starts. */
+    initialPrompt?: string;
+    /** Extra folders Claude may read/write (--add-dir). */
+    addDirs?: string[];
   }) => Promise<
     | {
         tabId: string;
@@ -121,6 +126,22 @@ export type DesktopApi = {
   forgetClaudeProject: (
     folderPath: string
   ) => Promise<{ ok: true; removed: string[] } | { error: string }>;
+  listPipelines: () => Promise<PipelineRun[]>;
+  createPipeline: (input: {
+    sourcePath: string;
+    cwd: string | null;
+  }) => Promise<{ run: PipelineRun } | { error: string }>;
+  savePipeline: (run: PipelineRun) => Promise<PipelineRun>;
+  deletePipeline: (id: string) => Promise<{ ok: true }>;
+  pipelineOutputInfo: (input: {
+    id: string;
+    key: PipelineStageKey;
+  }) => Promise<{ exists: boolean; mtimeMs?: number; size?: number }>;
+  exportPipelinePlan: (input: {
+    id: string;
+    destDir: string;
+  }) => Promise<{ ok: true; path: string; masked: number } | { error: string }>;
+  pickPipelineSpec: () => Promise<string | null>;
   getClaudeMcpConfig: (cwd: string | null) => Promise<{
     servers: Array<{
       name: string;
@@ -901,6 +922,13 @@ const api: DesktopApi = {
     ipcRenderer.invoke("claude:delete-transcript", sessionId),
   forgetClaudeProject: (folderPath) =>
     ipcRenderer.invoke("claude:forget-project", folderPath),
+  listPipelines: () => ipcRenderer.invoke("pipeline:list"),
+  createPipeline: (input) => ipcRenderer.invoke("pipeline:create", input),
+  savePipeline: (run) => ipcRenderer.invoke("pipeline:save", run),
+  deletePipeline: (id) => ipcRenderer.invoke("pipeline:delete", id),
+  pipelineOutputInfo: (input) => ipcRenderer.invoke("pipeline:output-info", input),
+  exportPipelinePlan: (input) => ipcRenderer.invoke("pipeline:export", input),
+  pickPipelineSpec: () => ipcRenderer.invoke("pipeline:pick-spec"),
   getClaudeMcpConfig: (cwd) => ipcRenderer.invoke("claude:mcp-config", cwd),
   checkClaudeMcpHealth: (cwd) => ipcRenderer.invoke("claude:mcp-health", cwd),
   resolveGitRoot: (cwd) => ipcRenderer.invoke("git:resolve-root", cwd),

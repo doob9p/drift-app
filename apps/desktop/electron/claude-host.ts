@@ -621,7 +621,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
   function buildClaudeCommand(
     cardId: string,
     sessionId: string,
-    claudePath: string
+    claudePath: string,
+    extra?: { initialPrompt?: string; addDirs?: string[] }
   ): string {
     const settings = writeHookSettings(cardId);
     const mcp = writeMcpConfig(cardId);
@@ -629,7 +630,17 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     const sessionFlag = hasClaudeTranscript(sid)
       ? `--resume ${sid}`
       : `--session-id ${sid}`;
-    return `${quoteForShell(claudePath)} ${sessionFlag} --settings ${quoteForShell(settings)} --mcp-config ${quoteForShell(mcp)}`;
+    const addDirs = (extra?.addDirs || [])
+      .filter((d) => d && existsSync(d))
+      .map((d) => ` --add-dir ${quoteForShell(d)}`)
+      .join("");
+    // Kickoff prompt as the positional arg: submitted once Claude is ready, so
+    // nothing races the TUI startup. Kept single-line by callers.
+    const prompt = extra?.initialPrompt?.replace(/[\r\n]+/g, " ").trim();
+    // "--" ends option parsing: --add-dir / --mcp-config are variadic and
+    // would otherwise swallow the prompt as another path.
+    const promptArg = prompt ? ` -- ${quoteForShell(prompt)}` : "";
+    return `${quoteForShell(claudePath)} ${sessionFlag} --settings ${quoteForShell(settings)} --mcp-config ${quoteForShell(mcp)}${addDirs}${promptArg}`;
   }
 
   async function handleHookPost(
@@ -798,6 +809,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     sessionId?: string;
     cols: number;
     rows: number;
+    initialPrompt?: string;
+    addDirs?: string[];
   }): Promise<
     | { ok: true; tabId: string; sessionId: string; backend: LocalPtyBackend }
     | { ok: false; error: string }
@@ -819,7 +832,10 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       input.sessionId && /^[0-9a-f-]{36}$/i.test(input.sessionId)
         ? input.sessionId
         : randomUUID();
-    const command = buildClaudeCommand(input.cardId, sessionId, cli.path);
+    const command = buildClaudeCommand(input.cardId, sessionId, cli.path, {
+      initialPrompt: input.initialPrompt,
+      addDirs: input.addDirs,
+    });
     try {
       const backend = createLocalPty({
         cwd,

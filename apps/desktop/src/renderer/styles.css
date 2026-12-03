@@ -10616,3 +10616,139 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   color: var(--claude);
   background: var(--claude-soft);
 }
+
+/* ── Claude tab: spec review runs ── */
+.section-label-pipelines {
+  margin-top: 0.6rem;
+}
+
+.pipeline-list {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0 0.45rem 0.6rem;
+}
+
+.pl-run {
+  border-radius: 8px;
+}
+
+.pl-run.is-open {
+  background: var(--panel-2);
+}
+
+.pl-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 1.9rem;
+  padding: 0.2rem 0.3rem 0.2rem 0.55rem;
+  border-radius: 8px;
+  cursor: pointer;
+  outline: none;
+}
+
+.pl-head:hover,
+.pl-head:focus-visible {
+  background: var(--hover);
+}
+
+.pl-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.76rem;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-steps {
+  display: inline-flex;
+  gap: 0.2rem;
+  flex-shrink: 0;
+}
+
+.pl-step {
+  font-size: 0.62rem;
+  padding: 0.05rem 0.35rem;
+  border-radius: 999px;
+  color: var(--text-3);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.pl-step[data-status="running"] {
+  color: var(--claude);
+  background: var(--claude-soft);
+  animation: mcp-pulse 1.6s ease-in-out infinite;
+}
+
+.pl-step[data-status="awaiting"] {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.pl-step[data-status="approved"] {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.pl-del {
+  flex-shrink: 0;
+  opacity: 0;
+}
+
+.pl-head:hover .pl-del,
+.pl-del:focus-visible {
+  opacity: 0.7;
+}
+
+.pl-body {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.1rem 0.55rem 0.55rem;
+}
+
+.pl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.3rem;
+}
+
+.pl-btn {
+  font-size: 0.7rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 7px;
+}
+
+.pl-btn-primary {
+  background: var(--claude);
+  border-color: transparent;
+  color: #fff;
+  font-weight: 650;
+}
+
+.pl-btn-primary:hover {
+  background: var(--claude);
+  filter: brightness(1.06);
+}
+
+.pl-composer {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 3.6rem;
+  font: inherit;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  padding: 0.4rem 0.5rem;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.pl-composer:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--claude) 60%, transparent);
+}

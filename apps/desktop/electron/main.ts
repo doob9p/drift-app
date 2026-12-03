@@ -126,6 +126,16 @@ import {
 } from "./claude-host";
 import { checkMcpHealth, listMcpConfig } from "./claude-mcp";
 import {
+  createRun as createPipelineRun,
+  deleteRun as deletePipelineRun,
+  exportPlan as exportPipelinePlan,
+  listRuns as listPipelineRuns,
+  outputInfo as pipelineOutputInfo,
+  saveRun as savePipelineRun,
+  type PipelineRun,
+  type PipelineStageKey,
+} from "./pipelines";
+import {
   addWorktree,
   deleteClaudeTranscript,
   forgetClaudeProject,
@@ -2207,6 +2217,8 @@ function registerIpc(): void {
         title?: string;
         cols?: number;
         rows?: number;
+        initialPrompt?: string;
+        addDirs?: string[];
       }
     ) => {
       const host = ensureClaudeHost();
@@ -2223,6 +2235,11 @@ function registerIpc(): void {
         sessionId: payload.sessionId,
         cols,
         rows,
+        initialPrompt:
+          typeof payload.initialPrompt === "string" ? payload.initialPrompt : undefined,
+        addDirs: Array.isArray(payload.addDirs)
+          ? payload.addDirs.filter((d): d is string => typeof d === "string")
+          : undefined,
       });
       if (!opened.ok) return { error: opened.error };
       const title =
@@ -2335,6 +2352,48 @@ function registerIpc(): void {
       return deleteClaudeTranscript(id);
     }
   );
+
+  ipcMain.handle("pipeline:list", async () => listPipelineRuns());
+  ipcMain.handle(
+    "pipeline:create",
+    async (_e, input: { sourcePath: string; cwd: string | null }) => {
+      try {
+        return { run: await createPipelineRun(input) };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+  ipcMain.handle("pipeline:save", async (_e, run: PipelineRun) =>
+    savePipelineRun(run)
+  );
+  ipcMain.handle("pipeline:delete", async (_e, id: string) =>
+    deletePipelineRun(id)
+  );
+  ipcMain.handle(
+    "pipeline:output-info",
+    async (_e, input: { id: string; key: PipelineStageKey }) =>
+      pipelineOutputInfo(input.id, input.key)
+  );
+  ipcMain.handle(
+    "pipeline:export",
+    async (_e, input: { id: string; destDir: string }) =>
+      exportPipelinePlan(input.id, input.destDir)
+  );
+  ipcMain.handle("pipeline:pick-spec", async () => {
+    const opts = {
+      title: "기획서 선택",
+      properties: ["openFile"] as Array<"openFile">,
+      filters: [
+        { name: "기획서", extensions: ["pdf", "md", "txt", "markdown", "html", "docx"] },
+        { name: "All files", extensions: ["*"] },
+      ],
+    };
+    const result = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, opts)
+      : await dialog.showOpenDialog(opts);
+    return result.canceled || !result.filePaths[0] ? null : result.filePaths[0];
+  });
 
   ipcMain.handle("claude:mcp-config", async (_e, cwd: unknown) =>
     listMcpConfig(typeof cwd === "string" && cwd.trim() ? cwd.trim() : null)

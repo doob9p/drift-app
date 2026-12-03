@@ -78,6 +78,7 @@ import type {
 } from "./board-types.js";
 import { createFlowEditor } from "./flow-editor.js";
 import { createMcpPane } from "./claude-mcp-pane.js";
+import { createPipelinePanel } from "./pipeline-panel.js";
 import type { FlowDef, FlowEvent } from "@drift/core";
 import {
   attachmentsToSdkImages,
@@ -514,6 +515,20 @@ app.innerHTML = `
               <button type="submit" class="primary" data-wt-submit data-i18n="projects.worktree.create">Create</button>
             </div>
           </form>
+          <div class="section-label section-label-projects section-label-pipelines">
+            <span data-i18n="pipeline.title">Spec review</span>
+            <div class="section-label-actions" role="group">
+              <button
+                type="button"
+                class="icon ghost section-label-btn"
+                id="btn-pipeline-new"
+                data-i18n-title="pipeline.new"
+                title="New spec review"
+                aria-label="New spec review"
+              >${icons.plus(14)}</button>
+            </div>
+          </div>
+          <div class="pipeline-list" id="pipeline-list"></div>
         </section>
 
         <section class="nav-view hidden" data-view="potomon">
@@ -4239,6 +4254,36 @@ board = createBoardPane(els.boardStage, {
 let projectsRail: ProjectsRailController | null = null;
 const mcpPane = createMcpPane(api);
 
+createPipelinePanel({
+  api,
+  getActiveCwd: () => projectsRail?.getActiveCwd() ?? null,
+  openClaude: async (input) => {
+    const detected = await api.detectClaude();
+    if (!detected.ok || detected.source !== "path") {
+      showClaudeMissingCliToast({
+        allowBundled: Boolean(detected.ok && detected.source === "bundled"),
+      });
+      return null;
+    }
+    const card = await openClaudeSession(input);
+    projectsRail?.scheduleRefresh();
+    return card ? { cardId: card.id, sessionId: card.sessionId } : null;
+  },
+  findClaudeTab: (cardId) => {
+    const card = board.findCard(cardId);
+    return card && card.kind === "claude" ? card.tabId : null;
+  },
+  focusClaudeCard: (cardId) => {
+    const card = board.findCard(cardId);
+    if (!card || card.kind !== "claude") return;
+    board.setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
+    void focusClaudeTab(card.tabId);
+  },
+  openFile: (path, sourceCardId) =>
+    pinArtifact({ path, sourceCardId, toast: false }),
+  showToast,
+});
+
 projectsRail = createProjectsRail(api, {
   getBoardClaudeCards: () =>
     board
@@ -7550,6 +7595,8 @@ async function openClaudeSession(input: {
   sessionId?: string;
   cardId?: string;
   title?: string;
+  initialPrompt?: string;
+  addDirs?: string[];
   layout?: Partial<Pick<ClaudeCard, "x" | "y" | "w" | "h" | "minimized" | "z">>;
   activate?: boolean;
 }): Promise<ClaudeCard | null> {
@@ -7582,6 +7629,8 @@ async function openClaudeSession(input: {
       title,
       cols,
       rows,
+      initialPrompt: input.initialPrompt,
+      addDirs: input.addDirs,
     });
     if ("error" in opened) {
       if (isClaudeCliMissingError(opened.error)) {
