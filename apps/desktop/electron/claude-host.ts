@@ -1,5 +1,5 @@
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -542,6 +542,7 @@ function extractHookEvent(raw: unknown): string {
 export function createClaudeHost(deps: ClaudeHostDeps) {
   let server: Server | null = null;
   let hookPort = 0;
+  const lastStatus = new Map<string, ClaudeAgentStatus>();
 
   function ensureHooksDir(): string {
     const dir = deps.hooksDir();
@@ -690,6 +691,29 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       }
       const event = extractHookEvent(raw);
       const status = mapHookToStatus(event);
+      // A finished turn stays finished until real work starts again (a new
+      // prompt or a tool call). Stray hooks that land after Stop — seen while
+      // background tasks are still alive — must not relight the running border.
+      const prev = lastStatus.get(cardId);
+      const e = event.toLowerCase();
+      if (
+        (prev === "done" || prev === "error") &&
+        status === "running" &&
+        e !== "userpromptsubmit" &&
+        e !== "pretooluse"
+      ) {
+        try {
+          appendFileSync(
+            path.join(deps.userDataDir(), "claude-hooks-ignored.log"),
+            `${new Date().toISOString()} ${cardId} ${event}\n`
+          );
+        } catch {
+          /* best effort */
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      lastStatus.set(cardId, status);
       deps.onHook({ cardId, event, status, raw });
       sendJson(res, 200, { ok: true });
     } catch (err) {
