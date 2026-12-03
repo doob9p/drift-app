@@ -1,7 +1,7 @@
 {
   "name": "@drift/desktop",
   "productName": "Drift",
-  "version": "0.1.88",
+  "version": "0.1.89",
   "private": true,
   "description": "Drift — terminal + SSH sessions with Cursor agent",
   "author": "doob9p",
