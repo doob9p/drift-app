@@ -24,8 +24,8 @@ mac:
   target:
     - dmg
     - zip
-  # Code signing / notarization is intentionally off for now.
-  identity: null
+  # Ad-hoc sign the whole bundle (no Developer ID yet) so Gatekeeper offers "Open Anyway" instead of "damaged".
+  identity: "-"
   hardenedRuntime: false
   gatekeeperAssess: false
   extendInfo:
@@ -68,6 +68,7 @@ publish:
     releaseType: release
 artifactName: "${productName}-${version}-${os}-${arch}.${ext}"
 npmRebuild: false
+afterSign: ../../scripts/after-sign-mac.cjs
 electronLanguages:
   - en
   - ko
