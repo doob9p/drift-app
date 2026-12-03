@@ -63,6 +63,7 @@ import {
   type ProjectsRailController,
 } from "./claude-projects-rail.js";
 import { mountPotomonTab, type PotomonTab } from "./potomon-tab.js";
+import { mountInboxPane, type InboxPane } from "./inbox-pane.js";
 import { createPotomonWindow } from "./potomon-float.js";
 import { createPotomonBattleWindow } from "./potomon-battle-float.js";
 import type {
@@ -321,11 +322,14 @@ type NavId =
   | "projects"
   | "files"
   | "flows"
+  | "inbox"
   | "meetings"
   | "journal"
   | "potomon"
   | "settings";
 const tabCwds = new Map<string, string>();
+/** 수신함 화면 (아래에서 mountInboxPane 으로 만든다) */
+let inboxPane: InboxPane | null = null;
 
 if (/Mac|darwin/i.test(navigator.userAgent)) {
   document.documentElement.classList.add("is-mac");
@@ -400,6 +404,7 @@ app.innerHTML = `
             <button type="button" class="rail-btn" data-nav="projects" data-i18n-title="nav.projects" title="Projects" aria-label="Projects">${icons.bot(17)}</button>
             <button type="button" class="rail-btn" data-nav="files" data-i18n-title="nav.files" title="Files" aria-label="Files">${icons.folder(17)}</button>
             <button type="button" class="rail-btn" data-nav="flows" data-i18n-title="nav.flows" title="Flows" aria-label="Flows">${icons.flow(17)}</button>
+            <button type="button" class="rail-btn" data-nav="inbox" title="수신함" aria-label="수신함">${icons.inbox(17)}<span class="rail-btn-badge ib-rail-badge hidden" id="rail-inbox-badge" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn hidden" data-nav="potomon" id="rail-potomon" title="포켓몬 대전" aria-label="포켓몬 대전" hidden>${icons.gamepad(17)}<span class="rail-btn-badge hidden" id="rail-potomon-badge" aria-hidden="true">1</span></button>
           </div>
         </div>
@@ -603,6 +608,8 @@ app.innerHTML = `
           <div class="journal-list" id="journal-list"></div>
         </section>
 
+        <section class="nav-view hidden" data-view="inbox" id="inbox-list-host"></section>
+
         <section class="nav-view hidden" data-view="meetings">
           <div class="sidebar-tools">
             <button class="primary" id="btn-new-meeting">
@@ -689,6 +696,7 @@ app.innerHTML = `
           <div class="main-split hidden" id="main-split" role="separator" aria-orientation="horizontal"></div>
           <div class="board-stage" id="board-stage"></div>
           <div class="potomon-stage hidden" id="potomon-stage"></div>
+          <div class="inbox-stage hidden" id="inbox-stage"></div>
           <div class="meeting-stage hidden" id="meeting-stage">
             <div class="meeting-stage-empty" id="meeting-stage-empty">
               <div class="meeting-stage-empty-ico">${icons.mic(28)}</div>
@@ -737,6 +745,10 @@ app.innerHTML = `
           <button type="button" class="settings-side-item" data-settings-cat="board">
             <span class="settings-side-ico" aria-hidden="true">${icons.monitor(15)}</span>
             <span data-i18n="settings.cat.board">Board</span>
+          </button>
+          <button type="button" class="settings-side-item" data-settings-cat="inbox">
+            <span class="settings-side-ico" aria-hidden="true">${icons.inbox(15)}</span>
+            <span>수신함</span>
           </button>
           <button type="button" class="settings-side-item" data-settings-cat="updates">
             <span class="settings-side-ico" aria-hidden="true">${icons.refresh(15)}</span>
@@ -977,6 +989,8 @@ app.innerHTML = `
             </div>
           </div>
         </div>
+
+        <div class="settings-pane hidden" data-settings-pane="inbox" id="settings-inbox"></div>
 
         <div class="settings-pane hidden" data-settings-pane="updates">
           <div class="settings-about" id="settings-about">
@@ -5406,7 +5420,7 @@ function refitTerminals(opts?: { force?: boolean }): void {
   }
 }
 
-type SettingsCategory = "api" | "general" | "board" | "updates";
+type SettingsCategory = "api" | "general" | "board" | "inbox" | "updates";
 
 let activeNav: NavId = "sessions";
 let settingsModalOpen = false;
@@ -5512,6 +5526,23 @@ function wirePotomonEasterEgg(): void {
 }
 
 wirePotomonEasterEgg();
+
+// 수신함: 왼쪽 목록 + 가운데 미리보기 + 보내기 창 + 설정 › 수신함 (inbox-pane.ts)
+inboxPane = mountInboxPane({
+  listHost: document.getElementById("inbox-list-host")!,
+  stageHost: document.getElementById("inbox-stage")!,
+  onBadge: (n) => {
+    const badge = document.getElementById("rail-inbox-badge");
+    if (!badge) return;
+    badge.textContent = n > 99 ? "99+" : String(n);
+    badge.classList.toggle("hidden", n === 0);
+  },
+  openSettings: () => openSettingsModal("inbox"),
+  show: () => setNav("inbox"),
+  openExternal: (url) => void api.openExternal(url),
+  readFile: (p) => api.readFile(p),
+});
+inboxPane.mountSettings(document.getElementById("settings-inbox")!);
 
 /** 도전 초대가 오면 게임 탭 레일에 빨간 뱃지. 수락·거절·만료·취소 시 지움. 탭은 자동 전환하지 않음. */
 function setPotomonInviteBadge(on: boolean): void {
@@ -5760,10 +5791,14 @@ function setNav(id: NavId): void {
     view.classList.toggle("hidden", view.dataset.view !== id);
   });
   const meetings = id === "meetings";
-  els.boardStage.classList.toggle("hidden", meetings);
+  const inbox = id === "inbox";
+  els.boardStage.classList.toggle("hidden", meetings || inbox);
   els.meetingStage.classList.toggle("hidden", !meetings);
+  document.getElementById("inbox-stage")?.classList.toggle("hidden", !inbox);
   const mainStage = document.getElementById("main-stage");
   mainStage?.classList.toggle("mode-meetings", meetings);
+  mainStage?.classList.toggle("mode-inbox", inbox);
+  inboxPane?.setActive(inbox);
   window.dispatchEvent(new Event("potomon-visibility"));
   if (id === "files") void syncFilesPanel(true);
   if (id === "flows") void refreshFlowList();
@@ -5772,7 +5807,7 @@ function setNav(id: NavId): void {
   if (meetings) {
     void refreshMeetingList();
     syncMeetingStageEmpty();
-  } else {
+  } else if (!inbox) {
     requestAnimationFrame(() => refitTerminals());
   }
   refreshStatusStrip();
@@ -8589,6 +8624,10 @@ const editorPane = createEditorPane({
 
 const filesBrowser = createFilesBrowser({
   root: document.getElementById("files-panel")!,
+  localMenuExtras: ({ path: p, kind }) =>
+    kind === "file" && /\.md$/i.test(p)
+      ? [{ label: "수신함으로 보내기", run: () => void inboxPane?.openSend(p) }]
+      : [],
   listLocal: (dirPath) => api.listDir(dirPath),
   listServer: async (dirPath) => {
     if (!filesServerTabId) {

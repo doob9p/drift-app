@@ -55,6 +55,8 @@ type PaneCallbacks = {
     toPath: string
   ) => Promise<ImportResult>;
   onDeletePath?: (targetPath: string) => Promise<ImportResult>;
+  /** 우클릭 메뉴에 덧붙일 항목 (예: .md → 수신함으로 보내기) */
+  menuExtras?: (target: { path: string; kind: "file" | "dir" }) => Array<{ label: string; run: () => void }>;
   onTransferProgress?: (
     cb: (payload: TransferProgress) => void
   ) => () => void;
@@ -992,6 +994,8 @@ function createPane(
       items.push({ id: "rename", label: t("files.rename") });
     }
     items.push({ id: "copy", label: t("files.copyPath") });
+    const extras = opts.menuExtras?.({ path: targetPath, kind }) ?? [];
+    extras.forEach((x, i) => items.push({ id: `extra-${i}`, label: x.label }));
     if (opts.onDeletePath) {
       items.push({ id: "delete", label: t("files.delete"), danger: true });
     }
@@ -1019,6 +1023,10 @@ function createPane(
         ev.stopPropagation();
         hideFsMenu();
         const action = btn.dataset.action;
+        if (action?.startsWith("extra-")) {
+          extras[Number(action.slice(6))]?.run();
+          return;
+        }
         if (action === "insert") {
           void opts.onInsertPath(targetPath);
           return;
@@ -1488,6 +1496,7 @@ export function createFilesBrowser(opts: {
     toPath: string
   ) => Promise<ImportResult>;
   onLocalDelete?: (targetPath: string) => Promise<ImportResult>;
+  localMenuExtras?: PaneCallbacks["menuExtras"];
   onServerRename?: (
     fromPath: string,
     toPath: string
@@ -1534,6 +1543,7 @@ export function createFilesBrowser(opts: {
     onImportFiles: opts.onLocalImport,
     onRenamePath: opts.onLocalRename,
     onDeletePath: opts.onLocalDelete,
+    menuExtras: opts.localMenuExtras,
     onTransferProgress: opts.onTransferProgress,
     importBusyKey: "files.dropping",
     importOkKey: "files.dropOk",

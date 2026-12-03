@@ -874,6 +874,24 @@ export type DesktopApi = {
     | { error: string; runId?: string }
   >;
   potomon: PotomonBridge;
+  inbox: InboxBridge;
+};
+
+// 수신함 (electron/inbox/service.ts 와 짝). 상태는 onEvent("state") 로 통째로 온다.
+export type InboxBridge = {
+  state: () => Promise<any>;
+  refresh: () => Promise<any>;
+  reconnect: () => Promise<any>;
+  markRead: (id: string) => Promise<void>;
+  markAllRead: () => Promise<void>;
+  /** 지시서를 Claude 카드 입력칸에 넣는다. run = 넣고 Enter 까지 */
+  deliver: (id: string, cardId: string, run: boolean) => Promise<{ ok: true } | { error: string }>;
+  sessions: () => Promise<Array<{ cardId: string; title: string; cwd: string; status: string }>>;
+  upload: (req: { channels: string[]; name: string; text: string; to?: string[] }) => Promise<any>;
+  setPrefs: (p: Record<string, unknown>) => Promise<void>;
+  setServerConfig: (url: string, token: string, socketPath?: string) => Promise<any>;
+  clearServerConfig: () => Promise<any>;
+  onEvent: (cb: (ev: string, data: any) => void) => () => void;
 };
 
 // 포켓몬 대전 탭 (electron/potomon/service.ts 와 짝)
@@ -1291,6 +1309,24 @@ const api: DesktopApi = {
   deleteJournalBackup: (input) =>
     ipcRenderer.invoke("journal:backup-delete", input),
   summarizeJournal: (input) => ipcRenderer.invoke("journal:summarize", input),
+  inbox: {
+    state: () => ipcRenderer.invoke("inbox:state"),
+    refresh: () => ipcRenderer.invoke("inbox:refresh"),
+    reconnect: () => ipcRenderer.invoke("inbox:reconnect"),
+    markRead: (id) => ipcRenderer.invoke("inbox:mark-read", id),
+    markAllRead: () => ipcRenderer.invoke("inbox:mark-all-read"),
+    deliver: (id, cardId, run) => ipcRenderer.invoke("inbox:deliver", id, cardId, run),
+    sessions: () => ipcRenderer.invoke("inbox:sessions"),
+    upload: (req) => ipcRenderer.invoke("inbox:upload", req),
+    setPrefs: (p) => ipcRenderer.invoke("inbox:set-prefs", p),
+    setServerConfig: (url, token, socketPath) => ipcRenderer.invoke("inbox:config-set", url, token, socketPath),
+    clearServerConfig: () => ipcRenderer.invoke("inbox:config-clear"),
+    onEvent: (cb) => {
+      const handler = (_e: unknown, msg: { ev: string; data: unknown }) => cb(msg.ev, msg.data);
+      ipcRenderer.on("inbox:event", handler);
+      return () => ipcRenderer.off("inbox:event", handler);
+    },
+  },
   potomon: {
     state: () => ipcRenderer.invoke("potomon:state"),
     connect: (name) => ipcRenderer.invoke("potomon:connect", name),

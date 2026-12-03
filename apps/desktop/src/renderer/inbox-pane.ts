@@ -1,0 +1,542 @@
+// 수신함 화면: 왼쪽 목록(nav-view) + 가운데 미리보기(inbox-stage) + 보내기 창 + 설정 › 수신함.
+// 데이터·서버는 electron/inbox/service.ts 가 맡고, 여기서는 그리기와 사용자 동작만 한다.
+import "./inbox.css";
+import { icons } from "./icons.js";
+import { renderMarkdown } from "./markdown.js";
+import { showToast } from "./toast.js";
+
+const CHANNELS = ["aos", "ios", "web", "back"] as const;
+type Channel = (typeof CHANNELS)[number];
+type Part = { ch: Channel; name: string; mtime: string; title: string; text: string };
+type Handled = { by: string; how: string; at: number };
+type Entry = {
+  id: string; title: string; from: string; bundle: string | null; direct: boolean; at: number;
+  chs: Channel[]; parts: Part[]; unread: boolean; handled: Handled | null;
+};
+type Person = { id: string; name: string; mine: boolean; version: string; channels: Channel[]; state: "idle" | "working" | "away" };
+type State = {
+  conn: "unconfigured" | "connecting" | "online" | "offline" | "error" | "hidden";
+  connError: string | null;
+  server: { source: "env" | "saved" | "potomon" | "none"; url: string | null; tokenSaved: boolean };
+  prefs: { name: string; channels: Channel[]; prefix: string; notify: boolean; badge: boolean; hidden: boolean; lastCwdByChannel: Partial<Record<Channel, string>> };
+  entries: Entry[];
+  presence: Person[];
+  loading: boolean;
+  listError: string | null;
+  checkedAt: number;
+};
+type Session = { cardId: string; title: string; cwd: string; status: string };
+type Filter = "all" | "unread" | "direct" | "handled";
+
+const esc = (s: string) =>
+  String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+const baseName = (p: string) => p.split(/[\\/]/).pop() || p;
+
+function ago(ms: number): string {
+  const d = Date.now() - ms;
+  if (d < 60_000) return "방금";
+  if (d < 3600_000) return `${Math.floor(d / 60_000)}분 전`;
+  if (d < 24 * 3600_000) return `${Math.floor(d / 3600_000)}시간 전`;
+  if (d < 48 * 3600_000) return "어제";
+  return `${Math.floor(d / (24 * 3600_000))}일 전`;
+}
+const clock = (ms: number) =>
+  new Date(ms).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
+const chip = (c: string) => `<span class="ib-ch ib-ch-${esc(c)}">${esc(c)}</span>`;
+const howText = (h: Handled) => `${h.by} · ${ago(h.at)} ${h.how === "run" ? "실행" : "넣기만"}`;
+const sessionState = (s: string) => (s === "running" ? "일하는 중" : s === "waiting" ? "확인 대기" : "쉬는 중");
+
+export type InboxPane = {
+  /** 레일에서 수신함을 열었을 때·닫았을 때 */
+  setActive: (on: boolean) => void;
+  /** 파일 트리·에디터에서 .md 를 보내기 */
+  openSend: (filePath: string) => Promise<void>;
+  /** 설정 › 수신함 칸을 그린다 */
+  mountSettings: (host: HTMLElement) => void;
+};
+
+export function mountInboxPane(opts: {
+  listHost: HTMLElement;
+  stageHost: HTMLElement;
+  onBadge: (unread: number) => void;
+  openSettings: () => void;
+  /** 수신함 화면으로 바꾸기 */
+  show: () => void;
+  openExternal: (url: string) => void;
+  readFile: (p: string) => Promise<{ kind: string; content?: string } | { error: string }>;
+}): InboxPane {
+  const api = window.cursorTerm.inbox;
+  let st: State | null = null;
+  let active = false;
+  let filter: Filter = "all";
+  let query = "";
+  const chOff = new Set<Channel>();
+  let selId: string | null = null;
+  let sessions: Session[] = [];
+  let pickedCard: string | null = null;
+  let presOpen = false;
+  const settingsRenderers: Array<() => void> = [];
+
+  // ── 목록(왼쪽) 뼈대 ──
+  opts.listHost.innerHTML = `
+    <div class="ib-head">
+      <span class="ib-head-title">수신함</span>
+      <button type="button" class="icon ghost" data-ib-markall title="모두 읽음으로" aria-label="모두 읽음으로">${icons.check(14)}</button>
+      <button type="button" class="icon ghost" data-ib-refresh title="새 지시서 확인" aria-label="새 지시서 확인">${icons.refresh(14)}</button>
+    </div>
+    <div class="ib-tools">
+      <label class="ib-search">${icons.search(12)}<span class="ib-sr">지시서 검색</span><input type="search" data-ib-q placeholder="제목·보낸 사람 검색" /></label>
+      <div class="ib-seg" role="radiogroup" aria-label="상태 필터" data-ib-filters></div>
+      <div class="ib-chfilter" data-ib-chs></div>
+    </div>
+    <div class="ib-setup hidden" data-ib-setup></div>
+    <ul class="ib-list" role="listbox" aria-label="지시서 목록" data-ib-list></ul>
+    <div class="ib-pres hidden" data-ib-pres role="region" aria-label="접속자"></div>
+    <div class="ib-foot" data-ib-foot></div>`;
+  const $l = <T extends HTMLElement>(sel: string) => opts.listHost.querySelector(sel) as T;
+  $l<HTMLInputElement>("[data-ib-q]").addEventListener("input", (e) => { query = (e.target as HTMLInputElement).value.trim().toLowerCase(); renderList(); });
+  $l("[data-ib-refresh]").addEventListener("click", async (e) => {
+    const b = e.currentTarget as HTMLButtonElement;
+    b.classList.add("is-spinning");
+    try { await api.refresh(); } finally { b.classList.remove("is-spinning"); }
+  });
+  $l("[data-ib-markall]").addEventListener("click", () => void api.markAllRead());
+
+  // ── 미리보기(가운데) 뼈대 ──
+  opts.stageHost.innerHTML = `<div class="ib-stage" data-ib-stage></div>`;
+  const stageEl = opts.stageHost.querySelector("[data-ib-stage]") as HTMLElement;
+  stageEl.addEventListener("click", (e) => {
+    const a = (e.target as HTMLElement).closest("a[href]") as HTMLAnchorElement | null;
+    if (!a) return;
+    e.preventDefault();
+    if (/^https?:\/\//.test(a.href)) opts.openExternal(a.href);
+  });
+
+  const visible = (): Entry[] => {
+    if (!st) return [];
+    return st.entries.filter((e) => {
+      if (e.chs.every((c) => chOff.has(c))) return false;
+      if (filter === "unread" && !e.unread) return false;
+      if (filter === "direct" && !e.direct) return false;
+      if (filter === "handled" && !e.handled) return false;
+      if (query && !`${e.title} ${e.from} ${e.parts.map((p) => p.name).join(" ")}`.toLowerCase().includes(query)) return false;
+      return true;
+    });
+  };
+  const selected = (): Entry | null => st?.entries.find((e) => e.id === selId) ?? null;
+
+  function select(id: string | null) {
+    selId = id;
+    pickedCard = null;
+    const e = selected();
+    if (e?.unread) void api.markRead(e.id);
+    renderList();
+    renderStage();
+    void loadSessions();
+  }
+
+  // ── 그리기: 목록 ──
+  function renderList() {
+    if (!st) return;
+    const counts: Record<Filter, number> = {
+      all: st.entries.length,
+      unread: st.entries.filter((e) => e.unread).length,
+      direct: st.entries.filter((e) => e.direct).length,
+      handled: st.entries.filter((e) => e.handled).length,
+    };
+    const F: Array<[Filter, string]> = [["all", "전체"], ["unread", "안 읽음"], ["direct", "나에게"], ["handled", "처리됨"]];
+    $l("[data-ib-filters]").innerHTML = F.map(([k, label]) =>
+      `<button type="button" role="radio" aria-checked="${filter === k}" class="${filter === k ? "on" : ""}" data-f="${k}">${label}<span>${counts[k]}</span></button>`).join("");
+    $l("[data-ib-filters]").querySelectorAll<HTMLButtonElement>("[data-f]").forEach((b) => {
+      b.onclick = () => { filter = b.dataset.f as Filter; renderList(); };
+    });
+    const shownChs = CHANNELS.filter((c) => st!.prefs.channels.includes(c) || st!.entries.some((e) => e.chs.includes(c)));
+    $l("[data-ib-chs]").innerHTML = shownChs.length
+      ? `<span class="ib-chfilter-label">채널</span>` + shownChs.map((c) =>
+        `<button type="button" aria-pressed="${!chOff.has(c)}" class="ib-chbtn ${chOff.has(c) ? "" : "on"}" data-c="${c}"><i class="ib-dot ib-dot-${c}"></i>${c}</button>`).join("")
+      : "";
+    $l("[data-ib-chs]").querySelectorAll<HTMLButtonElement>("[data-c]").forEach((b) => {
+      b.onclick = () => { const c = b.dataset.c as Channel; chOff.has(c) ? chOff.delete(c) : chOff.add(c); renderList(); };
+    });
+
+    // 설정 안내
+    const setup = $l("[data-ib-setup]");
+    const need = st.conn === "unconfigured" ? "수신함 서버를 먼저 설정해 주세요." :
+      !st.prefs.name.trim() || !st.prefs.channels.length ? "이름과 받을 채널을 정해 주세요." : "";
+    setup.classList.toggle("hidden", !need);
+    if (need) {
+      setup.innerHTML = `<p>${need}</p><button type="button" class="primary" data-ib-open-settings>설정 열기</button>`;
+      (setup.querySelector("[data-ib-open-settings]") as HTMLButtonElement).onclick = () => opts.openSettings();
+    }
+
+    const list = visible();
+    const ul = $l<HTMLUListElement>("[data-ib-list]");
+    const top = ul.scrollTop;
+    ul.innerHTML = list.length
+      ? list.map((e) => `
+        <li role="option" aria-selected="${e.id === selId}">
+          <button type="button" class="ib-row${e.id === selId ? " sel" : ""}${e.unread ? " unread" : ""}" data-id="${esc(e.id)}">
+            <span class="ib-row-top">
+              ${e.unread ? `<i class="ib-unread" aria-label="안 읽음"></i>` : ""}
+              ${e.bundle ? `<span class="ib-bundle-ico" title="묶음">${icons.layers(13)}</span>` : ""}
+              <span class="ib-row-title">${esc(e.bundle ? `${e.title} (${e.parts.length}건)` : e.title)}</span>
+              <span class="ib-row-ago">${ago(e.at)}</span>
+            </span>
+            <span class="ib-row-meta">
+              ${e.chs.map(chip).join("")}
+              ${e.from ? `<span class="ib-row-from">${esc(e.from)}</span>` : ""}
+              ${e.direct ? `<span class="ib-tag">나에게</span>` : ""}
+              ${e.handled ? `<span class="ib-row-done">${icons.check(11)}${esc(e.handled.by)}</span>` : ""}
+            </span>
+          </button>
+        </li>`).join("")
+      : `<li class="ib-empty">${st.loading ? "불러오는 중…" : st.listError ? `목록을 읽지 못했습니다: ${esc(st.listError)}` : st.entries.length ? "이 조건에 맞는 지시서가 없습니다" : "최근 3일 동안 받은 지시서가 없습니다"}</li>`;
+    ul.scrollTop = top;
+    ul.querySelectorAll<HTMLButtonElement>("[data-id]").forEach((b) => { b.onclick = () => select(b.dataset.id!); });
+
+    const dotCls = st.conn === "online" ? "ok" : st.conn === "connecting" ? "warn" : st.conn === "unconfigured" || st.conn === "hidden" ? "off" : "err";
+    const connText = st.conn === "hidden" ? "숨김 · 다른 사람에게 안 보임 · 1분마다 확인"
+      : st.conn === "online"
+      ? `연결됨${st.prefs.channels.length ? ` · ${st.prefs.channels.join(", ")} 받는 중` : ""}`
+      : st.conn === "connecting" ? "연결하는 중…"
+        : st.conn === "unconfigured" ? "서버 설정 필요"
+          : st.conn === "error" ? `연결 안 됨${st.connError ? ` · ${st.connError}` : ""}` : "연결 끊김 · 사내망·VPN 확인";
+    const online = st.conn === "online";
+    if (!online) presOpen = false;
+    const canHide = st.conn !== "unconfigured";
+    const hideBtn = canHide
+      ? `<button type="button" class="icon ghost ib-hide-btn" data-ib-hide aria-pressed="${st.prefs.hidden}" title="${st.prefs.hidden ? "다시 보이기 (접속자 목록에 오르고 실시간 알림을 받습니다)" : "숨김 (다른 사람 접속자 목록에서 빠집니다)"}" aria-label="${st.prefs.hidden ? "다시 보이기" : "숨김으로 바꾸기"}">${st.prefs.hidden ? icons.eyeOff(13) : icons.eye(13)}</button>`
+      : "";
+    $l("[data-ib-foot]").innerHTML = hideBtn + `<i class="ib-dot ib-dot-${dotCls}"></i><span class="ib-foot-text" title="${esc(connText)}">${esc(connText)}</span>${online ? `<button type="button" class="ib-foot-count" aria-expanded="${presOpen}" data-ib-pres-toggle>접속 ${st.presence.length}명</button>` : ""}`;
+    const hideEl = $l<HTMLButtonElement>("[data-ib-hide]");
+    if (hideEl) hideEl.onclick = () => void api.setPrefs({ hidden: !st!.prefs.hidden });
+    const toggle = $l<HTMLButtonElement>("[data-ib-pres-toggle]");
+    if (toggle) toggle.onclick = () => { presOpen = !presOpen; renderList(); };
+    // 접속자 목록: 나를 맨 위, 그다음 일하는 중 → 이름순
+    const pres = $l("[data-ib-pres]");
+    pres.classList.toggle("hidden", !presOpen);
+    if (presOpen) {
+      const rank = (p: Person) => (p.mine ? 0 : p.state === "working" ? 1 : p.state === "idle" ? 2 : 3);
+      const people = [...st.presence].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "ko"));
+      const stText = (p: Person) => (p.state === "working" ? "일하는 중" : p.state === "away" ? "자리 비움" : "쉬는 중");
+      pres.innerHTML = `<div class="ib-pres-head">접속자 ${people.length}명<button type="button" class="icon ghost" data-ib-pres-close aria-label="접속자 닫기">${icons.close(12)}</button></div>
+        <ul>${people.map((p) => `<li title="${esc(`${p.name}${p.version ? ` · ${p.version}` : ""}`)}">
+          <i class="ib-dot ib-dot-${p.state === "working" ? "warn" : p.state === "away" ? "off" : "ok"}" aria-hidden="true"></i>
+          <span class="ib-pres-name">${esc(p.name)}${p.mine ? " <small>(나)</small>" : ""}</span>
+          <span class="ib-pres-chs">${p.channels.length === CHANNELS.length ? `<span class="ib-ch">전체</span>` : p.channels.map(chip).join("")}</span>
+          <span class="ib-pres-state">${stText(p)}</span>
+        </li>`).join("")}</ul>`;
+      ($l("[data-ib-pres-close]") as HTMLButtonElement).onclick = () => { presOpen = false; renderList(); };
+    }
+  }
+
+  // ── 그리기: 미리보기 ──
+  function recommended(e: Entry): string | null {
+    const last = e.chs.map((c) => st?.prefs.lastCwdByChannel[c]).find(Boolean);
+    const hit = last && sessions.find((s) => s.cwd === last);
+    if (hit) return hit.cardId;
+    return sessions.find((s) => s.status !== "running")?.cardId ?? sessions[0]?.cardId ?? null;
+  }
+  function renderStage() {
+    const e = selected();
+    if (!e) {
+      stageEl.innerHTML = `<div class="ib-stage-empty">${icons.inbox(28)}<p>${st?.entries.length ? "왼쪽에서 지시서를 고르세요" : "받은 지시서가 여기에 보입니다"}</p></div>`;
+      return;
+    }
+    const rec = recommended(e);
+    const cur = pickedCard && sessions.some((s) => s.cardId === pickedCard) ? pickedCard : rec;
+    const ordered = [...sessions].sort((a, b) => (b.cardId === rec ? 1 : 0) - (a.cardId === rec ? 1 : 0));
+    const strip = (t: string) => t.replace(/^---[\s\S]*?---\s*/, "").replace(/^\s*#{1,6}\s+.*(\r?\n|$)/, "");
+    const body = e.bundle
+      ? e.parts.map((p) => `<section class="ib-part"><h2 class="ib-part-head">${chip(p.ch)}<span>${esc(p.title)}</span><code>${esc(p.name)}</code></h2><div class="msg-body md">${renderMarkdown(strip(p.text))}</div></section>`).join("")
+      : `<div class="msg-body md">${renderMarkdown(strip(e.parts[0].text))}</div>`;
+    const path = e.bundle ? `묶음 · ${e.parts.map((p) => `${p.ch}/${p.name}`).join(", ")}` : `inbox/${e.parts[0].ch}/${e.parts[0].name}`;
+    stageEl.innerHTML = `
+      <div class="ib-stage-bar"><code title="${esc(path)}">${esc(path)}</code><span>j / k 이동 · Enter 실행 · E 넣기만</span></div>
+      <div class="ib-stage-scroll">
+        <article class="ib-doc">
+          <h1 class="ib-doc-title">${esc(e.bundle ? `묶음 · ${e.title}` : e.title)}</h1>
+          <div class="ib-doc-meta">
+            ${e.from ? `<span class="ib-avatar" aria-hidden="true">${esc(e.from.slice(0, 1))}</span><b>${esc(e.from)}</b><span aria-hidden="true">·</span>` : ""}
+            ${e.chs.map(chip).join("")}<span aria-hidden="true">·</span><span>${clock(e.at)}</span>
+            ${e.direct ? `<span class="ib-tag">나에게만 보냄</span>` : ""}
+          </div>
+          ${e.handled ? `<div class="ib-handled" role="status">${icons.check(14)}<span>처리됨 · ${esc(howText(e.handled))}</span></div>` : ""}
+          ${body}
+        </article>
+      </div>
+      <div class="ib-deliver">
+        <div class="ib-deliver-label">넣을 Claude 세션${sessions.length ? "" : " · 보드에 열린 Claude 카드가 없습니다"}</div>
+        ${sessions.length ? `<div class="ib-sessions" role="radiogroup" aria-label="넣을 Claude 세션">${ordered.map((s) => `
+          <button type="button" role="radio" aria-checked="${s.cardId === cur}" class="ib-sess${s.cardId === cur ? " on" : ""}" data-card="${esc(s.cardId)}">
+            <i class="ib-dot ib-dot-${s.status === "running" ? "warn" : "ok"}"></i>
+            <span class="ib-sess-text"><b>${esc(s.title)}${s.cardId === rec ? `<em>추천</em>` : ""}</b><small>${esc(s.cwd.replace(/^\/Users\/[^/]+/, "~"))} · ${sessionState(s.status)}</small></span>
+          </button>`).join("")}</div>` : ""}
+        <div class="ib-actions">
+          <button type="button" class="ib-run" data-ib-run ${cur ? "" : "disabled"}>${icons.play(13)}실행</button>
+          <button type="button" class="ib-put" data-ib-put ${cur ? "" : "disabled"}>넣기만</button>
+          <span class="ib-actions-hint">실행 = 입력칸에 넣고 바로 보냄 · 넣기만 = 입력칸에만 넣음</span>
+        </div>
+      </div>`;
+    stageEl.querySelectorAll<HTMLButtonElement>("[data-card]").forEach((b) => {
+      b.onclick = () => { pickedCard = b.dataset.card!; renderStage(); };
+    });
+    (stageEl.querySelector("[data-ib-run]") as HTMLButtonElement).onclick = () => void deliver(true);
+    (stageEl.querySelector("[data-ib-put]") as HTMLButtonElement).onclick = () => void deliver(false);
+  }
+
+  async function deliver(run: boolean) {
+    const e = selected();
+    if (!e) return;
+    const card = pickedCard && sessions.some((s) => s.cardId === pickedCard) ? pickedCard : recommended(e);
+    if (!card) return showToast("넣을 Claude 세션이 없습니다", "error");
+    const r = await api.deliver(e.id, card, run);
+    if ("error" in r) return showToast("지시서를 넣지 못했습니다", "error", { detail: r.error });
+    const name = sessions.find((s) => s.cardId === card)?.title ?? "세션";
+    showToast(`${name} 세션에 ${run ? "넣고 실행했습니다" : "넣었습니다"}`, "ok", { detail: "팀에 처리했다고 알렸습니다" });
+  }
+
+  async function loadSessions() {
+    sessions = await api.sessions();
+    if (active) renderStage();
+  }
+
+  // ── 상태 받기 ──
+  function apply(next: State) {
+    st = next;
+    opts.onBadge(next.entries.filter((e) => e.unread).length);
+    if (selId && !next.entries.some((e) => e.id === selId)) selId = null;
+    renderList();
+    if (active) renderStage();
+    settingsRenderers.forEach((f) => f());
+  }
+  api.onEvent((ev, data) => {
+    if (ev === "state") apply(data as State);
+    else if (ev === "toast") showToast(data.message, data.kind);
+    else if (ev === "arrived") {
+      showToast(`새 지시서: ${data.title}${data.from ? ` (${data.from})` : ""}`, "info", {
+        action: { label: "보기", onClick: () => { opts.show(); select(data.id); } },
+      });
+    }
+  });
+  void api.state().then(apply);
+
+  // ── 키보드: j/k 이동, Enter 실행, E 넣기만 ──
+  window.addEventListener("keydown", (ev) => {
+    if (!active || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    const t = ev.target as HTMLElement | null;
+    if (t && (t.closest("input, textarea, select, [contenteditable='true'], .xterm") || document.querySelector(".modal-backdrop:not(.hidden), .ib-modal"))) return;
+    const list = visible();
+    const i = list.findIndex((e) => e.id === selId);
+    if (ev.key === "j" || ev.key === "ArrowDown") { ev.preventDefault(); const n = list[Math.min(list.length - 1, i + 1)]; if (n) select(n.id); }
+    else if (ev.key === "k" || ev.key === "ArrowUp") { ev.preventDefault(); const n = list[Math.max(0, i - 1)]; if (n) select(n.id); }
+    else if (ev.key === "Enter" && selId) { ev.preventDefault(); void deliver(true); }
+    else if ((ev.key === "e" || ev.key === "E") && selId) { ev.preventDefault(); void deliver(false); }
+    else if (ev.key === "/") { ev.preventDefault(); $l<HTMLInputElement>("[data-ib-q]").focus(); }
+  });
+
+  // ── 보내기 창 ──
+  async function openSend(filePath: string) {
+    if (!st) return;
+    if (st.conn !== "online" && st.conn !== "hidden") {
+      showToast("수신함 서버에 연결되어 있지 않습니다", "error", { detail: st.conn === "unconfigured" ? "설정 › 수신함에서 서버를 먼저 설정해 주세요" : "사내망·VPN 연결을 확인해 주세요" });
+      return;
+    }
+    const r = await opts.readFile(filePath);
+    if ("error" in r || r.kind !== "text" || typeof r.content !== "string") {
+      showToast("파일을 읽지 못했습니다", "error", { detail: "error" in r ? r.error : "텍스트 파일이 아닙니다" });
+      return;
+    }
+    const text0 = r.content;
+    const name = baseName(filePath);
+    const headLine = text0.replace(/^---[\s\S]*?---\s*/, "").split("\n").find((l) => /^#{1,6}\s/.test(l));
+    const title0 = headLine ? headLine.replace(/^#+\s*/, "").trim() : name.replace(/\.md$/i, "");
+    const chs = new Set<Channel>();
+    let mode: "all" | "pick" = "all";
+    const picked = new Set<string>();
+    let q = "";
+
+    const back = document.createElement("div");
+    back.className = "ib-modal";
+    back.innerHTML = `
+      <section class="ib-dialog" role="dialog" aria-modal="true" aria-labelledby="ib-send-title">
+        <header class="ib-dialog-head">
+          <h2 id="ib-send-title">수신함으로 보내기</h2>
+          <code>${esc(name)} · ${(new Blob([text0]).size / 1024).toFixed(1)}KB</code>
+          <button type="button" class="icon ghost" data-x aria-label="닫기">${icons.close(14)}</button>
+        </header>
+        <div class="ib-dialog-body">
+          <label class="ib-field"><span>받는 쪽 제목 <small>${headLine ? "— 첫 줄 “# 제목”에서 가져왔습니다" : "— 파일 이름에서 가져왔습니다"}</small></span>
+            <input type="text" data-title value="${esc(title0)}" /></label>
+          <fieldset class="ib-field"><legend>채널 <small>— 여러 개 고를 수 있습니다</small></legend><div class="ib-send-chs" data-chs></div></fieldset>
+          <fieldset class="ib-field"><legend>받는 사람</legend>
+            <div class="ib-seg ib-seg-inline" role="radiogroup" data-mode></div>
+            <div class="ib-people hidden" data-people-box>
+              <label class="ib-search">${icons.search(12)}<span class="ib-sr">접속자 검색</span><input type="search" data-pq placeholder="접속자 이름 검색" /><span data-pcount></span></label>
+              <ul data-people></ul>
+            </div>
+          </fieldset>
+          <details class="ib-peek"><summary>받는 쪽에 보일 내용 미리보기</summary><div class="msg-body md">${renderMarkdown(text0.slice(0, 4000))}</div></details>
+        </div>
+        <footer class="ib-dialog-foot">
+          <span data-summary></span>
+          <button type="button" class="ghost" data-cancel>취소</button>
+          <button type="button" class="primary" data-send>${icons.paperPlane(13)}보내기</button>
+        </footer>
+      </section>`;
+    document.body.append(back);
+    const $d = <T extends HTMLElement>(s: string) => back.querySelector(s) as T;
+    const close = () => { back.remove(); document.removeEventListener("keydown", onKey, true); };
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === "Escape") { ev.stopPropagation(); ev.preventDefault(); close(); } };
+    document.addEventListener("keydown", onKey, true);
+    back.addEventListener("pointerdown", (ev) => { if (ev.target === back) close(); });
+    $d("[data-x]").onclick = close;
+    $d("[data-cancel]").onclick = close;
+
+    const listeners = (c: Channel) => st!.presence.filter((p) => !p.mine && p.channels.includes(c)).length;
+    // 숨김이면 접속자 목록이 없어 "골라 보내기" 를 못 쓴다
+    const hidden = st.conn === "hidden";
+    function paint() {
+      $d("[data-chs]").innerHTML = CHANNELS.map((c) => `
+        <button type="button" aria-pressed="${chs.has(c)}" class="ib-send-ch ib-send-ch-${c}${chs.has(c) ? " on" : ""}" data-c="${c}">
+          <b><i class="ib-dot ib-dot-${c}"></i>${c}</b><small>${hidden ? "숨김 중 · 받는 사람 모름" : `받는 사람 ${listeners(c)}명`}</small></button>`).join("");
+      $d("[data-chs]").querySelectorAll<HTMLButtonElement>("[data-c]").forEach((b) => {
+        b.onclick = () => { const c = b.dataset.c as Channel; chs.has(c) ? chs.delete(c) : chs.add(c); paint(); };
+      });
+      $d("[data-mode]").innerHTML = (["all", "pick"] as const).map((m) =>
+        `<button type="button" role="radio" aria-checked="${mode === m}" class="${mode === m ? "on" : ""}" data-m="${m}"${m === "pick" && hidden ? ` disabled title="숨김 중에는 접속자 목록이 없어 고를 수 없습니다"` : ""}>${m === "all" ? "채널 전체" : "골라 보내기"}</button>`).join("");
+      $d("[data-mode]").querySelectorAll<HTMLButtonElement>("[data-m]").forEach((b) => {
+        b.onclick = () => { mode = b.dataset.m as "all" | "pick"; paint(); };
+      });
+      $d("[data-people-box]").classList.toggle("hidden", mode !== "pick");
+      const people = st!.presence.filter((p) => !p.mine && (!chs.size || p.channels.some((c) => chs.has(c))) && (!q || p.name.toLowerCase().includes(q)));
+      $d("[data-people]").innerHTML = people.length ? people.map((p) => `
+        <li><button type="button" role="checkbox" aria-checked="${picked.has(p.id)}" class="ib-person${picked.has(p.id) ? " on" : ""}" data-p="${esc(p.id)}">
+          <span class="ib-box">${picked.has(p.id) ? icons.check(11) : ""}</span>
+          <span class="ib-person-name">${esc(p.name)}</span>${p.channels.map(chip).join("")}
+          <span class="ib-person-state"><i class="ib-dot ib-dot-${p.state === "working" ? "warn" : p.state === "away" ? "off" : "ok"}"></i>${p.state === "working" ? "일하는 중" : p.state === "away" ? "자리 비움" : "쉬는 중"}</span>
+        </button></li>`).join("") : `<li class="ib-empty">${chs.size ? "고른 채널을 받는 접속자가 없습니다" : "접속자가 없습니다"}</li>`;
+      $d("[data-people]").querySelectorAll<HTMLButtonElement>("[data-p]").forEach((b) => {
+        b.onclick = () => { const id = b.dataset.p!; picked.has(id) ? picked.delete(id) : picked.add(id); paint(); };
+      });
+      const pickedLive = [...picked].filter((id) => st!.presence.some((p) => p.id === id));
+      $d("[data-pcount]").textContent = `${pickedLive.length}명 선택`;
+      const list = [...chs];
+      const n = list.reduce((a, c) => a + listeners(c), 0);
+      $d("[data-summary]").innerHTML = (list.length
+        ? `inbox/${list.join(", inbox/")}/ 에 저장 · ${mode === "all" ? (hidden ? "채널을 받는 사람 모두에게 알림" : `채널 전체 ${n}명에게 알림`) : `${pickedLive.length}명에게만 알림`}`
+        : "채널을 하나 이상 고르세요") + "<br>같은 이름이 있으면 덮어씁니다";
+      ($d("[data-send]") as HTMLButtonElement).disabled = !list.length || (mode === "pick" && !pickedLive.length);
+    }
+    $d<HTMLInputElement>("[data-pq]").addEventListener("input", (ev) => { q = (ev.target as HTMLInputElement).value.trim().toLowerCase(); paint(); });
+    paint();
+    $d<HTMLInputElement>("[data-title]").focus();
+
+    $d("[data-send]").onclick = async () => {
+      const btn = $d<HTMLButtonElement>("[data-send]");
+      const title = $d<HTMLInputElement>("[data-title]").value.trim();
+      let text = text0;
+      if (title && title !== title0) {
+        text = headLine ? text0.replace(headLine, `# ${title}`) : `# ${title}\n\n${text0}`;
+      }
+      btn.disabled = true;
+      const to = mode === "pick" ? [...picked] : [];
+      const res = await api.upload({ channels: [...chs], name, text, ...(to.length ? { to } : {}) });
+      if (res?.error) { btn.disabled = false; return showToast("보내지 못했습니다", "error", { detail: res.error }); }
+      close();
+      const where = [...chs].map((c) => `inbox/${c}/`).join(", ");
+      const missed = res.missed?.length ? ` · 못 받음(나감): ${res.missed.join(", ")}` : "";
+      const failed = res.failed?.length ? ` · 실패: ${res.failed.join(" / ")}` : "";
+      showToast(to.length ? `${(res.sent || []).join(", ") || "고른 사람"}에게 보냈습니다` : `${title || name} 을(를) 보냈습니다`,
+        missed || failed ? "error" : "ok", { detail: `${where} 저장${missed}${failed}` });
+    };
+  }
+
+  // ── 설정 › 수신함 ──
+  function mountSettings(host: HTMLElement) {
+    host.innerHTML = `
+      <div class="ib-set settings-form">
+        <div class="ib-set-conn" data-s-conn></div>
+        <label><span>이름 <small>— 접속자 목록과 보낸 사람에 보입니다</small></span><input type="text" data-s-name maxlength="30" placeholder="예: 홍길동(AOS)" /></label>
+        <fieldset class="ib-field"><legend>받을 채널 <small>— 고른 채널의 지시서만 수신함에 쌓입니다</small></legend><div class="ib-set-chs" data-s-chs></div></fieldset>
+        <label><span>세션에 넣을 때 앞에 붙일 문장 <small>— {채널} 은 채널 이름으로 바뀝니다</small></span><textarea rows="3" data-s-prefix></textarea></label>
+        <div class="ib-set-checks">
+          <label class="ib-check"><input type="checkbox" data-s-notify />새 지시서가 오면 시스템 알림</label>
+          <label class="ib-check"><input type="checkbox" data-s-badge />Dock 아이콘에 안 읽은 수 표시</label>
+          <label class="ib-check"><input type="checkbox" data-s-hidden />숨김 — 다른 사람 접속자 목록에 나를 보이지 않기</label>
+          <p class="ib-set-note">숨김이면 서버에 붙어 있지 않고 1분마다 지시서를 확인합니다. 실시간 알림, 접속자 목록, 나에게만 보낸 지시서는 꺼지고, 보내기·처리 알림 때만 잠깐 붙습니다.</p>
+        </div>
+        <div class="ib-set-server">
+          <div class="ib-set-sub">서버 <small data-s-source></small></div>
+          <label><span>주소</span><input type="url" data-s-url placeholder="https://… (사내 수신함 서버)" /></label>
+          <label><span>토큰 <small data-s-tokeninfo></small></span><input type="password" data-s-token autocomplete="off" placeholder="바꿀 때만 넣으세요" /></label>
+          <div class="ib-set-row"><button type="button" class="primary" data-s-save>저장하고 연결</button><button type="button" class="ghost" data-s-clear>수신함 설정 지우기</button><button type="button" class="ghost" data-s-reconnect>다시 연결</button></div>
+        </div>
+      </div>`;
+    const $s = <T extends HTMLElement>(sel: string) => host.querySelector(sel) as T;
+    let saveTimer: ReturnType<typeof setTimeout> | undefined;
+    const savePrefsSoon = (p: Record<string, unknown>) => { clearTimeout(saveTimer); saveTimer = setTimeout(() => void api.setPrefs(p), 400); };
+    $s<HTMLInputElement>("[data-s-name]").addEventListener("input", (e) => savePrefsSoon({ name: (e.target as HTMLInputElement).value }));
+    $s<HTMLTextAreaElement>("[data-s-prefix]").addEventListener("input", (e) => savePrefsSoon({ prefix: (e.target as HTMLTextAreaElement).value }));
+    $s<HTMLInputElement>("[data-s-notify]").addEventListener("change", (e) => void api.setPrefs({ notify: (e.target as HTMLInputElement).checked }));
+    $s<HTMLInputElement>("[data-s-badge]").addEventListener("change", (e) => void api.setPrefs({ badge: (e.target as HTMLInputElement).checked }));
+    $s<HTMLInputElement>("[data-s-hidden]").addEventListener("change", (e) => void api.setPrefs({ hidden: (e.target as HTMLInputElement).checked }));
+    $s("[data-s-save]").addEventListener("click", async () => {
+      const r = await api.setServerConfig($s<HTMLInputElement>("[data-s-url]").value, $s<HTMLInputElement>("[data-s-token]").value);
+      if (r?.error) return showToast("서버 설정을 저장하지 못했습니다", "error", { detail: r.error });
+      $s<HTMLInputElement>("[data-s-token]").value = "";
+      showToast("서버 설정을 저장했습니다", "ok");
+    });
+    $s("[data-s-clear]").addEventListener("click", async () => { await api.clearServerConfig(); showToast("수신함 서버 설정을 지웠습니다", "ok"); });
+    $s("[data-s-reconnect]").addEventListener("click", () => void api.reconnect());
+
+    const paintSettings = () => {
+      if (!st) return;
+      const focused = document.activeElement;
+      const name = $s<HTMLInputElement>("[data-s-name]");
+      if (focused !== name) name.value = st.prefs.name;
+      const prefix = $s<HTMLTextAreaElement>("[data-s-prefix]");
+      if (focused !== prefix) prefix.value = st.prefs.prefix;
+      $s<HTMLInputElement>("[data-s-notify]").checked = st.prefs.notify;
+      $s<HTMLInputElement>("[data-s-badge]").checked = st.prefs.badge;
+      $s<HTMLInputElement>("[data-s-hidden]").checked = st.prefs.hidden;
+      const url = $s<HTMLInputElement>("[data-s-url]");
+      if (focused !== url && !url.value) url.value = st.server.source === "saved" ? st.server.url ?? "" : "";
+      $s("[data-s-source]").textContent = st.server.source === "env" ? "— 환경변수 설정을 쓰는 중"
+        : st.server.source === "potomon" ? "— PoTomon 서버 설정을 같이 쓰는 중" : st.server.source === "saved" ? "" : "— 아직 설정 안 됨";
+      $s("[data-s-tokeninfo]").textContent = st.server.source === "saved" ? "— 저장됨 (이 PC 키체인으로 암호화)" : "";
+      $s("[data-s-chs]").innerHTML = CHANNELS.map((c) => `
+        <button type="button" aria-pressed="${st!.prefs.channels.includes(c)}" class="ib-send-ch ib-send-ch-${c}${st!.prefs.channels.includes(c) ? " on" : ""}" data-c="${c}"><b><i class="ib-dot ib-dot-${c}"></i>${c}</b></button>`).join("");
+      $s("[data-s-chs]").querySelectorAll<HTMLButtonElement>("[data-c]").forEach((b) => {
+        b.onclick = () => {
+          const c = b.dataset.c as Channel;
+          const next = st!.prefs.channels.includes(c) ? st!.prefs.channels.filter((x) => x !== c) : [...st!.prefs.channels, c];
+          void api.setPrefs({ channels: next });
+        };
+      });
+      const c = st.conn;
+      const cls = c === "online" ? "ok" : c === "connecting" ? "warn" : c === "unconfigured" || c === "hidden" ? "off" : "err";
+      const head = c === "hidden" ? "숨김" : c === "online" ? "연결됨" : c === "connecting" ? "연결하는 중…" : c === "unconfigured" ? "서버 설정 필요" : c === "error" ? "연결 안 됨" : "연결 끊김";
+      const sub = c === "hidden" ? `다른 사람에게 안 보입니다 · 1분마다 확인${st.checkedAt ? ` · 마지막 확인 ${ago(st.checkedAt)}` : ""}` : c === "online" ? `접속 ${st.presence.length}명${st.checkedAt ? ` · 마지막 확인 ${ago(st.checkedAt)}` : ""}`
+        : c === "error" ? (st.connError === "토큰이 맞지 않습니다" ? "아래 토큰을 다시 넣어 주세요" : `${st.connError ?? ""} · 사내망·VPN 을 켜면 저절로 다시 붙습니다`)
+          : c === "unconfigured" ? "아래에 서버 주소와 토큰을 넣어 주세요" : c === "offline" ? "사내망·VPN 을 켜면 저절로 다시 붙습니다" : "";
+      $s("[data-s-conn]").className = `ib-set-conn ib-set-conn-${cls}`;
+      $s("[data-s-conn]").innerHTML = `<i class="ib-dot ib-dot-${cls}"></i><div><b>${head}</b><small>${esc(sub)}</small></div>`;
+    };
+    settingsRenderers.push(paintSettings);
+    paintSettings();
+  }
+
+  return {
+    setActive(on) {
+      active = on;
+      if (on) {
+        renderStage();
+        void loadSessions();
+        if (st && Date.now() - st.checkedAt > 60_000) void api.refresh();
+      }
+    },
+    openSend,
+    mountSettings,
+  };
+}

@@ -1,0 +1,657 @@
+// 수신함 (메인 프로세스). Patchbay 의 개발서버 수신함과 같은 서버·같은 프로토콜을 쓴다.
+//   받기: <서버>/inbox/<채널>/*.md (nginx autoindex JSON) + 소켓 알림(socket.io, "inbox" 이벤트)
+//   보내기: 소켓 "upload" (서버가 inbox/<채널>/<이름> 으로 저장하고 구독자에게 알린다)
+//   처리 기록: 소켓 "inbox:done" / "inbox:handled-list" / "inbox:handled"
+// 서버 주소·토큰은 코드에 넣지 않는다(공개 저장소). 설정 화면에서 받아 safeStorage 로 암호화해 둔다.
+// 설정이 없으면 PoTomon 서버 설정(같은 서버)을 그대로 쓴다.
+//   개발용 환경변수: DRIFT_INBOX_URL, DRIFT_INBOX_PATH, DRIFT_INBOX_TOKEN, DRIFT_INBOX_HTTP(목록 주소 바꾸기)
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { Notification, app, net, powerMonitor, safeStorage } from "electron";
+import { io, type Socket } from "socket.io-client";
+
+export const INBOX_CHANNELS = ["aos", "ios", "web", "back"] as const;
+export type InboxChannel = (typeof INBOX_CHANNELS)[number];
+const isChannel = (c: unknown): c is InboxChannel => INBOX_CHANNELS.includes(c as InboxChannel);
+
+const DEFAULT_SOCKET_PATH = "/wannassong/socket.io";
+const DAY = 24 * 3600 * 1000;
+const KEEP_MS = 3 * DAY; // 서버가 3일 지난 지시서를 지운다. 목록도 3일까지만
+const DEFAULT_PREFIX = "개발서버 수신함({채널})에서 받은 작업 지시서입니다. 읽고 진행해 주세요.";
+
+export type InboxPrefs = {
+  name: string;
+  channels: InboxChannel[];
+  prefix: string;
+  notify: boolean;
+  badge: boolean;
+  /** 숨김: 소켓을 붙여 두지 않아 다른 사람 접속자 목록에 안 보인다. 목록은 HTTP 로 1분마다 */
+  hidden: boolean;
+  /** 채널마다 마지막으로 지시서를 넣은 Claude 세션 폴더 → 다음에 추천 */
+  lastCwdByChannel: Partial<Record<InboxChannel, string>>;
+};
+
+export type InboxPart = { ch: InboxChannel; name: string; mtime: string; title: string; text: string };
+export type InboxHandled = { by: string; how: string; at: number };
+export type InboxEntry = {
+  id: string;
+  title: string;
+  from: string;
+  bundle: string | null;
+  direct: boolean;
+  at: number;
+  chs: InboxChannel[];
+  parts: InboxPart[];
+  unread: boolean;
+  handled: InboxHandled | null;
+};
+export type InboxPerson = {
+  id: string;
+  name: string;
+  mine: boolean;
+  version: string;
+  channels: InboxChannel[];
+  state: "idle" | "working" | "away";
+};
+export type InboxConn = "unconfigured" | "connecting" | "online" | "offline" | "error" | "hidden";
+export type InboxState = {
+  conn: InboxConn;
+  connError: string | null;
+  server: { source: "env" | "saved" | "potomon" | "none"; url: string | null; tokenSaved: boolean };
+  prefs: InboxPrefs;
+  entries: InboxEntry[];
+  presence: InboxPerson[];
+  loading: boolean;
+  listError: string | null;
+  checkedAt: number;
+};
+export type InboxSession = { cardId: string; tabId: string; title: string; cwd: string; status: string };
+
+type ServerConfig = { url: string | null; path: string; token: string | null; version: string | null };
+
+export function createInboxService(opts: {
+  dataDir: string;
+  appVersion: string;
+  send: (channel: string, payload: unknown) => void;
+  listClaudeSessions: () => InboxSession[];
+  writeToTab: (tabId: string, data: string) => boolean;
+}) {
+  const dir = path.join(opts.dataDir, "inbox");
+  fs.mkdirSync(dir, { recursive: true });
+  const readJSON = <T>(p: string, fallback: T): T => {
+    try { return JSON.parse(fs.readFileSync(p, "utf8")) as T; } catch { return fallback; }
+  };
+  const writeJSON = (p: string, data: unknown) => {
+    const tmp = `${p}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
+    fs.renameSync(tmp, p);
+  };
+
+  // ── 설정 ──
+  const prefsFile = path.join(dir, "prefs.json");
+  const rawPrefs = readJSON<Partial<InboxPrefs>>(prefsFile, {});
+  let prefs: InboxPrefs = {
+    name: typeof rawPrefs.name === "string" ? rawPrefs.name : "",
+    channels: Array.isArray(rawPrefs.channels) ? rawPrefs.channels.filter(isChannel) : [],
+    prefix: typeof rawPrefs.prefix === "string" ? rawPrefs.prefix : DEFAULT_PREFIX,
+    notify: rawPrefs.notify !== false,
+    badge: rawPrefs.badge !== false,
+    hidden: rawPrefs.hidden === true,
+    lastCwdByChannel: rawPrefs.lastCwdByChannel && typeof rawPrefs.lastCwdByChannel === "object" ? rawPrefs.lastCwdByChannel : {},
+  };
+  const savePrefs = () => writeJSON(prefsFile, prefs);
+
+  // 읽음 = "채널/이름|수정 시각" (덮어쓰면 시각이 바뀌어 다시 안 읽음이 된다)
+  const readFile = path.join(dir, "read.json");
+  let readKeys = new Set<string>(readJSON<string[]>(readFile, []));
+  // 처음 보는 채널은 지금 있는 것을 모두 읽은 것으로 친다(켜자마자 예전 지시서가 쏟아지지 않게)
+  const seenChFile = path.join(dir, "seen-channels.json");
+  const seenChannels = new Set<string>(readJSON<string[]>(seenChFile, []));
+  // 나에게 골라 보낸 지시서(소켓으로만 온다). 3일 보관
+  const directFile = path.join(dir, "direct.json");
+  let directs = readJSON<Array<{ ch: InboxChannel; name: string; from: string; at: number }>>(directFile, [])
+    .filter((d) => isChannel(d.ch) && Date.now() - d.at < KEEP_MS);
+
+  // ── 서버 설정: 환경변수 > 수신함 설정 > PoTomon 설정 ──
+  const serverFile = path.join(dir, "server-config.json");
+  const potomonFile = path.join(opts.dataDir, "potomon", "server-config.json");
+  let runtime: ServerConfig = { url: null, path: DEFAULT_SOCKET_PATH, token: null, version: null };
+  let serverSource: InboxState["server"]["source"] = "none";
+  let tokenSaved = false;
+
+  async function decrypt(enc: string): Promise<string | null> {
+    try {
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) return null;
+      return (await safeStorage.decryptStringAsync(Buffer.from(enc, "base64"))).result;
+    } catch { return null; }
+  }
+  async function resolveConfig() {
+    const env = process.env;
+    if (env.DRIFT_INBOX_URL && env.DRIFT_INBOX_TOKEN) {
+      runtime = { url: env.DRIFT_INBOX_URL, path: env.DRIFT_INBOX_PATH || DEFAULT_SOCKET_PATH, token: env.DRIFT_INBOX_TOKEN, version: null };
+      serverSource = "env";
+      tokenSaved = true;
+      return;
+    }
+    for (const [file, source] of [[serverFile, "saved"], [potomonFile, "potomon"]] as const) {
+      const saved = readJSON<any>(file, null);
+      if (typeof saved?.url !== "string" || typeof saved?.tokenEnc !== "string") continue;
+      const token = await decrypt(saved.tokenEnc);
+      if (!token) continue;
+      runtime = {
+        url: saved.url,
+        path: typeof saved.path === "string" && saved.path ? saved.path : DEFAULT_SOCKET_PATH,
+        token,
+        version: typeof saved.version === "string" && saved.version.trim() ? saved.version.trim() : null,
+      };
+      serverSource = source;
+      tokenSaved = true;
+      return;
+    }
+    runtime = { url: null, path: DEFAULT_SOCKET_PATH, token: null, version: null };
+    serverSource = "none";
+    tokenSaved = false;
+  }
+
+  /** 지시서 폴더 주소: 소켓 주소 + /inbox/ (Patchbay 배포처와 같은 자리) */
+  const httpBase = (): string | null => {
+    const env = process.env.DRIFT_INBOX_HTTP;
+    if (env) return env.replace(/\/?$/, "/");
+    if (!runtime.url) return null;
+    return runtime.url.replace(/\/+$/, "") + "/inbox/";
+  };
+
+  // ── 상태 ──
+  let sock: Socket | null = null;
+  let conn: InboxConn = "unconfigured";
+  let connError: string | null = null;
+  let presence: InboxPerson[] = [];
+  let entries: InboxEntry[] = [];
+  let loading = false;
+  let listError: string | null = null;
+  let checkedAt = 0;
+  const handled = new Map<string, InboxHandled & { channel: string; name: string }>();
+  const textCache = new Map<string, string>(); // "채널/이름|시각" → 본문
+  let notifiedIds = new Set<string>();
+  let firstLoad = true;
+
+  const snapshot = (): InboxState => ({
+    conn, connError,
+    server: { source: serverSource, url: runtime.url, tokenSaved },
+    prefs, entries, presence, loading, listError, checkedAt,
+  });
+  const pushState = () => {
+    opts.send("inbox:event", { ev: "state", data: snapshot() });
+    paintBadge();
+  };
+  const toast = (message: string, kind: "info" | "ok" | "error" = "info") =>
+    opts.send("inbox:event", { ev: "toast", data: { message, kind } });
+
+  function paintBadge() {
+    if (process.platform !== "darwin") return;
+    const n = prefs.badge ? entries.filter((e) => e.unread).length : 0;
+    app.dock?.setBadge(n ? String(n) : "");
+  }
+
+  // ── 소켓 ──
+  const myName = () => prefs.name.trim() || `${os.userInfo().username}@${os.hostname()}`;
+  function hello() {
+    if (!sock?.connected) return;
+    sock.emit("hello", {
+      name: prefs.name.trim(),
+      sessions: prefs.channels.length ? [{ name: "수신함", channels: prefs.channels, qa: "", state: "idle" }] : [],
+      potomon: false, duel: false, duelTeam: false, critters: [],
+      user: os.userInfo().username, host: os.hostname(), version: runtime.version || `drift-${opts.appVersion}`,
+    });
+  }
+  function subscribe() {
+    if (sock?.connected) sock.emit("subscribe", [...prefs.channels].sort());
+  }
+
+  async function connect() {
+    await resolveConfig();
+    disconnect(false);
+    if (!runtime.url || !runtime.token) {
+      conn = "unconfigured";
+      pushState();
+      return;
+    }
+    // 숨김: 소켓을 붙이지 않는다(접속자 목록에 안 오른다). 지시서는 HTTP 로 읽는다
+    if (prefs.hidden) {
+      conn = "hidden";
+      connError = null;
+      pushState();
+      void refresh();
+      return;
+    }
+    conn = "connecting";
+    connError = null;
+    pushState();
+    const s = io(runtime.url, {
+      path: runtime.path,
+      transports: ["websocket"],
+      extraHeaders: { Authorization: `Bearer ${runtime.token}` },
+      reconnectionDelayMax: 15_000,
+    });
+    sock = s;
+    s.on("connect", () => {
+      conn = "online";
+      connError = null;
+      subscribe();
+      hello();
+      pushState();
+      void loadHandled();
+      void refresh();
+    });
+    s.on("disconnect", () => {
+      presence = [];
+      if (sock === s) { conn = "offline"; pushState(); }
+    });
+    s.on("connect_error", (e: Error) => {
+      conn = "error";
+      connError = /401|403|unauthor|forbidden|token/i.test(e.message) ? "토큰이 맞지 않습니다" : e.message;
+      pushState();
+    });
+    s.on("presence", (list: any[]) => {
+      presence = (Array.isArray(list) ? list : []).map((p) => toPerson(p, s.id));
+      pushState();
+    });
+    s.on("inbox", (m: any) => {
+      if (m?.direct && isChannel(m.channel) && typeof m.name === "string") {
+        directs = [...directs.filter((d) => !(d.ch === m.channel && d.name === m.name)),
+          { ch: m.channel, name: m.name, from: String(m.from || ""), at: Date.now() }];
+        writeJSON(directFile, directs);
+      }
+      void refresh();
+    });
+    s.on("inbox:handled", (r: any) => {
+      if (r?.channel && r?.name) {
+        handled.set(`${r.channel}/${r.name}`, { channel: r.channel, name: r.name, by: String(r.by || "?"), how: String(r.how || ""), at: Number(r.at) || Date.now() });
+        applyHandled();
+        pushState();
+      }
+    });
+  }
+  function disconnect(push = true) {
+    if (sock) { sock.removeAllListeners(); sock.close(); sock = null; }
+    presence = [];
+    if (push) { conn = runtime.url ? "offline" : "unconfigured"; pushState(); }
+  }
+  // 절전에서 깨면 소켓이 죽은 채 붙어 있는 것처럼 남는다 → 바로 다시 붙는다
+  powerMonitor.on("resume", () => { if (sock) { sock.disconnect(); sock.connect(); } });
+
+  function toPerson(p: any, myId: string | undefined): InboxPerson {
+    const ss: any[] = Array.isArray(p?.sessions) ? p.sessions : [];
+    const chs = [...new Set(ss.flatMap((x) => (Array.isArray(x?.channels) ? x.channels : [])))].filter(isChannel);
+    const working = ss.some((x) => x?.state === "working");
+    return {
+      id: String(p?.id ?? ""),
+      name: String(p?.name || "이름 없음"),
+      mine: p?.id === myId,
+      version: String(p?.version || ""),
+      channels: chs,
+      state: working ? "working" : p?.away ? "away" : "idle",
+    };
+  }
+
+  const ack = async (ev: string, data: unknown, ms = 15_000): Promise<any> => {
+    if (conn === "hidden") return brief((s) => s.timeout(ms).emitWithAck(ev, data));
+    if (!sock?.connected) return { error: "수신함 서버에 연결되어 있지 않습니다" };
+    try { return await sock.timeout(ms).emitWithAck(ev, data); } catch { return { error: "서버 응답이 없습니다" }; }
+  };
+  /** 숨김일 때: 보내기·처리 알림에만 잠깐 붙었다가 바로 끊는다(subscribe·hello 를 보내지 않는다).
+   *  붙은 김에 팀 처리 기록도 받아 둔다. */
+  async function brief<T>(fn: (s: Socket) => Promise<T>): Promise<T | { error: string }> {
+    if (!runtime.url || !runtime.token) return { error: "수신함 서버가 설정되지 않았습니다" };
+    const s = io(runtime.url, {
+      path: runtime.path,
+      transports: ["websocket"],
+      extraHeaders: { Authorization: `Bearer ${runtime.token}` },
+      reconnection: false,
+      timeout: 10_000,
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        s.once("connect", () => resolve());
+        s.once("connect_error", (e: Error) => reject(e));
+      });
+      const r = await fn(s);
+      try {
+        const h: any = await s.timeout(5_000).emitWithAck("inbox:handled-list", {});
+        for (const x of h?.items || []) {
+          if (x?.channel && x?.name) handled.set(`${x.channel}/${x.name}`, { channel: x.channel, name: x.name, by: String(x.by || "?"), how: String(x.how || ""), at: Number(x.at) || 0 });
+        }
+        applyHandled();
+      } catch { /* 예전 서버는 답이 없다 */ }
+      return r;
+    } catch (e: any) {
+      return { error: e?.message ? `서버에 붙지 못했습니다: ${e.message}` : "서버 응답이 없습니다" };
+    } finally {
+      s.removeAllListeners();
+      s.close();
+    }
+  }
+
+  async function loadHandled() {
+    const r = await ack("inbox:handled-list", {}, 10_000);
+    for (const x of r?.items || []) {
+      if (x?.channel && x?.name) handled.set(`${x.channel}/${x.name}`, { channel: x.channel, name: x.name, by: String(x.by || "?"), how: String(x.how || ""), at: Number(x.at) || 0 });
+    }
+    applyHandled();
+    pushState();
+  }
+  function handledOf(parts: InboxPart[], at: number): InboxHandled | null {
+    for (const p of parts) {
+      const r = handled.get(`${p.ch}/${p.name}`);
+      if (r && r.at >= at - 1000) return { by: r.by, how: r.how, at: r.at };
+    }
+    return null;
+  }
+  function applyHandled() {
+    for (const e of entries) {
+      e.handled = handledOf(e.parts, e.at);
+      // 누가(나·팀원) 처리했으면 안 읽음에서 뺀다
+      if (e.handled && e.unread) { e.unread = false; markKeys(e.parts); }
+    }
+  }
+
+  // ── 목록 읽기 ──
+  const httpGet = async (url: string) => {
+    const res = await net.fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) } as any);
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+    return res;
+  };
+  async function listChannel(base: string, ch: InboxChannel): Promise<Array<{ name: string; mtime: string }>> {
+    try {
+      const list = (await (await httpGet(`${base}${ch}/`)).json()) as any[];
+      return list.filter((f) => f?.type === "file" && /\.md$/i.test(f.name)).map((f) => ({ name: String(f.name), mtime: String(f.mtime) }));
+    } catch (err: any) {
+      if (err?.status === 404) return [];
+      throw new Error(`${ch}: ${err?.message || err}`);
+    }
+  }
+  type Bundle = { bundle: string; from?: string; updatedAt: number; single?: boolean; toWho?: boolean; items: Array<{ channel: string; name: string }> };
+  const bundleCache = new Map<string, { mtime: string; data: Bundle }>();
+  async function listBundles(base: string): Promise<Bundle[]> {
+    try {
+      const list = ((await (await httpGet(`${base}_bundle/`)).json()) as any[]).filter((f) => f?.type === "file" && String(f.name).endsWith(".json"));
+      const out: Bundle[] = [];
+      for (const f of list) {
+        if (Date.now() - Date.parse(f.mtime) > 4 * DAY) continue;
+        let c = bundleCache.get(f.name);
+        if (c?.mtime !== f.mtime) {
+          c = { mtime: f.mtime, data: (await (await httpGet(`${base}_bundle/${encodeURIComponent(f.name)}`)).json()) as Bundle };
+          bundleCache.set(f.name, c);
+        }
+        if (c && Array.isArray(c.data?.items)) out.push(c.data);
+      }
+      return out.sort((a, b) => b.updatedAt - a.updatedAt);
+    } catch {
+      return [];
+    }
+  }
+  async function readText(base: string, ch: InboxChannel, name: string, mtime: string): Promise<string> {
+    const k = `${ch}/${name}|${mtime}`;
+    const hit = textCache.get(k);
+    if (hit != null) return hit;
+    const text = await (await httpGet(`${base}${ch}/${encodeURIComponent(name)}`)).text();
+    textCache.set(k, text);
+    return text;
+  }
+  const titleOf = (text: string, name: string) => {
+    const body = text.replace(/^---[\s\S]*?---\s*/, "");
+    const head = body.split("\n").find((l) => /^#{1,6}\s/.test(l));
+    return (head ? head.replace(/^#+\s*/, "") : name.replace(/\.md$/i, "")).replace(/[*`]/g, "").trim();
+  };
+  const keyOf = (p: { ch: string; name: string; mtime: string }) => `${p.ch}/${p.name}|${p.mtime}`;
+  function markKeys(parts: InboxPart[]) {
+    for (const p of parts) readKeys.add(keyOf(p));
+    writeJSON(readFile, [...readKeys]);
+  }
+
+  let refreshing: Promise<void> | null = null;
+  let again = false;
+  function refresh(): Promise<void> {
+    if (refreshing) { again = true; return refreshing; }
+    refreshing = doRefresh().finally(() => {
+      refreshing = null;
+      if (again) { again = false; void refresh(); }
+    });
+    return refreshing;
+  }
+  async function doRefresh() {
+    const base = httpBase();
+    if (!base) return;
+    loading = true;
+    pushState();
+    try {
+      const mine = new Set<InboxChannel>(prefs.channels);
+      for (const d of directs) mine.add(d.ch);
+      const files: Array<{ ch: InboxChannel; name: string; mtime: string }> = [];
+      const errors: string[] = [];
+      await Promise.all([...mine].map(async (ch) => {
+        try {
+          for (const f of await listChannel(base, ch)) {
+            if (Date.now() - Date.parse(f.mtime) < KEEP_MS) files.push({ ch, ...f });
+          }
+        } catch (err: any) { errors.push(err.message); }
+      }));
+      // 처음 보는 채널은 지금 있는 것을 모두 읽음으로
+      let seenChanged = false;
+      for (const ch of prefs.channels) {
+        if (seenChannels.has(ch)) continue;
+        for (const f of files.filter((x) => x.ch === ch)) readKeys.add(keyOf(f));
+        seenChannels.add(ch);
+        seenChanged = true;
+      }
+      if (seenChanged) writeJSON(seenChFile, [...seenChannels]);
+
+      const bundles = files.length ? await listBundles(base) : [];
+      const isDirect = (f: { ch: string; name: string }) => directs.find((d) => d.ch === f.ch && d.name === f.name);
+      const groups = new Map<Bundle, typeof files>();
+      const singles: Array<(typeof files)[number] & { from: string; direct: boolean }> = [];
+      for (const f of files) {
+        const d = isDirect(f);
+        const bd = bundles.find((b) => b.items.some((i) => i.channel === f.ch && i.name === f.name));
+        // 남에게 골라 보낸 것은 나에게 안 보인다(받을 사람에게만 소켓으로 간다)
+        if (!d && (bd?.toWho || !prefs.channels.includes(f.ch))) continue;
+        if (!bd || bd.single || d) singles.push({ ...f, from: d?.from || bd?.from || "", direct: !!d });
+        else (groups.get(bd) || groups.set(bd, []).get(bd)!).push(f);
+      }
+      const next: InboxEntry[] = [];
+      const read = async (f: { ch: InboxChannel; name: string; mtime: string }): Promise<InboxPart | null> => {
+        try {
+          const text = await readText(base, f.ch, f.name, f.mtime);
+          return { ...f, text, title: titleOf(text, f.name) };
+        } catch (err: any) { errors.push(`${f.name}: ${err?.message || err}`); return null; }
+      };
+      for (const [bd, fs_] of groups) {
+        const parts = (await Promise.all(fs_.map(read))).filter((p): p is InboxPart => !!p)
+          .sort((a, b) => INBOX_CHANNELS.indexOf(a.ch) - INBOX_CHANNELS.indexOf(b.ch));
+        if (!parts.length) continue;
+        next.push(makeEntry(`b:${bd.bundle}`, bd.bundle, bd.bundle, bd.from || "", false, parts));
+      }
+      for (const f of singles) {
+        const p = await read(f);
+        if (!p || !p.text.trim()) continue;
+        next.push(makeEntry(`f:${f.ch}/${f.name}`, p.title, null, f.from, f.direct, [p]));
+      }
+      next.sort((a, b) => b.at - a.at);
+      entries = next;
+      applyHandled();
+      // 지금 목록에 있는 것만 읽음 기록에 남긴다
+      const present = new Set(files.map(keyOf));
+      readKeys = new Set([...readKeys].filter((k) => present.has(k)));
+      writeJSON(readFile, [...readKeys]);
+      listError = errors.length && !entries.length ? errors[0] : null;
+      checkedAt = Date.now();
+      notifyNew();
+    } finally {
+      loading = false;
+      pushState();
+    }
+  }
+  function makeEntry(id: string, title: string, bundle: string | null, from: string, direct: boolean, parts: InboxPart[]): InboxEntry {
+    return {
+      id, title, bundle, direct,
+      from: from && !from.startsWith("/") ? from : "",
+      at: Math.max(...parts.map((p) => Date.parse(p.mtime) || 0)),
+      chs: [...new Set(parts.map((p) => p.ch))],
+      parts,
+      unread: parts.some((p) => !readKeys.has(keyOf(p))),
+      handled: null,
+    };
+  }
+  function notifyNew() {
+    const fresh = entries.filter((e) => e.unread && !notifiedIds.has(`${e.id}@${e.at}`));
+    notifiedIds = new Set(entries.filter((e) => e.unread).map((e) => `${e.id}@${e.at}`));
+    if (firstLoad) { firstLoad = false; return; }
+    for (const e of fresh) {
+      const title = e.bundle ? `묶음 · ${e.title} (${e.parts.length}건)` : e.title;
+      opts.send("inbox:event", { ev: "arrived", data: { id: e.id, title, from: e.from } });
+      if (prefs.notify && Notification.isSupported()) {
+        new Notification({ title: e.direct ? "나에게 온 지시서" : "새 지시서", body: `${title}${e.from ? ` · ${e.from}` : ""}` }).show();
+      }
+    }
+  }
+
+  // 소켓이 붙어 있어도 알림이 빠질 수 있다(죽은 연결 등) → 3분마다, 끊겼으면 1분마다 폴더를 본다
+  setInterval(() => { if (conn === "online") void refresh(); }, 3 * 60_000).unref?.();
+  setInterval(() => { if (conn !== "online" && httpBase()) void refresh(); }, 60_000).unref?.();
+
+  // ── 동작 ──
+  function markRead(id: string) {
+    const e = entries.find((x) => x.id === id);
+    if (!e || !e.unread) return;
+    e.unread = false;
+    markKeys(e.parts);
+    pushState();
+  }
+  function markAllRead() {
+    for (const e of entries) if (e.unread) { e.unread = false; markKeys(e.parts); }
+    pushState();
+  }
+
+  const entryText = (e: InboxEntry) => e.bundle
+    ? [`[묶음] ${e.bundle}${e.from ? ` · 보낸 사람 ${e.from}` : ""} · ${e.parts.map((p) => `${p.ch}/${p.name}`).join(", ")}`,
+      ...e.parts.map((p) => `===== ${p.ch}: ${p.name} =====\n\n${p.text.trim()}`)].join("\n\n")
+    : e.parts[0].text;
+
+  function deliver(id: string, cardId: string, run: boolean): { ok: true } | { error: string } {
+    const e = entries.find((x) => x.id === id);
+    if (!e) return { error: "지시서를 찾지 못했습니다. 목록을 새로 고쳐 주세요" };
+    const s = opts.listClaudeSessions().find((x) => x.cardId === cardId);
+    if (!s) return { error: "그 Claude 세션이 닫혔습니다" };
+    const top = prefs.prefix.trim().replaceAll("{채널}", e.chs.join(", "));
+    const msg = top ? `${top}\n\n${entryText(e).trim()}` : entryText(e).trim();
+    // 여러 줄을 한 덩어리로 넣으려고 붙여넣기(bracketed paste)로 보내고, Enter 는 따로 보낸다
+    if (!opts.writeToTab(s.tabId, `\x1b[200~${msg.replace(/\r?\n/g, "\r")}\x1b[201~`)) return { error: "세션 터미널에 쓸 수 없습니다" };
+    if (run) setTimeout(() => opts.writeToTab(s.tabId, "\r"), 300);
+    const done = e.parts.map((p) => ({ channel: p.ch, name: p.name, how: run ? "run" : "put" }));
+    if (conn === "hidden") void brief(async (bs) => { for (const d of done) bs.emit("inbox:done", d); await new Promise((r) => setTimeout(r, 300)); });
+    else for (const d of done) sock?.emit("inbox:done", d);
+    const h = { by: myName(), how: run ? "run" : "put", at: Date.now() };
+    for (const p of e.parts) handled.set(`${p.ch}/${p.name}`, { channel: p.ch, name: p.name, ...h });
+    e.handled = h;
+    if (e.unread) { e.unread = false; markKeys(e.parts); }
+    for (const ch of e.chs) prefs.lastCwdByChannel[ch] = s.cwd;
+    savePrefs();
+    pushState();
+    return { ok: true };
+  }
+
+  function sessions() {
+    return opts.listClaudeSessions().map((s) => ({ cardId: s.cardId, title: s.title, cwd: s.cwd, status: s.status }));
+  }
+
+  async function upload(req: { channels: string[]; name: string; text: string; to?: string[] }) {
+    const chs = [...new Set(req.channels)].filter(isChannel);
+    if (!chs.length) return { error: "채널을 하나 이상 고르세요" };
+    const name = String(req.name || "").replace(/[\\/]/g, "-").trim();
+    if (!name || /^\.\.?$/.test(name)) return { error: "파일 이름이 올바르지 않습니다" };
+    const text = String(req.text ?? "");
+    if (!text.trim()) return { error: "빈 파일은 보낼 수 없습니다" };
+    if (Buffer.byteLength(text) > 1024 * 1024) return { error: "1MB 보다 큰 파일은 보낼 수 없습니다" };
+    const to = Array.isArray(req.to) ? req.to.map(String).filter(Boolean) : [];
+    const sent: string[] = [];
+    const missed: string[] = [];
+    const failed: string[] = [];
+    for (const ch of chs) {
+      const r = await ack("upload", { channel: ch, name: /\.md$/i.test(name) ? name : `${name}.md`, text, ...(to.length ? { to } : {}), from: myName() });
+      if (r?.error) { failed.push(`${ch}: ${r.error}`); continue; }
+      for (const n of r?.sent || []) if (!sent.includes(n)) sent.push(n);
+      for (const id of r?.missed || []) {
+        const n = presence.find((p) => p.id === id)?.name || "나간 사람";
+        if (!missed.includes(n)) missed.push(n);
+      }
+    }
+    if (failed.length === chs.length) return { error: failed.join(" / ") };
+    return { ok: true as const, sent, missed, failed };
+  }
+
+  async function setPrefs(next: Partial<InboxPrefs>) {
+    const chsChanged = next.channels && next.channels.join() !== prefs.channels.join();
+    const hiddenChanged = typeof next.hidden === "boolean" && next.hidden !== prefs.hidden;
+    prefs = {
+      ...prefs,
+      ...(typeof next.name === "string" ? { name: next.name.slice(0, 30) } : {}),
+      ...(Array.isArray(next.channels) ? { channels: INBOX_CHANNELS.filter((c) => next.channels!.includes(c)) } : {}),
+      ...(typeof next.prefix === "string" ? { prefix: next.prefix.slice(0, 2000) } : {}),
+      ...(typeof next.notify === "boolean" ? { notify: next.notify } : {}),
+      ...(typeof next.badge === "boolean" ? { badge: next.badge } : {}),
+      ...(typeof next.hidden === "boolean" ? { hidden: next.hidden } : {}),
+    };
+    savePrefs();
+    subscribe();
+    hello();
+    pushState();
+    if (hiddenChanged) await connect();
+    else if (chsChanged) await refresh();
+  }
+
+  async function setServerConfig(url: string, token: string, socketPath?: string) {
+    const u = String(url || "").trim().replace(/\/+$/, "");
+    if (!/^https?:\/\//.test(u)) return { error: "주소는 https:// 로 시작해야 합니다" };
+    const prev = readJSON<any>(serverFile, null);
+    let tokenEnc: string | null = typeof prev?.tokenEnc === "string" ? prev.tokenEnc : null;
+    if (token && token.trim()) {
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) return { error: "이 PC 에서는 토큰을 안전하게 저장할 수 없습니다" };
+      tokenEnc = (await safeStorage.encryptStringAsync(token.trim())).toString("base64");
+    }
+    if (!tokenEnc) return { error: "토큰을 넣어 주세요" };
+    writeJSON(serverFile, { url: u, path: (socketPath || "").trim() || DEFAULT_SOCKET_PATH, tokenEnc });
+    await connect();
+    return { ok: true };
+  }
+  async function clearServerConfig() {
+    try { fs.unlinkSync(serverFile); } catch { /* 없음 */ }
+    await connect();
+    return { ok: true };
+  }
+
+  void connect();
+
+  return {
+    state: snapshot,
+    refresh: async () => { await refresh(); return snapshot(); },
+    reconnect: connect,
+    markRead, markAllRead, deliver, sessions, upload, setPrefs, setServerConfig, clearServerConfig,
+  };
+}
+
+export type InboxService = ReturnType<typeof createInboxService>;
+
+export function registerInboxIpc(ipcMain: Electron.IpcMain, svc: InboxService) {
+  ipcMain.handle("inbox:state", () => svc.state());
+  ipcMain.handle("inbox:refresh", () => svc.refresh());
+  ipcMain.handle("inbox:reconnect", async () => { await svc.reconnect(); return svc.state(); });
+  ipcMain.handle("inbox:mark-read", (_e, id: string) => svc.markRead(String(id)));
+  ipcMain.handle("inbox:mark-all-read", () => svc.markAllRead());
+  ipcMain.handle("inbox:deliver", (_e, id: string, cardId: string, run: boolean) => svc.deliver(String(id), String(cardId), run === true));
+  ipcMain.handle("inbox:sessions", () => svc.sessions());
+  ipcMain.handle("inbox:upload", (_e, req: any) => svc.upload(req ?? {}));
+  ipcMain.handle("inbox:set-prefs", (_e, p: any) => svc.setPrefs(p ?? {}));
+  ipcMain.handle("inbox:config-set", (_e, url: string, token: string, socketPath?: string) => svc.setServerConfig(url, token, socketPath));
+  ipcMain.handle("inbox:config-clear", () => svc.clearServerConfig());
+}

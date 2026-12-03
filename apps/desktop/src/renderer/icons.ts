@@ -71,6 +71,9 @@ import {
   Unlink,
   ArrowLeft,
   ArrowRight,
+  Inbox,
+  Layers,
+  Send,
 } from "lucide";
 
 type IconOpts = {
@@ -150,6 +153,9 @@ export const icons = {
   panelRight: (size = 16) => lucideSvg(PanelRight, { size }),
   save: (size = 14) => lucideSvg(Save, { size }),
   close: (size = 14) => lucideSvg(X, { size, strokeWidth: 2 }),
+  inbox: (size = 16) => lucideSvg(Inbox, { size }),
+  layers: (size = 14) => lucideSvg(Layers, { size }),
+  paperPlane: (size = 14) => lucideSvg(Send, { size }),
   copy: (size = 14) => lucideSvg(Copy, { size }),
   mic: (size = 14) => lucideSvg(Mic, { size }),
   pause: (size = 14) => lucideSvg(Pause, { size }),

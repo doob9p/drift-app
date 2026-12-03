@@ -147,6 +147,7 @@ import {
   resolveGitRoot,
 } from "./claude-projects";
 import { createPotomonService, registerPotomonIpc } from "./potomon/service";
+import { createInboxService, registerInboxIpc } from "./inbox/service";
 
 type Backend = LocalPtyBackend | SshPtyBackend;
 
@@ -4215,6 +4216,21 @@ app.whenReady().then(async () => {
       dataDir: dataDir(),
       appVersion: app.getVersion(),
       send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
+    })
+  );
+  registerInboxIpc(
+    ipcMain,
+    createInboxService({
+      dataDir: dataDir(),
+      appVersion: app.getVersion(),
+      send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
+      listClaudeSessions: () => [...claudeSessions.values()],
+      writeToTab: (tabId, data) => {
+        const tab = tabs.get(tabId);
+        if (!tab?.backend) return false;
+        tab.backend.write(data);
+        return true;
+      },
     })
   );
   try {
