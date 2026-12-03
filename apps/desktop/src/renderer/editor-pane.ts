@@ -257,6 +257,8 @@ let docSeq = 0;
 
 export function createEditorPane(opts: {
   root: HTMLElement;
+  /** 열린 .md 를 수신함으로 보내기 (에디터 상단 버튼·⌘⇧I) */
+  onSendToInbox?: (doc: { path: string; dirty: boolean }) => void;
   readLocal: (path: string) => Promise<ReadResult>;
   writeLocal: (path: string, content: string) => Promise<WriteResult>;
   readRemote: (tabId: string, path: string) => Promise<ReadResult>;
@@ -285,6 +287,7 @@ export function createEditorPane(opts: {
   isOpen: () => boolean;
   isFocused: () => boolean;
   getActivePath: () => string | null;
+  getActiveLocalMd: () => { path: string; dirty: boolean } | null;
   listOpenPaths: () => { path: string; name: string }[];
   closeActive: () => Promise<boolean>;
   saveActive: () => Promise<boolean>;
@@ -297,6 +300,7 @@ export function createEditorPane(opts: {
     <div class="editor-toolbar">
       <div class="editor-path" id="editor-path"></div>
       <div class="editor-actions">
+        <button type="button" class="ghost hidden" id="btn-editor-inbox" title="수신함으로 보내기 (⌘⇧I)" aria-label="수신함으로 보내기">${icons.paperPlane(14)}<span>수신함으로 보내기</span></button>
         <button type="button" class="ghost" id="btn-editor-pin" data-i18n-title="editor.pinBoard" title="${t("editor.pinBoard")}" aria-label="${t("editor.pinBoard")}">${icons.pin(14)}<span data-i18n="editor.pinBoard">${t("editor.pinBoard")}</span></button>
         <button type="button" class="ghost" id="btn-editor-save" title="Save">${icons.save(14)}<span data-i18n="editor.save">${t("editor.save")}</span></button>
         <button type="button" class="ghost" id="btn-editor-close" title="Close">${icons.close(14)}</button>
@@ -316,6 +320,11 @@ export function createEditorPane(opts: {
   const imageEl = root.querySelector("#editor-image-el") as HTMLImageElement;
   const statusEl = root.querySelector("#editor-status") as HTMLElement;
   const pinBtn = root.querySelector("#btn-editor-pin") as HTMLButtonElement;
+  const inboxBtn = root.querySelector("#btn-editor-inbox") as HTMLButtonElement;
+  inboxBtn.addEventListener("click", () => {
+    const doc = activeDoc();
+    if (doc && opts.onSendToInbox) opts.onSendToInbox({ path: doc.path, dirty: doc.dirty });
+  });
   const saveBtn = root.querySelector("#btn-editor-save") as HTMLButtonElement;
   const closeBtn = root.querySelector("#btn-editor-close") as HTMLButtonElement;
 
@@ -360,6 +369,8 @@ export function createEditorPane(opts: {
 
   function syncChrome(): void {
     const doc = activeDoc();
+    // 내 PC 의 .md 만 수신함으로 보낼 수 있다
+    inboxBtn.classList.toggle("hidden", !opts.onSendToInbox || !doc || doc.scope !== "local" || doc.kind !== "text" || !/\.md$/i.test(doc.path));
     if (!doc) {
       pathEl.textContent = "";
       pathEl.title = "";
@@ -754,6 +765,11 @@ export function createEditorPane(opts: {
       return !!active && root.contains(active);
     },
     getActivePath: () => activeDoc()?.path ?? null,
+    /** 지금 보고 있는 것이 내 PC 의 .md 면 그 경로·저장 안 됨 여부 */
+    getActiveLocalMd: () => {
+      const d = activeDoc();
+      return d && d.scope === "local" && d.kind === "text" && /\.md$/i.test(d.path) ? { path: d.path, dirty: d.dirty } : null;
+    },
     listOpenPaths: () => docs.map((d) => ({ path: d.path, name: d.name })),
     closeActive: async () => {
       const doc = activeDoc();

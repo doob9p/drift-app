@@ -38,6 +38,15 @@ function call(method, route, body) {
 const TOOLS = [
   { name: "list_sessions", description: "List other Claude sessions on the Drift board.", inputSchema: { type: "object", properties: {} } },
   { name: "send_to_session", description: "Send a message into another Claude session on the Drift board.", inputSchema: { type: "object", properties: { session: { type: "string" }, message: { type: "string" }, wait_for_reply: { type: "boolean" } }, required: ["session", "message"] } },
+  { name: "send_to_inbox", description: "개발서버 수신함(Patchbay·Drift 공용)으로 작업 지시서(.md)를 보낸다. 서버가 inbox/<채널>/<이름>.md 로 저장하고, 그 채널을 받는 팀원에게 알림이 간다. 같은 이름이 있으면 덮어쓴다. 채널: aos, ios, web, back. AOS·iOS 공통 내용은 aos·ios 둘 다로 보낸다. 사용자가 \\"전달해/보내 줘/수신함에 올려\\" 라고 할 때 쓴다.\\n세 가지 방식: (1) 이미 있는 md 파일 = path + channels. (2) md 파일을 만들지 않고 내용을 바로 = title + text + channels — 명세·짧은 공지·간단한 요청은 로컬에 md 를 만들지 말고 이걸 쓴다(title 이 받는 쪽 제목·파일 이름). (3) 여러 개를 한 건으로 = bundle + items([{path, channel}] 또는 [{title, text, channel}]). 같은 bundle 이름으로 하루 안에 다시 보내면 덧붙는다.\\n파일로 보낼 때는 첫 줄을 \\"# 제목\\" 으로 쓰면 받는 쪽 제목이 된다. 받는 쪽은 맥락을 모르므로 배경·목적·화면/API 변경·완료 조건까지 md 안에 자세히 쓴다.", inputSchema: { type: "object", properties: {
+    path: { type: "string", description: "(1) 보낼 .md 파일. 이 세션 폴더 기준 상대 경로 또는 절대 경로(세션 폴더 안이어야 함), 1MB 이하" },
+    title: { type: "string", description: "(2) 제목. 받는 쪽 알림 제목이자 파일 이름. 예: \\"포인트 API 만료일 필드 추가\\"" },
+    text: { type: "string", description: "(2) 보낼 내용(마크다운). 1MB 이하" },
+    channels: { type: "array", items: { type: "string", enum: ["aos", "ios", "web", "back"] }, description: "(1)(2) 보낼 채널들. 예: [\\"aos\\",\\"ios\\"]" },
+    to: { type: "array", items: { type: "string" }, description: "(1)(2) 선택. 지금 접속한 사람 이름 배열(접속자 목록과 글자까지 똑같이). 넣으면 그 사람들에게만 알림이 간다. 한 명이라도 못 찾으면 아무에게도 보내지 않고 지금 접속자 이름을 돌려준다 → 사용자에게 누구인지 확인하고 다시 보낸다(비슷한 이름을 마음대로 고르지 않는다). 묶음(3)에는 못 쓴다." },
+    bundle: { type: "string", description: "(3) 묶음 이름. 받는 쪽에 제목처럼 보인다. 예: \\"결제\\"" },
+    items: { type: "array", description: "(3) 묶을 것들. {path, channel} 또는 {title, text, channel}", items: { type: "object", properties: { path: { type: "string" }, title: { type: "string" }, text: { type: "string" }, channel: { type: "string", enum: ["aos", "ios", "web", "back"] } }, required: ["channel"] } },
+  } } },
   { name: "web_list", description: "List web (browser) cards on the Drift board with id, title, URL and whether AI control is on.", inputSchema: { type: "object", properties: {} } },
   { name: "web_open", description: "Open a URL in a Drift board web card the user can watch (linked to this session). Pass card to navigate an existing card instead. Cards you open have AI control on.", inputSchema: { type: "object", properties: { url: { type: "string", description: "http(s) URL" }, card: { type: "string", description: "Existing web card id or title to navigate (optional)" } }, required: ["url"] } },
   { name: "web_snapshot", description: "Read the current page of a web card: URL, title, visible text, and numbered interactive elements (refs) currently in view. Call this before clicking or typing, and again after the page changes.", inputSchema: { type: "object", properties: { card: { type: "string", description: "Web card id or title; defaults to the card linked to this session" } } } },
@@ -67,6 +76,10 @@ async function handle(msg) {
       const r = await call("POST", "send", { session: args.session, message: args.message, wait: args.wait_for_reply === true });
       if (r.error) return reply(id, text(r.error, true));
       return reply(id, text(r.reply ?? r.result ?? "sent"));
+    }
+    if (params?.name === "send_to_inbox") {
+      const r = await call("POST", "inbox", { path: args.path, title: args.title, text: args.text, channels: args.channels, to: args.to, bundle: args.bundle, items: args.items });
+      return reply(id, r.error ? text(r.error, true) : text(r.result || "sent"));
     }
     if (typeof params?.name === "string" && params.name.startsWith("web_")) {
       const r = await call("POST", "web", { tool: params.name, args });
@@ -161,6 +174,8 @@ type ClaudeHostDeps = {
     tool: string,
     args: unknown
   ) => Promise<{ text?: string; image?: { data: string; mimeType: string }; error?: string }>;
+  /** MCP send_to_inbox: 이 카드의 폴더 기준으로 수신함에 보낸다 (electron/inbox/service.ts) */
+  sendToInbox?: (fromCardId: string, body: unknown) => Promise<{ result: string } | { error: string }>;
 };
 
 const STATUSLINE_RELAY_SOURCE = `const http = require("node:http");
@@ -736,6 +751,17 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
           return;
         }
         sendJson(res, 200, { result: "sent" });
+        return;
+      }
+      if (route === "inbox" && req.method === "POST") {
+        if (!deps.sendToInbox) {
+          sendJson(res, 501, { error: "이 Drift 빌드에는 수신함이 없습니다" });
+          return;
+        }
+        let body: unknown = {};
+        try { body = JSON.parse((await readBody(req)) || "{}"); } catch { sendJson(res, 400, { error: "요청을 읽지 못했습니다" }); return; }
+        const r = await deps.sendToInbox(cardId, body);
+        sendJson(res, 200, r);
         return;
       }
       if (route === "web" && req.method === "POST") {

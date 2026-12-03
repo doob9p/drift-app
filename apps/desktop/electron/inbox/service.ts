@@ -173,6 +173,9 @@ export function createInboxService(opts: {
   let checkedAt = 0;
   const handled = new Map<string, InboxHandled & { channel: string; name: string }>();
   const textCache = new Map<string, string>(); // "채널/이름|시각" → 본문
+  /** 내가 방금 보낸 것("채널/이름" → 보낸 시각): 내 수신함에 안 읽음으로 다시 뜨지 않게 */
+  const ownSent = new Map<string, number>();
+  const markOwnSent = (ch: string, name: string) => ownSent.set(`${ch}/${name}`, Date.now());
   let notifiedIds = new Set<string>();
   let firstLoad = true;
 
@@ -196,12 +199,17 @@ export function createInboxService(opts: {
 
   // ── 소켓 ──
   const myName = () => prefs.name.trim() || `${os.userInfo().username}@${os.hostname()}`;
+  /** PoTomon 이 이 소켓을 빌려 쓸 때 hello 에 얹는 값 ({ potomon: true } 등) */
+  let helloExtra: Record<string, unknown> = {};
+  const socketListeners: Array<() => void> = [];
+  const socketChanged = () => { for (const cb of socketListeners) { try { cb(); } catch { /* 무시 */ } } };
   function hello() {
     if (!sock?.connected) return;
     sock.emit("hello", {
       name: prefs.name.trim(),
       sessions: prefs.channels.length ? [{ name: "수신함", channels: prefs.channels, qa: "", state: "idle" }] : [],
       potomon: false, duel: false, duelTeam: false, critters: [],
+      ...helloExtra,
       user: os.userInfo().username, host: os.hostname(), version: runtime.version || `drift-${opts.appVersion}`,
     });
   }
@@ -235,6 +243,7 @@ export function createInboxService(opts: {
       reconnectionDelayMax: 15_000,
     });
     sock = s;
+    socketChanged();
     s.on("connect", () => {
       conn = "online";
       connError = null;
@@ -274,7 +283,8 @@ export function createInboxService(opts: {
     });
   }
   function disconnect(push = true) {
-    if (sock) { sock.removeAllListeners(); sock.close(); sock = null; }
+    // 내가 건 이벤트만 뗀다(PoTomon 이 같은 소켓에 건 것은 PoTomon 이 onChange 에서 뗀다)
+    if (sock) { sock.off(); sock.close(); sock = null; socketChanged(); }
     presence = [];
     if (push) { conn = runtime.url ? "offline" : "unconfigured"; pushState(); }
   }
@@ -437,6 +447,12 @@ export function createInboxService(opts: {
           }
         } catch (err: any) { errors.push(err.message); }
       }));
+      // 내가 보낸 것은 읽음으로(보낸 뒤 2분 안에 올라온 그 파일만)
+      for (const f of files) {
+        const at = ownSent.get(`${f.ch}/${f.name}`);
+        if (at && Math.abs(Date.parse(f.mtime) - at) < 120_000) readKeys.add(keyOf(f));
+      }
+      for (const [k, at] of ownSent) if (Date.now() - at > 600_000) ownSent.delete(k);
       // 처음 보는 채널은 지금 있는 것을 모두 읽음으로
       let seenChanged = false;
       for (const ch of prefs.channels) {
@@ -578,8 +594,10 @@ export function createInboxService(opts: {
     const missed: string[] = [];
     const failed: string[] = [];
     for (const ch of chs) {
-      const r = await ack("upload", { channel: ch, name: /\.md$/i.test(name) ? name : `${name}.md`, text, ...(to.length ? { to } : {}), from: myName() });
+      const fileName = /\.md$/i.test(name) ? name : `${name}.md`;
+      const r = await ack("upload", { channel: ch, name: fileName, text, ...(to.length ? { to } : {}), from: myName() });
       if (r?.error) { failed.push(`${ch}: ${r.error}`); continue; }
+      markOwnSent(ch, fileName);
       for (const n of r?.sent || []) if (!sent.includes(n)) sent.push(n);
       for (const id of r?.missed || []) {
         const n = presence.find((p) => p.id === id)?.name || "나간 사람";
@@ -588,6 +606,84 @@ export function createInboxService(opts: {
     }
     if (failed.length === chs.length) return { error: failed.join(" / ") };
     return { ok: true as const, sent, missed, failed };
+  }
+
+  // ── Claude 카드의 MCP send_to_inbox ──
+  // 그 세션 폴더 안의 .md, 또는 바로 쓴 내용(title+text)을 보낸다. 묶음(bundle+items)도 된다.
+  // 폴더 밖·md 아닌 파일·1MB 넘는 것은 거절한다. 보내면 화면에 알려 사용자가 알게 한다. (Patchbay inboxFromSession 과 같은 규칙)
+  async function sendFromSession(cwd: string, sessionName: string, body: any): Promise<{ result: string } | { error: string }> {
+    if (!httpBase()) return { error: "수신함 서버가 설정되지 않았습니다. Drift 설정 › 수신함에서 서버를 먼저 설정해 달라고 사용자에게 알려 주세요." };
+    const base = path.resolve(cwd || os.homedir());
+    const readMd = (p: unknown): { name: string; text: string } | { error: string } => {
+      const abs = path.resolve(base, String(p || ""));
+      const rel = path.relative(base, abs);
+      if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return { error: `이 세션 폴더 안의 파일만 보낼 수 있습니다: ${p}` };
+      if (!/\.md$/i.test(abs)) return { error: `.md 파일만 보낼 수 있습니다: ${p}` };
+      try {
+        // 심볼릭 링크로 폴더 밖을 가리키는 것도 막는다
+        const real = fs.realpathSync(abs);
+        const realRel = path.relative(fs.realpathSync(base), real);
+        if (realRel.startsWith("..") || path.isAbsolute(realRel)) return { error: `이 세션 폴더 안의 파일만 보낼 수 있습니다: ${p}` };
+        if (fs.statSync(real).size > 1024 * 1024) return { error: `1MB 를 넘는 파일은 보낼 수 없습니다: ${p}` };
+        return { name: path.basename(abs), text: fs.readFileSync(real, "utf8") };
+      } catch (err: any) {
+        return { error: `파일을 읽지 못했습니다: ${err?.message || err}` };
+      }
+    };
+    const fromText = (title: unknown, text: unknown): { name: string; text: string } | { error: string } => {
+      const t = String(title || "").replace(/[\\/:*?"<>|\r\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+      const b = String(text ?? "");
+      if (!t) return { error: "바로 보낼 때는 title(제목)이 필요합니다." };
+      if (!b.trim()) return { error: "보낼 내용(text)이 비었습니다." };
+      if (Buffer.byteLength(b) > 1024 * 1024) return { error: "1MB 를 넘는 내용은 보낼 수 없습니다." };
+      return { name: `${t}.md`, text: /^#\s/.test(b.trimStart()) ? b : `# ${t}\n\n${b}` };
+    };
+    const pick = (it: any) => (it?.text != null ? fromText(it.title, it.text) : readMd(it?.path));
+    const announce = (name: string, chs: string[]) =>
+      toast(`${sessionName} 세션이 ${name} 을(를) 수신함 ${chs.join(", ")} 에 보냈습니다`, "ok");
+
+    // 묶음: 소켓 한 번으로. 받는 쪽에서 한 건으로 합쳐진다. 같은 이름을 하루 안에 다시 보내면 덧붙는다
+    if (Array.isArray(body?.items) && body.items.length) {
+      const bundle = String(body.bundle || "").trim();
+      if (!bundle) return { error: "묶어 보낼 때는 bundle(묶음 이름)이 필요합니다." };
+      if ([].concat(body.to || []).length) return { error: "묶음은 사람을 골라 보낼 수 없습니다. to 를 빼거나 낱개(channels)로 보내세요." };
+      const items: Array<{ channel: string; name: string; text: string }> = [];
+      for (const it of body.items) {
+        if (!isChannel(it?.channel)) return { error: `channel 은 ${INBOX_CHANNELS.join(", ")} 중에서 고르세요: ${it?.channel}` };
+        const f = pick(it);
+        if ("error" in f) return f;
+        items.push({ channel: it.channel, name: f.name, text: f.text });
+      }
+      const r = await ack("upload", { bundle, items, from: myName() });
+      if (r?.error) return { error: `보내지 못했습니다. ${r.error}` };
+      for (const i of items) markOwnSent(i.channel, i.name);
+      const list = items.map((i) => `${i.channel}/${i.name}`);
+      announce(`묶음 "${bundle}"${r.appended ? " 추가" : ""}`, [...new Set(items.map((i) => i.channel))]);
+      return { result: `묶음 "${bundle}" ${r.appended ? `에 덧붙였습니다(묶음 전체 ${r.total}건)` : "으로 보냈습니다"}: ${list.join(", ")}` };
+    }
+
+    const chs = [...new Set([].concat(body?.channels || []).map(String))].filter(isChannel);
+    if (!chs.length) return { error: `channels 는 ${INBOX_CHANNELS.join(", ")} 중에서 고르세요.` };
+    // 특정 사람에게만: 이름을 지금 접속자 목록에서 찾는다(나는 뺀다). 하나라도 못 찾으면 아무에게도 안 보낸다
+    const toNames = [...new Set([].concat(body?.to || []).map((x) => String(x).trim()).filter(Boolean))];
+    if (toNames.length && conn === "hidden") return { error: "수신함이 숨김 상태라 접속자 목록이 없어 사람을 골라 보낼 수 없습니다. to 를 빼고 채널로 보내거나, 사용자에게 숨김을 꺼 달라고 하세요." };
+    const ids: string[] = [], unknown: string[] = [], twice: string[] = [];
+    for (const nm of toNames) {
+      const hit = presence.filter((x) => !x.mine && x.name === nm);
+      if (hit.length === 1) ids.push(hit[0].id);
+      else (hit.length ? twice : unknown).push(nm);
+    }
+    const others = () => presence.filter((x) => !x.mine).map((x) => x.name).join(", ") || "없음";
+    if (unknown.length) return { error: `받을 사람을 접속자에서 찾지 못해 보내지 않았습니다: ${unknown.join(", ")}. 이름을 접속자 목록과 똑같이 쓰세요. 지금 접속자: ${others()}` };
+    if (twice.length) return { error: `같은 이름의 접속자가 여럿이라 보내지 않았습니다: ${twice.join(", ")}.` };
+    const f = pick(body);
+    if ("error" in f) return f;
+    const r = await upload({ channels: chs, name: f.name, text: f.text, ...(ids.length ? { to: ids } : {}) });
+    if ("error" in r) return { error: `보내지 못했습니다. ${r.error}` };
+    const done = chs.filter((c) => !r.failed.some((x) => x.startsWith(`${c}:`)));
+    announce(f.name, done);
+    const who = ids.length ? ` 받은 사람: ${r.sent.join(", ") || "없음"}.${r.missed.length ? ` 못 받은 사람(접속 안 함): ${r.missed.join(", ")}.` : ""}` : "";
+    return { result: `${f.name} 을(를) 수신함 ${done.map((c) => `inbox/${c}/`).join(", ")} 에 보냈습니다.${who}${r.failed.length ? ` 실패: ${r.failed.join(" / ")}` : ""}` };
   }
 
   async function setPrefs(next: Partial<InboxPrefs>) {
@@ -636,7 +732,13 @@ export function createInboxService(opts: {
     state: snapshot,
     refresh: async () => { await refresh(); return snapshot(); },
     reconnect: connect,
-    markRead, markAllRead, deliver, sessions, upload, setPrefs, setServerConfig, clearServerConfig,
+    markRead, markAllRead, deliver, sessions, upload, sendFromSession, setPrefs, setServerConfig, clearServerConfig,
+    /** PoTomon 과 소켓 같이 쓰기 (potomon/service.ts SharedSocket) */
+    shared: {
+      get: () => (sock && runtime.url ? { sock, url: runtime.url } : null),
+      onChange: (cb: () => void) => { socketListeners.push(cb); },
+      setHelloExtra: (extra: Record<string, unknown> | null) => { helloExtra = extra ?? {}; hello(); },
+    },
   };
 }
 

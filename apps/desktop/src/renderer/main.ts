@@ -6124,11 +6124,26 @@ api.onUpdateError((payload) => {
   els.splashUpdateError.classList.remove("hidden");
 });
 
+/** 에디터의 .md 를 수신함으로: 저장 안 된 변경이 있으면 먼저 저장한다(보내는 것은 디스크의 파일) */
+async function sendEditorDocToInbox(doc: { path: string; dirty: boolean }): Promise<void> {
+  if (doc.dirty) {
+    const ok = await editorPane.saveActive();
+    if (ok === false) return;
+  }
+  await inboxPane?.openSend(doc.path);
+}
+
 function handleShortcut(payload: {
   action: string;
   index?: number;
 }): void {
   switch (payload.action) {
+    case "inbox-send": {
+      const doc = editorPane.getActiveLocalMd();
+      if (doc) void sendEditorDocToInbox(doc);
+      else showToast("수신함으로 보낼 .md 를 에디터에서 먼저 열어 주세요", "info", { detail: "파일 트리에서 .md 를 우클릭해 보낼 수도 있습니다" });
+      break;
+    }
     case "new-local":
       void openLocal();
       break;
@@ -8501,6 +8516,7 @@ const editorPane = createEditorPane({
   writeRemote: (tabId, filePath, content) =>
     api.writeTabFile(tabId, filePath, content),
   onVisibilityChange: setEditorVisible,
+  onSendToInbox: (doc) => void sendEditorDocToInbox(doc),
   onPinToBoard({ path, tabId }) {
     void pinArtifact({
       path,

@@ -35,11 +35,36 @@ export function readConfig(env = process.env): PotomonConfig {
 
 type ConnStatus = "offline" | "connecting" | "checking" | "online" | "error";
 
+/** 수신함 소켓을 같이 쓰기 위한 연결 (main.ts 가 inbox/service.ts 와 이어 준다).
+ *  같은 서버에 소켓을 두 개 붙이면 접속자 목록에 두 번 보이므로, 수신함이 붙어 있으면 그 소켓을 빌려 쓴다. */
+export type SharedSocket = {
+  /** 지금 수신함 소켓과 그 서버 주소 (숨김·미설정이면 null) */
+  get: () => { sock: Socket; url: string } | null;
+  /** 수신함 소켓이 바뀌면(새로 붙음·끊음·숨김) 부른다 */
+  onChange: (cb: () => void) => void;
+  /** 수신함 hello 에 PoTomon 표시를 얹는다. null = 뺀다 */
+  setHelloExtra: (extra: Record<string, unknown> | null) => void;
+};
+
+/** 소켓에 건 이벤트만 기억했다가 한꺼번에 뗀다(빌린 소켓을 돌려줄 때). 나머지는 원래 소켓 그대로. */
+function scopedSocket(s: Socket): { sock: Socket; detach: () => void } {
+  const added: Array<[string, (...a: any[]) => void]> = [];
+  const proxy: Socket = new Proxy(s, {
+    get(t, k) {
+      if (k === "on") return (ev: string, fn: (...a: any[]) => void) => { added.push([ev, fn]); t.on(ev, fn); return proxy; };
+      const v = (t as any)[k];
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+  return { sock: proxy, detach: () => { for (const [ev, fn] of added) s.off(ev, fn); added.length = 0; } };
+}
+
 export function createPotomonService(opts: {
   dataDir: string;
   appVersion: string;
   send: (channel: string, payload: unknown) => void;
   config?: PotomonConfig;
+  shared?: SharedSocket;
 }) {
   const { appVersion, send } = opts;
   const dir = path.join(opts.dataDir, "potomon");
@@ -107,6 +132,8 @@ export function createPotomonService(opts: {
   let helloName = "";
   const emitHello = () => {
     if (!sock?.connected) return;
+    // 수신함 소켓을 빌려 쓰는 중이면 hello 는 수신함이 보낸다(이름·받는 채널 포함). PoTomon 표시만 얹는다
+    if (detachShared) { opts.shared?.setHelloExtra({ potomon: !silentOn() }); return; }
     const name = (helloName || auth.name || "").trim().slice(0, 30)
       || (deviceKey ? anonymousName(deviceKey.pub) : "트레이너");
     sock.emit("hello", { name, version: clientVersion(), potomon: !silentOn() });
@@ -159,6 +186,9 @@ export function createPotomonService(opts: {
 
   // ── 연결·인증 상태 ──
   let sock: Socket | null = null;
+  /** 수신함 소켓을 빌려 쓰는 중이면 그 이벤트를 떼는 함수 */
+  let detachShared: (() => void) | null = null;
+  let lastName = "";
   let relay: ReturnType<typeof createRelay> | null = null;
   let connStatus: ConnStatus = "offline";
   let connError: string | null = null;
@@ -256,23 +286,35 @@ export function createPotomonService(opts: {
     await configReady;
     if (!runtime.url || !runtime.token) return { error: "대전 서버를 먼저 설정해 주세요" };
     if (sock) return { ok: true };
+    lastName = name;
     setConn("connecting");
-    sock = io(runtime.url, {
-      path: runtime.path,
-      transports: ["websocket"],
-      extraHeaders: { Authorization: `Bearer ${runtime.token}` },
-      reconnectionDelayMax: 60_000,
-    });
+    // 수신함이 같은 서버에 붙어 있으면 그 소켓을 빌린다(접속자 목록에 한 번만 보이게)
+    const shared = opts.shared?.get();
+    if (shared && shared.url.replace(/\/+$/, "") === runtime.url.replace(/\/+$/, "")) {
+      const scoped = scopedSocket(shared.sock);
+      sock = scoped.sock;
+      detachShared = scoped.detach;
+    } else {
+      sock = io(runtime.url, {
+        path: runtime.path,
+        transports: ["websocket"],
+        extraHeaders: { Authorization: `Bearer ${runtime.token}` },
+        reconnectionDelayMax: 60_000,
+      });
+    }
     relay = createRelay(sock, { ...battle } as any, relayNotify);
 
-    sock.on("connect", async () => {
+    const onConnect = async () => {
       const ok = await authenticate(name);
       if (ok) {
         setConn("online");
         const lv = await ask("ptm:lives", {});
         if (Array.isArray(lv?.matches)) { lives = lv.matches; pushState(); }
       }
-    });
+    };
+    sock.on("connect", onConnect);
+    // 빌린 소켓이 이미 붙어 있으면 connect 가 다시 오지 않는다 → 바로 인증
+    if (detachShared && sock.connected) void onConnect();
     sock.on("presence", (list: any[]) => {
       presence = (Array.isArray(list) ? list : []).map((p) => ({ ...p, mine: p.id === sock?.id }));
       pushState();
@@ -301,7 +343,14 @@ export function createPotomonService(opts: {
 
   function disconnect() {
     if (!sock) return { ok: true };
-    sock.close();
+    if (detachShared) {
+      // 빌린 소켓은 닫지 않고 내가 건 이벤트만 뗀다
+      detachShared();
+      detachShared = null;
+      opts.shared?.setHelloExtra(null);
+    } else {
+      sock.close();
+    }
     sock = null;
     relay = null;
     presence = [];
@@ -711,6 +760,13 @@ export function createPotomonService(opts: {
     return { ok: true };
   }
   void configReady.then(() => pushState());
+  // 수신함 소켓이 바뀌면(새로 붙음·숨김·설정 변경) 붙어 있던 PoTomon 을 다시 붙인다 → 빌릴 수 있으면 빌리고, 아니면 자기 소켓
+  opts.shared?.onChange(() => {
+    if (!sock) return;
+    const name = lastName;
+    disconnect();
+    void connect(name);
+  });
 
   return {
     snapshot,

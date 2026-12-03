@@ -147,7 +147,7 @@ import {
   resolveGitRoot,
 } from "./claude-projects";
 import { createPotomonService, registerPotomonIpc } from "./potomon/service";
-import { createInboxService, registerInboxIpc } from "./inbox/service";
+import { createInboxService, registerInboxIpc, type InboxService } from "./inbox/service";
 
 type Backend = LocalPtyBackend | SshPtyBackend;
 
@@ -212,6 +212,7 @@ const claudeSessions = new Map<string, ClaudeSessionRecord>();
 /** tabId → cardId for Claude PTYs. */
 const claudeTabToCard = new Map<string, string>();
 let claudeHost: ClaudeHost | null = null;
+let inboxService: InboxService | null = null;
 const policy = new ApprovalPolicy("ask");
 
 /** Pending renderer replies for Claude web control (`web:ai-request`). */
@@ -283,6 +284,11 @@ function ensureClaudeHost(): ClaudeHost {
     listOtherSessions: (fromCardId) =>
       [...claudeSessions.values()].filter((s) => s.cardId !== fromCardId),
     webTool: (fromCardId, tool, args) => webAi.handleTool(fromCardId, tool, args),
+    sendToInbox: async (fromCardId, body) => {
+      if (!inboxService) return { error: "수신함이 아직 준비되지 않았습니다" };
+      const rec = claudeSessions.get(fromCardId);
+      return inboxService.sendFromSession(rec?.cwd ?? "", rec?.title ?? "Claude", body);
+    },
   });
   return claudeHost;
 }
@@ -806,6 +812,11 @@ function buildApplicationMenu(): void {
         label: "Find",
         accelerator: "CmdOrCtrl+F",
         click: () => sendShortcut("find"),
+      },
+      {
+        label: "수신함으로 보내기",
+        accelerator: "CmdOrCtrl+Shift+I",
+        click: () => sendShortcut("inbox-send"),
       },
       { type: "separator" },
       {
@@ -4210,27 +4221,27 @@ app.whenReady().then(async () => {
     },
   });
   registerIpc();
+  inboxService = createInboxService({
+    dataDir: dataDir(),
+    appVersion: app.getVersion(),
+    send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
+    listClaudeSessions: () => [...claudeSessions.values()],
+    writeToTab: (tabId, data) => {
+      const tab = tabs.get(tabId);
+      if (!tab?.backend) return false;
+      tab.backend.write(data);
+      return true;
+    },
+  });
+  registerInboxIpc(ipcMain, inboxService);
   registerPotomonIpc(
     ipcMain,
     createPotomonService({
       dataDir: dataDir(),
       appVersion: app.getVersion(),
       send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
-    })
-  );
-  registerInboxIpc(
-    ipcMain,
-    createInboxService({
-      dataDir: dataDir(),
-      appVersion: app.getVersion(),
-      send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
-      listClaudeSessions: () => [...claudeSessions.values()],
-      writeToTab: (tabId, data) => {
-        const tab = tabs.get(tabId);
-        if (!tab?.backend) return false;
-        tab.backend.write(data);
-        return true;
-      },
+      // 수신함이 같은 서버에 붙어 있으면 그 소켓을 같이 쓴다(접속자 목록에 한 번만)
+      shared: inboxService.shared,
     })
   );
   try {
