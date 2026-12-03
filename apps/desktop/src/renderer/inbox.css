@@ -307,16 +307,63 @@
   white-space: nowrap;
 }
 
-/* ── 가운데 미리보기 ── */
+/* ── 미리보기: 보드 위에 오른쪽으로 겹쳐 뜨는 창 ── */
+.main-stage {
+  position: relative;
+}
 .inbox-stage {
   display: none;
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  bottom: 10px;
+  z-index: 40;
+  width: min(820px, 62%);
+  max-width: calc(100% - 120px);
   flex-direction: column;
   min-height: 0;
   background: #0f1217;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
 }
-.inbox-stage:not(.hidden) {
+.inbox-stage.open:not(.hidden) {
   display: flex;
-  flex: 1;
+  animation: ib-drawer-in 0.16s ease-out;
+}
+@keyframes ib-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+.inbox-stage.is-dnd {
+  opacity: 0.25;
+  pointer-events: none;
+}
+.ib-drawer-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 6px;
+  z-index: 2;
+  cursor: col-resize;
+}
+.ib-drawer-grip:hover {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.ib-stage-bar .ib-close {
+  flex: none;
+  margin-left: auto;
+}
+/* 넣을 Claude 카드 강조 */
+.board-card.is-ib-target {
+  border-color: var(--claude);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--claude) 55%, transparent),
+    0 12px 32px rgba(0, 0, 0, 0.34);
 }
 .ib-stage {
   flex: 1;
@@ -796,6 +843,25 @@
   padding-top: 14px;
   border-top: 1px solid var(--line-strong);
 }
+.ib-set-server-form {
+  display: grid;
+  gap: 12px;
+}
+.ib-set-server [hidden] {
+  display: none !important;
+}
+.ib-set-server-sum {
+  align-items: center;
+}
+.ib-set-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-size: 0.8rem;
+}
 .ib-set-sub {
   font-size: 0.84rem;
   font-weight: 650;
@@ -811,14 +877,6 @@
   color: #0b0d11;
 }
 
-.main-stage.mode-inbox .editor-pane,
-.main-stage.mode-inbox .main-split,
-.main-stage.mode-inbox .board-stage,
-.main-stage.mode-inbox .terminal-stage,
-.main-stage.mode-inbox .potomon-stage,
-.main-stage.mode-inbox .meeting-stage {
-  display: none !important;
-}
 
 /* ── 접속자 목록 (하단 "접속 N명" 을 누르면) ── */
 button.ib-foot-count {

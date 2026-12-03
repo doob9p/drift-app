@@ -4231,6 +4231,9 @@ board = createBoardPane(els.boardStage, {
   onClaudeInsertFiles(cardId, files) {
     void insertPathsIntoClaude(cardId, files);
   },
+  onClaudeDropInbox(cardId, entryId, run) {
+    void inboxPane?.dropOnCard(entryId, cardId, run);
+  },
   onToggleBroadcast() {
     toggleBroadcastInput();
   },
@@ -5611,6 +5614,7 @@ inboxPane = mountInboxPane({
   openSettings: () => openSettingsModal("inbox"),
   show: () => setNav("inbox"),
   openExternal: (url) => void api.openExternal(url),
+  focusCard: (id) => board.focusCard(id),
   readFile: (p) => api.readFile(p),
 });
 inboxPane.mountSettings(document.getElementById("settings-inbox")!);
@@ -5863,12 +5867,12 @@ function setNav(id: NavId): void {
   });
   const meetings = id === "meetings";
   const inbox = id === "inbox";
-  els.boardStage.classList.toggle("hidden", meetings || inbox);
+  // 수신함은 보드 위 창으로 뜬다. 보드는 그대로 둔다.
+  els.boardStage.classList.toggle("hidden", meetings);
   els.meetingStage.classList.toggle("hidden", !meetings);
   document.getElementById("inbox-stage")?.classList.toggle("hidden", !inbox);
   const mainStage = document.getElementById("main-stage");
   mainStage?.classList.toggle("mode-meetings", meetings);
-  mainStage?.classList.toggle("mode-inbox", inbox);
   inboxPane?.setActive(inbox);
   window.dispatchEvent(new Event("potomon-visibility"));
   if (id === "files") void syncFilesPanel(true);
@@ -5878,7 +5882,7 @@ function setNav(id: NavId): void {
   if (meetings) {
     void refreshMeetingList();
     syncMeetingStageEmpty();
-  } else if (!inbox) {
+  } else {
     requestAnimationFrame(() => refitTerminals());
   }
   refreshStatusStrip();

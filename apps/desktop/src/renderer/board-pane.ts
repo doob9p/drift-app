@@ -68,6 +68,9 @@ export type TerminalOverflowAction =
 /** Overflow actions on Claude cards. */
 export type ClaudeOverflowAction = "send-to" | "worktree";
 
+/** 수신함 지시서 끌어 놓기용 dataTransfer 형식 (값 = 지시서 id) */
+export const INBOX_DND_TYPE = "application/x-drift-inbox";
+
 export type BoardPaneHandlers = {
   onFocus: (focus: BoardFocus) => void;
   /** "카드 정리" enlarged the board so every card fits. */
@@ -125,6 +128,8 @@ export type BoardPaneHandlers = {
   onClaudeRevealProject?: (cardId: string) => void;
   /** Drop / file-picker → insert absolute paths into the Claude prompt. */
   onClaudeInsertFiles?: (cardId: string, files: File[]) => void;
+  /** 수신함 목록에서 끌어 온 지시서를 놓음. run = ⌘ 누른 채 놓음 */
+  onClaudeDropInbox?: (cardId: string, entryId: string, run: boolean) => void;
   onFlowRun: (cardId: string) => void;
   onFlowAbort: (cardId: string) => void;
   onFlowApprove: (cardId: string, stepId: string) => void;
@@ -3564,7 +3569,7 @@ export function createBoardPane(
     ) as HTMLButtonElement;
     let fileDragDepth = 0;
     const isFileDrag = (dt: DataTransfer | null) =>
-      !!dt && [...dt.types].includes("Files");
+      !!dt && [...dt.types].some((t) => t === "Files" || t === INBOX_DND_TYPE);
     const setFileDragover = (on: boolean) => {
       el.classList.toggle("is-file-dragover", on);
     };
@@ -3607,6 +3612,11 @@ export function createBoardPane(
       e.stopPropagation();
       fileDragDepth = 0;
       setFileDragover(false);
+      const entryId = e.dataTransfer?.getData(INBOX_DND_TYPE);
+      if (entryId) {
+        handlers.onClaudeDropInbox?.(card.id, entryId, e.metaKey || e.ctrlKey);
+        return;
+      }
       const files = e.dataTransfer ? [...e.dataTransfer.files] : [];
       if (!files.length) return;
       setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });

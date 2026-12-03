@@ -4,6 +4,7 @@ import "./inbox.css";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { showToast } from "./toast.js";
+import { INBOX_DND_TYPE } from "./board-pane.js";
 
 const CHANNELS = ["aos", "ios", "web", "back"] as const;
 type Channel = (typeof CHANNELS)[number];
@@ -59,6 +60,8 @@ export type InboxPane = {
   openSend: (filePath: string) => Promise<void>;
   /** 설정 › 수신함 칸을 그린다 */
   mountSettings: (host: HTMLElement) => void;
+  /** 보드의 Claude 카드에 지시서를 끌어 놓았을 때 */
+  dropOnCard: (entryId: string, cardId: string, run: boolean) => Promise<void>;
 };
 
 export function mountInboxPane(opts: {
@@ -69,11 +72,15 @@ export function mountInboxPane(opts: {
   /** 수신함 화면으로 바꾸기 */
   show: () => void;
   openExternal: (url: string) => void;
+  /** 보드에서 그 카드로 옮겨 포커스 */
+  focusCard: (cardId: string) => void;
   readFile: (p: string) => Promise<{ kind: string; content?: string } | { error: string }>;
 }): InboxPane {
   const api = window.cursorTerm.inbox;
   let st: State | null = null;
   let active = false;
+  /** 보드 위에 뜨는 미리보기 창이 열려 있는지 */
+  let open = false;
   let filter: Filter = "all";
   let query = "";
   const chOff = new Set<Channel>();
@@ -115,8 +122,40 @@ export function mountInboxPane(opts: {
   $l("[data-ib-markall]").addEventListener("click", () => void api.markAllRead());
 
   // ── 미리보기(가운데) 뼈대 ──
-  opts.stageHost.innerHTML = `<div class="ib-stage" data-ib-stage></div>`;
+  opts.stageHost.innerHTML = `<div class="ib-drawer-grip" data-ib-grip role="separator" aria-orientation="vertical" aria-label="창 너비 조절"></div><div class="ib-stage" data-ib-stage></div>`;
   const stageEl = opts.stageHost.querySelector("[data-ib-stage]") as HTMLElement;
+  opts.stageHost.setAttribute("role", "dialog");
+  opts.stageHost.setAttribute("aria-label", "수신함 미리보기");
+
+  // ── 보드 위 창: 열기·닫기, 너비 조절, 넣을 카드 강조 ──
+  const W_KEY = "drift.inbox.drawerWidth";
+  try { const w = Number(localStorage.getItem(W_KEY)); if (w >= 380) opts.stageHost.style.width = `${w}px`; } catch { /* 저장소 없음 */ }
+  const grip = opts.stageHost.querySelector("[data-ib-grip]") as HTMLElement;
+  grip.addEventListener("pointerdown", (ev) => {
+    ev.preventDefault();
+    grip.setPointerCapture(ev.pointerId);
+    const parent = opts.stageHost.parentElement!.getBoundingClientRect();
+    const move = (e: PointerEvent) => {
+      const w = Math.round(Math.max(380, Math.min(parent.width - 120, parent.right - e.clientX)));
+      opts.stageHost.style.width = `${w}px`;
+    };
+    const up = () => {
+      grip.removeEventListener("pointermove", move);
+      try { localStorage.setItem(W_KEY, String(parseInt(opts.stageHost.style.width, 10))); } catch { /* 저장소 없음 */ }
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up, { once: true });
+    grip.addEventListener("pointercancel", up, { once: true });
+  });
+  function markTarget(cardId: string | null) {
+    document.querySelectorAll(".board-card.is-ib-target").forEach((el) => el.classList.remove("is-ib-target"));
+    if (cardId && active && open) document.querySelector(`.board-card[data-card-id="${CSS.escape(cardId)}"]`)?.classList.add("is-ib-target");
+  }
+  function setOpen(v: boolean) {
+    open = v;
+    opts.stageHost.classList.toggle("open", active && open);
+    if (!(active && open)) markTarget(null);
+  }
   stageEl.addEventListener("click", (e) => {
     const a = (e.target as HTMLElement).closest("a[href]") as HTMLAnchorElement | null;
     if (!a) return;
@@ -147,6 +186,7 @@ export function mountInboxPane(opts: {
   function select(id: string | null) {
     selId = id;
     pickedCard = null;
+    setOpen(id != null);
     const e = selected();
     if (e?.unread) void api.markRead(e.id);
     renderList();
@@ -164,6 +204,7 @@ export function mountInboxPane(opts: {
       b.onclick = () => {
         tab = b.dataset.tab as "mail" | "qa";
         if (tab === "qa") void api.qaRefresh();
+        setOpen(tab === "qa" || selId != null);
         renderList();
         renderStage();
       };
@@ -223,13 +264,13 @@ export function mountInboxPane(opts: {
         </li>`).join("")
         : `<li class="ib-empty">${st.qaError ? esc(st.qaError) : query ? "이 조건에 맞는 질문이 없습니다" : "최근 3일 동안 오간 질문이 없습니다.<br>아래 입력칸이나 Claude 카드의 ask_channel 로 다른 팀에 물어볼 수 있습니다."}</li>`;
       ul.scrollTop = top;
-      ul.querySelectorAll<HTMLButtonElement>("[data-qa]").forEach((b) => { b.onclick = () => { qaSel = b.dataset.qa!; renderList(); renderStage(); void loadSessions(); }; });
+      ul.querySelectorAll<HTMLButtonElement>("[data-qa]").forEach((b) => { b.onclick = () => { qaSel = b.dataset.qa!; setOpen(true); renderList(); renderStage(); void loadSessions(); }; });
     } else {
     const list = visible();
     ul.innerHTML = list.length
       ? list.map((e) => `
         <li role="option" aria-selected="${e.id === selId}">
-          <button type="button" class="ib-row${e.id === selId ? " sel" : ""}${e.unread ? " unread" : ""}" data-id="${esc(e.id)}">
+          <button type="button" class="ib-row${e.id === selId ? " sel" : ""}${e.unread ? " unread" : ""}" data-id="${esc(e.id)}" draggable="true" title="Claude 카드에 끌어 놓으면 넣기 · ⌘ 누른 채 놓으면 실행">
             <span class="ib-row-top">
               ${e.unread ? `<i class="ib-unread" aria-label="안 읽음"></i>` : ""}
               ${e.bundle ? `<span class="ib-bundle-ico" title="묶음">${icons.layers(13)}</span>` : ""}
@@ -246,7 +287,17 @@ export function mountInboxPane(opts: {
         </li>`).join("")
       : `<li class="ib-empty">${st.loading ? "불러오는 중…" : st.listError ? `목록을 읽지 못했습니다: ${esc(st.listError)}` : st.entries.length ? "이 조건에 맞는 지시서가 없습니다" : "최근 3일 동안 받은 지시서가 없습니다"}</li>`;
     ul.scrollTop = top;
-    ul.querySelectorAll<HTMLButtonElement>("[data-id]").forEach((b) => { b.onclick = () => select(b.dataset.id!); });
+    ul.querySelectorAll<HTMLButtonElement>("[data-id]").forEach((b) => {
+      b.onclick = () => select(b.dataset.id!);
+      b.ondragstart = (ev) => {
+        if (!ev.dataTransfer) return;
+        ev.dataTransfer.setData(INBOX_DND_TYPE, b.dataset.id!);
+        ev.dataTransfer.effectAllowed = "copy";
+        // 끄는 동안 미리보기 창이 아래 카드를 가리지 않게
+        opts.stageHost.classList.add("is-dnd");
+      };
+      b.ondragend = () => opts.stageHost.classList.remove("is-dnd");
+    });
     }
 
     const dotCls = st.conn === "online" ? "ok" : st.conn === "connecting" ? "warn" : st.conn === "unconfigured" || st.conn === "hidden" ? "off" : "err";
@@ -293,6 +344,11 @@ export function mountInboxPane(opts: {
     return sessions.find((s) => s.status !== "running")?.cardId ?? sessions[0]?.cardId ?? null;
   }
   function renderStage() {
+    renderStageBody();
+    const x = stageEl.querySelector("[data-ib-close]") as HTMLButtonElement | null;
+    if (x) x.onclick = () => setOpen(false);
+  }
+  function renderStageBody() {
     if (tab === "qa") return renderQaStage();
     const e = selected();
     if (!e) {
@@ -308,7 +364,7 @@ export function mountInboxPane(opts: {
       : `<div class="msg-body md">${renderMarkdown(strip(e.parts[0].text))}</div>`;
     const path = e.bundle ? `묶음 · ${e.parts.map((p) => `${p.ch}/${p.name}`).join(", ")}` : `inbox/${e.parts[0].ch}/${e.parts[0].name}`;
     stageEl.innerHTML = `
-      <div class="ib-stage-bar"><code title="${esc(path)}">${esc(path)}</code><span>j / k 이동 · Enter 실행 · E 넣기만</span></div>
+      <div class="ib-stage-bar"><code title="${esc(path)}">${esc(path)}</code><span>j / k 이동 · Enter 실행 · E 넣기만</span><button type="button" class="icon ghost ib-close" data-ib-close title="닫기 (Esc)" aria-label="닫기">${icons.close(14)}</button></div>
       <div class="ib-stage-scroll">
         <article class="ib-doc">
           <h1 class="ib-doc-title">${esc(e.bundle ? `묶음 · ${e.title}` : e.title)}</h1>
@@ -336,7 +392,10 @@ export function mountInboxPane(opts: {
       </div>`;
     stageEl.querySelectorAll<HTMLButtonElement>("[data-card]").forEach((b) => {
       b.onclick = () => { pickedCard = b.dataset.card!; renderStage(); };
+      b.onmouseenter = () => markTarget(b.dataset.card!);
+      b.onmouseleave = () => markTarget(cur);
     });
+    markTarget(cur);
     (stageEl.querySelector("[data-ib-run]") as HTMLButtonElement).onclick = () => void deliver(true);
     (stageEl.querySelector("[data-ib-put]") as HTMLButtonElement).onclick = () => void deliver(false);
   }
@@ -370,7 +429,7 @@ export function mountInboxPane(opts: {
           </article>` : `<div class="ib-qa-wait">${q.answering ? "이 PC 가 답할 폴더의 코드를 읽고 답하는 중입니다…" : `답을 기다리는 중 · 지금 ${q.to} 에 답할 PC ${answerers(q.to)}대${answerers(q.to) ? "" : " (켜지면 서버가 맡아 둔 질문에 답합니다, 24시간)"}`}</div>`}
         </div></div>`;
     stageEl.innerHTML = `
-      <div class="ib-stage-bar"><span>${q ? `${esc(shortFrom(q.from))} → ${esc(q.to)} · 질문·답` : "질문·답"}</span><span>다른 팀 PC 의 Claude 가 그 팀 코드를 읽고 답합니다</span></div>
+      <div class="ib-stage-bar"><span>${q ? `${esc(shortFrom(q.from))} → ${esc(q.to)} · 질문·답` : "질문·답"}</span><span>다른 팀 PC 의 Claude 가 그 팀 코드를 읽고 답합니다</span><button type="button" class="icon ghost ib-close" data-ib-close title="닫기 (Esc)" aria-label="닫기">${icons.close(14)}</button></div>
       ${thread}
       <form class="ib-ask" data-qa-form>
         <div class="ib-ask-top">
@@ -410,12 +469,16 @@ export function mountInboxPane(opts: {
       renderQaStage();
     };
     const put = stageEl.querySelector("[data-qa-put]") as HTMLButtonElement | null;
-    if (put && q) put.onclick = async () => {
-      const card = (stageEl.querySelector("[data-qa-card]") as HTMLSelectElement).value;
+    const pick = stageEl.querySelector("[data-qa-card]") as HTMLSelectElement | null;
+    if (pick) { pick.onchange = () => markTarget(pick.value); markTarget(pick.value); } else markTarget(null);
+    if (put && q && pick) put.onclick = async () => {
+      const card = pick.value;
       const text = `[${q.to} 채널 답변 · ${q.by ?? "?"}] 질문: ${firstLine(q.question)}\n\n${q.answer ?? ""}`;
       const r = await api.deliverText(card, text, false);
-      if ("error" in r) showToast("세션에 넣지 못했습니다", "error", { detail: r.error });
-      else showToast("답을 세션 입력칸에 넣었습니다", "ok");
+      if ("error" in r) return showToast("세션에 넣지 못했습니다", "error", { detail: r.error });
+      showToast("답을 세션 입력칸에 넣었습니다", "ok");
+      setOpen(false);
+      opts.focusCard(card);
     };
   }
 
@@ -424,10 +487,16 @@ export function mountInboxPane(opts: {
     if (!e) return;
     const card = pickedCard && sessions.some((s) => s.cardId === pickedCard) ? pickedCard : recommended(e);
     if (!card) return showToast("넣을 Claude 세션이 없습니다", "error");
-    const r = await api.deliver(e.id, card, run);
+    await deliverTo(e.id, card, run);
+  }
+  async function deliverTo(entryId: string, card: string, run: boolean) {
+    if (!sessions.some((s) => s.cardId === card)) sessions = await api.sessions();
+    const r = await api.deliver(entryId, card, run);
     if ("error" in r) return showToast("지시서를 넣지 못했습니다", "error", { detail: r.error });
     const name = sessions.find((s) => s.cardId === card)?.title ?? "세션";
     showToast(`${name} 세션에 ${run ? "넣고 실행했습니다" : "넣었습니다"}`, "ok", { detail: "팀에 처리했다고 알렸습니다" });
+    setOpen(false);
+    opts.focusCard(card);
   }
 
   async function loadSessions() {
@@ -464,11 +533,13 @@ export function mountInboxPane(opts: {
   window.addEventListener("keydown", (ev) => {
     if (!active || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const t = ev.target as HTMLElement | null;
-    if (t && (t.closest("input, textarea, select, [contenteditable='true'], .xterm") || document.querySelector(".modal-backdrop:not(.hidden), .ib-modal"))) return;
+    const blocked = !!document.querySelector(".modal-backdrop:not(.hidden), .ib-modal");
+    if (ev.key === "Escape" && open && !blocked && !t?.closest(".xterm")) { ev.preventDefault(); setOpen(false); return; }
+    if (t && (t.closest("input, textarea, select, [contenteditable='true'], .xterm") || blocked)) return;
     if (tab === "qa") {
       const items = qaVisible();
       const k = items.findIndex((q) => q.id === qaSel);
-      const go = (n?: QaItem) => { if (n) { qaSel = n.id; renderList(); renderStage(); } };
+      const go = (n?: QaItem) => { if (n) { qaSel = n.id; setOpen(true); renderList(); renderStage(); } };
       if (ev.key === "j" || ev.key === "ArrowDown") { ev.preventDefault(); go(items[Math.min(items.length - 1, k + 1)]); }
       else if (ev.key === "k" || ev.key === "ArrowUp") { ev.preventDefault(); go(items[Math.max(0, k - 1)]); }
       else if (ev.key === "/") { ev.preventDefault(); $l<HTMLInputElement>("[data-ib-q]").focus(); }
@@ -478,8 +549,8 @@ export function mountInboxPane(opts: {
     const i = list.findIndex((e) => e.id === selId);
     if (ev.key === "j" || ev.key === "ArrowDown") { ev.preventDefault(); const n = list[Math.min(list.length - 1, i + 1)]; if (n) select(n.id); }
     else if (ev.key === "k" || ev.key === "ArrowUp") { ev.preventDefault(); const n = list[Math.max(0, i - 1)]; if (n) select(n.id); }
-    else if (ev.key === "Enter" && selId) { ev.preventDefault(); void deliver(true); }
-    else if ((ev.key === "e" || ev.key === "E") && selId) { ev.preventDefault(); void deliver(false); }
+    else if (ev.key === "Enter" && selId && open) { ev.preventDefault(); void deliver(true); }
+    else if ((ev.key === "e" || ev.key === "E") && selId && open) { ev.preventDefault(); void deliver(false); }
     else if (ev.key === "/") { ev.preventDefault(); $l<HTMLInputElement>("[data-ib-q]").focus(); }
   });
 
@@ -621,13 +692,21 @@ export function mountInboxPane(opts: {
         </div>
         <div class="ib-set-server">
           <div class="ib-set-sub">서버 <small data-s-source></small></div>
-          <label><span>주소</span><input type="url" data-s-url placeholder="https://… (사내 수신함 서버)" /></label>
-          <label><span>토큰 <small data-s-tokeninfo></small></span><input type="password" data-s-token autocomplete="off" placeholder="바꿀 때만 넣으세요" /></label>
-          <div class="ib-set-row"><button type="button" class="primary" data-s-save>저장하고 연결</button><button type="button" class="ghost" data-s-clear>수신함 설정 지우기</button><button type="button" class="ghost" data-s-reconnect>다시 연결</button></div>
+          <div class="ib-set-row ib-set-server-sum" data-s-sum>
+            <span class="ib-set-url" data-s-sumurl></span>
+            <button type="button" class="ghost" data-s-reconnect>다시 연결</button>
+            <button type="button" class="ghost" data-s-edit>바꾸기</button>
+          </div>
+          <div class="ib-set-server-form" data-s-form>
+            <label><span>주소</span><input type="url" data-s-url placeholder="https://… (사내 수신함 서버)" /></label>
+            <label><span>토큰</span><input type="password" data-s-token autocomplete="off" /></label>
+            <div class="ib-set-row"><button type="button" class="primary" data-s-save>저장하고 연결</button><button type="button" class="ghost" data-s-cancel>취소</button></div>
+          </div>
         </div>
       </div>`;
     const $s = <T extends HTMLElement>(sel: string) => host.querySelector(sel) as T;
     let saveTimer: ReturnType<typeof setTimeout> | undefined;
+    let editingServer = false;
     const savePrefsSoon = (p: Record<string, unknown>) => { clearTimeout(saveTimer); saveTimer = setTimeout(() => void api.setPrefs(p), 400); };
     $s<HTMLInputElement>("[data-s-name]").addEventListener("input", (e) => savePrefsSoon({ name: (e.target as HTMLInputElement).value }));
     $s<HTMLTextAreaElement>("[data-s-prefix]").addEventListener("input", (e) => savePrefsSoon({ prefix: (e.target as HTMLTextAreaElement).value }));
@@ -638,9 +717,21 @@ export function mountInboxPane(opts: {
       const r = await api.setServerConfig($s<HTMLInputElement>("[data-s-url]").value, $s<HTMLInputElement>("[data-s-token]").value);
       if (r?.error) return showToast("서버 설정을 저장하지 못했습니다", "error", { detail: r.error });
       $s<HTMLInputElement>("[data-s-token]").value = "";
+      editingServer = false;
       showToast("서버 설정을 저장했습니다", "ok");
+      paintSettings();
     });
-    $s("[data-s-clear]").addEventListener("click", async () => { await api.clearServerConfig(); showToast("수신함 서버 설정을 지웠습니다", "ok"); });
+    $s("[data-s-edit]").addEventListener("click", () => {
+      editingServer = true;
+      $s<HTMLInputElement>("[data-s-url]").value = st?.server.url ?? "";
+      paintSettings();
+      $s<HTMLInputElement>("[data-s-url]").focus();
+    });
+    $s("[data-s-cancel]").addEventListener("click", () => {
+      editingServer = false;
+      $s<HTMLInputElement>("[data-s-token]").value = "";
+      paintSettings();
+    });
     $s("[data-s-reconnect]").addEventListener("click", () => void api.reconnect());
     $s("[data-s-folder-add]").addEventListener("click", async () => {
       const dir = await window.cursorTerm.pickDirectory({ title: "질문에 답할 프로젝트 폴더" });
@@ -661,10 +752,15 @@ export function mountInboxPane(opts: {
       $s<HTMLInputElement>("[data-s-badge]").checked = st.prefs.badge;
       $s<HTMLInputElement>("[data-s-hidden]").checked = st.prefs.hidden;
       const url = $s<HTMLInputElement>("[data-s-url]");
-      if (focused !== url && !url.value) url.value = st.server.source === "saved" ? st.server.url ?? "" : "";
-      $s("[data-s-source]").textContent = st.server.source === "env" ? "— 환경변수 설정을 쓰는 중"
-        : st.server.source === "potomon" ? "— PoTomon 서버 설정을 같이 쓰는 중" : st.server.source === "saved" ? "" : "— 아직 설정 안 됨";
-      $s("[data-s-tokeninfo]").textContent = st.server.source === "saved" ? "— 저장됨 (이 PC 키체인으로 암호화)" : "";
+      const configured = st.server.source !== "none" && !!st.server.url && st.server.tokenSaved;
+      const showForm = !configured || editingServer;
+      if (focused !== url && !url.value) url.value = st.server.url ?? "";
+      $s("[data-s-sum]").hidden = showForm;
+      $s("[data-s-form]").hidden = !showForm;
+      $s("[data-s-sumurl]").textContent = st.server.url ?? "";
+      $s("[data-s-cancel]").hidden = !configured;
+      $s<HTMLInputElement>("[data-s-token]").placeholder = configured ? "바꿀 때만 넣으세요" : "";
+      $s("[data-s-source]").textContent = st.server.source === "env" ? "— 환경변수 설정을 쓰는 중" : configured ? "" : "— 아직 설정 안 됨";
       $s("[data-s-chs]").innerHTML = CHANNELS.map((c) => `
         <button type="button" aria-pressed="${st!.prefs.channels.includes(c)}" class="ib-send-ch ib-send-ch-${c}${st!.prefs.channels.includes(c) ? " on" : ""}" data-c="${c}"><b><i class="ib-dot ib-dot-${c}"></i>${c}</b></button>`).join("");
       $s("[data-s-chs]").querySelectorAll<HTMLButtonElement>("[data-c]").forEach((b) => {
@@ -708,6 +804,7 @@ export function mountInboxPane(opts: {
   return {
     setActive(on) {
       active = on;
+      setOpen(open);
       if (on) {
         renderStage();
         void loadSessions();
@@ -716,5 +813,11 @@ export function mountInboxPane(opts: {
     },
     openSend,
     mountSettings,
+    async dropOnCard(entryId, cardId, run) {
+      opts.stageHost.classList.remove("is-dnd");
+      const e = st?.entries.find((x) => x.id === entryId);
+      if (e?.unread) void api.markRead(e.id);
+      await deliverTo(entryId, cardId, run);
+    },
   };
 }
