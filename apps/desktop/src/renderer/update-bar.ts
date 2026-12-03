@@ -77,7 +77,7 @@ export function mountUpdateBar(opts: {
   bar.hidden = true;
   bar.innerHTML = `
     <div class="ub-row">
-      <span class="ub-ico" aria-hidden="true">${icons.sparkles(14)}</span>
+      <img class="ub-logo" src="./brand/logo-splash.png" alt="Drift" width="68" height="20" draggable="false" />
       <span class="ub-text" data-ub-text></span>
       <button type="button" class="ub-notes-btn" data-ub-notes aria-expanded="false"><span data-ub-notes-label></span>${icons.chevronDown(12)}</button>
       <button type="button" class="ub-go" data-ub-go></button>
@@ -106,7 +106,7 @@ export function mountUpdateBar(opts: {
       : st.phase === "downloading" ? t("update.downloading", { percent: String(st.percent) })
         : st.phase === "ready" ? t("update.barReady") : t("update.barAvailable");
     textEl.innerHTML = `<b></b><small></small>`;
-    (textEl.querySelector("b") as HTMLElement).textContent = st.phase === "error" ? t("update.barFailed") : `Drift ${st.version}`;
+    (textEl.querySelector("b") as HTMLElement).textContent = st.phase === "error" ? t("update.barFailed") : st.version;
     (textEl.querySelector("small") as HTMLElement).textContent = sub;
     notesBtn.hidden = !notes || st.phase === "error";
     (notesBtn.querySelector("[data-ub-notes-label]") as HTMLElement).textContent = t("update.notes");

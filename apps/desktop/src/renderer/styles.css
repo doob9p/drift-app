@@ -10856,14 +10856,13 @@ html.is-mac .update-bar {
   height: 40px;
   padding: 0 6px 0 14px;
 }
-.ub-ico {
-  display: inline-grid;
-  place-items: center;
+.ub-logo {
+  display: block;
   flex: none;
-  color: var(--accent);
-}
-.update-bar.is-error .ub-ico {
-  color: #e5534b;
+  width: auto;
+  height: 20px;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 .ub-text {
   display: flex;
