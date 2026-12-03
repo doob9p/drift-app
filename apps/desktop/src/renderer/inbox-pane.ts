@@ -454,6 +454,11 @@ export function mountInboxPane(opts: {
     }
   });
   void api.state().then(apply);
+  // 다른 앱을 쓰다 Drift 로 돌아오면 목록을 다시 읽는다(잠자기·와이파이 끊김으로 소켓 알림을 놓쳤을 때를 메운다). 1분에 한 번까지
+  window.addEventListener("focus", () => {
+    if (!st || st.conn === "unconfigured" || Date.now() - st.checkedAt < 60_000) return;
+    void api.refresh();
+  });
 
   // ── 키보드: j/k 이동, Enter 실행, E 넣기만 ──
   window.addEventListener("keydown", (ev) => {
