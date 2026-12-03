@@ -22,6 +22,7 @@ import type {
 import { createChatController, type ChatController } from "./chat.js";
 import {
   applyDomI18n,
+  getLocale,
   normalizeLocale,
   setLocale,
   t,
@@ -379,17 +380,17 @@ app.innerHTML = `
           <span class="strip-bar"><span id="strip-api-bar"></span></span>
           <span class="strip-metric-val" id="strip-api-val">—</span>
         </div>
-        <div class="strip-metric hidden" id="strip-claude-5h" data-i18n-title="strip.claude5hTitle" title="Claude 5-hour remaining">
+        <button type="button" class="strip-metric strip-claude-btn hidden" id="strip-claude-5h" data-i18n-aria-label="strip.claude5hTitle" aria-label="Claude 5-hour remaining" aria-expanded="false" aria-controls="strip-claude-pop">
           <span class="strip-metric-ico">${icons.bot(13)}</span>
           <span class="strip-metric-label" data-i18n="claude.usage.fiveHour">5h</span>
           <span class="strip-bar"><span id="strip-claude-5h-bar"></span></span>
           <span class="strip-metric-val" id="strip-claude-5h-val">—</span>
-        </div>
-        <div class="strip-metric hidden" id="strip-claude-7d" data-i18n-title="strip.claude7dTitle" title="Claude weekly remaining">
+        </button>
+        <button type="button" class="strip-metric strip-claude-btn hidden" id="strip-claude-7d" data-i18n-aria-label="strip.claude7dTitle" aria-label="Claude weekly remaining" aria-expanded="false" aria-controls="strip-claude-pop">
           <span class="strip-metric-label" data-i18n="claude.usage.sevenDay">Wk</span>
           <span class="strip-bar"><span id="strip-claude-7d-bar"></span></span>
           <span class="strip-metric-val" id="strip-claude-7d-val">—</span>
-        </div>
+        </button>
       </div>
     </header>
 
@@ -2754,15 +2755,6 @@ function seedClaudeStripFromFocusedCard(): void {
   );
 }
 
-function formatClaudeResetHint(resetsAt?: number): string {
-  if (!resetsAt) return "";
-  const ms = resetsAt * 1000 - Date.now();
-  if (ms <= 0) return t("claude.usage.resetSoon");
-  const mins = Math.round(ms / 60_000);
-  if (mins < 60) return t("claude.usage.resetInMin", { n: String(mins) });
-  return t("claude.usage.resetInHour", { n: String(Math.round(mins / 60)) });
-}
-
 function refreshClaudeStripUsage(): void {
   // Plan headroom is Claude-specific — only show while a Claude card is focused.
   const focus = board.getFocus();
@@ -2770,6 +2762,7 @@ function refreshClaudeStripUsage(): void {
   if (!claudeFocused) {
     els.stripClaude5h.classList.add("hidden");
     els.stripClaude7d.classList.add("hidden");
+    closeClaudeUsagePop();
     return;
   }
   seedClaudeStripFromFocusedCard();
@@ -2790,14 +2783,11 @@ function refreshClaudeStripUsage(): void {
     root: HTMLElement,
     bar: HTMLElement,
     val: HTMLElement,
-    window: { usedPercent: number; resetsAt?: number } | undefined,
-    tipKey: "claude.usage.fiveHourTip" | "claude.usage.sevenDayTip",
-    titleKey: string
+    window: { usedPercent: number; resetsAt?: number } | undefined
   ) => {
     if (!window) {
       val.textContent = "—";
       bar.style.width = "4%";
-      root.title = t("strip.claudePendingTip");
       setMetricWarn(root, false);
       return;
     }
@@ -2806,14 +2796,6 @@ function refreshClaudeStripUsage(): void {
     // Same shape as Disk: bar fill + percent value (remaining, since this is plan headroom).
     val.textContent = `${left}%`;
     bar.style.width = `${Math.max(4, used)}%`;
-    const tip = t(tipKey, {
-      used: String(used),
-      left: String(left),
-    });
-    const reset = formatClaudeResetHint(window.resetsAt);
-    const cached =
-      usage?.fromCache === true ? t("strip.claudeCachedTip") : "";
-    root.title = [t(titleKey), tip, reset, cached].filter(Boolean).join(" · ");
     setMetricWarn(root, used >= 85);
   };
 
@@ -2821,19 +2803,108 @@ function refreshClaudeStripUsage(): void {
     els.stripClaude5h,
     els.stripClaude5hBar,
     els.stripClaude5hVal,
-    usage?.fiveHour,
-    "claude.usage.fiveHourTip",
-    "strip.claude5hTitle"
+    usage?.fiveHour
   );
   paint(
     els.stripClaude7d,
     els.stripClaude7dBar,
     els.stripClaude7dVal,
-    usage?.sevenDay,
-    "claude.usage.sevenDayTip",
-    "strip.claude7dTitle"
+    usage?.sevenDay
   );
+  claudePopData = usage;
+  if (claudePopAnchor) renderClaudeUsagePop();
 }
+
+// ── Claude usage popover: click 5h/Wk in the strip → when each window resets ──
+type ClaudePopWindow = { usedPercent: number; resetsAt?: number } | undefined;
+let claudePopData: { fiveHour?: ClaudePopWindow; sevenDay?: ClaudePopWindow; fromCache?: boolean } | null = null;
+let claudePopAnchor: HTMLElement | null = null;
+let claudePopTimer: number | null = null;
+const claudePop = document.createElement("div");
+claudePop.id = "strip-claude-pop";
+claudePop.className = "strip-claude-pop hidden";
+claudePop.setAttribute("role", "dialog");
+document.body.appendChild(claudePop);
+
+function formatClaudeResetAt(resetsAt: number): { when: string; left: string } {
+  const at = new Date(resetsAt * 1000);
+  const now = new Date();
+  const hm = at.toLocaleTimeString(getLocale() === "ko" ? "ko-KR" : "en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const dayDiff = Math.round(
+    (new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime() -
+      new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86_400_000
+  );
+  const day =
+    dayDiff === 0 ? t("claude.usage.today")
+    : dayDiff === 1 ? t("claude.usage.tomorrow")
+    : at.toLocaleDateString(getLocale() === "ko" ? "ko-KR" : "en-US", { month: "numeric", day: "numeric", weekday: "short" });
+  const mins = Math.max(0, Math.round((at.getTime() - now.getTime()) / 60_000));
+  const d = Math.floor(mins / 1440);
+  const h = Math.floor((mins % 1440) / 60);
+  const m = mins % 60;
+  const left =
+    mins <= 0 ? t("claude.usage.resetSoon")
+    : d > 0 ? t("claude.usage.inDH", { d: String(d), h: String(h) })
+    : h > 0 ? t("claude.usage.inHM", { h: String(h), m: String(m) })
+    : t("claude.usage.inM", { m: String(m) });
+  return { when: `${day} ${hm}`, left };
+}
+
+function renderClaudeUsagePop(): void {
+  const w = claudePopAnchor === els.stripClaude7d ? claudePopData?.sevenDay : claudePopData?.fiveHour;
+  const reset = w?.resetsAt ? formatClaudeResetAt(w.resetsAt) : null;
+  claudePop.innerHTML =
+    (reset
+      ? `<div class="scp-when">${escapeHtml(reset.when)}</div><div class="scp-left">${escapeHtml(reset.left)}</div>`
+      : `<div class="scp-note">${escapeHtml(t(w ? "claude.usage.resetUnknown" : "strip.claudePendingTip"))}</div>`) +
+    (w && claudePopData?.fromCache ? `<div class="scp-note">${escapeHtml(t("strip.claudeCachedTip"))}</div>` : "");
+  positionClaudeUsagePop();
+}
+
+function positionClaudeUsagePop(): void {
+  if (!claudePopAnchor) return;
+  const r = claudePopAnchor.getBoundingClientRect();
+  const w = claudePop.offsetWidth;
+  const left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8));
+  claudePop.style.left = `${left}px`;
+  claudePop.style.top = `${r.bottom + 6}px`;
+}
+
+function openClaudeUsagePop(anchor: HTMLElement): void {
+  claudePopAnchor?.setAttribute("aria-expanded", "false");
+  claudePopAnchor = anchor;
+  anchor.setAttribute("aria-expanded", "true");
+  claudePop.setAttribute("aria-label", anchor.getAttribute("aria-label") || "");
+  claudePop.classList.remove("hidden");
+  renderClaudeUsagePop();
+  if (claudePopTimer == null) claudePopTimer = window.setInterval(renderClaudeUsagePop, 30_000);
+}
+
+function closeClaudeUsagePop(): void {
+  if (!claudePopAnchor) return;
+  claudePopAnchor.setAttribute("aria-expanded", "false");
+  claudePopAnchor = null;
+  claudePop.classList.add("hidden");
+  if (claudePopTimer != null) { window.clearInterval(claudePopTimer); claudePopTimer = null; }
+}
+
+for (const btn of [els.stripClaude5h, els.stripClaude7d]) {
+  btn.addEventListener("click", () => {
+    if (claudePopAnchor === btn) closeClaudeUsagePop();
+    else openClaudeUsagePop(btn);
+  });
+}
+document.addEventListener("pointerdown", (e) => {
+  if (!claudePopAnchor) return;
+  const target = e.target as Node;
+  if (claudePop.contains(target) || els.stripClaude5h.contains(target) || els.stripClaude7d.contains(target)) return;
+  closeClaudeUsagePop();
+}, true);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && claudePopAnchor) { closeClaudeUsagePop(); }
+});
+window.addEventListener("resize", positionClaudeUsagePop);
+window.addEventListener("blur", closeClaudeUsagePop);
 
 async function loadClaudeUsageCache(): Promise<void> {
   try {

@@ -10794,3 +10794,57 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   outline: none;
   border-color: color-mix(in srgb, var(--claude) 60%, transparent);
 }
+
+/* Top strip Claude usage: clickable → reset-time popover */
+.titlebar .strip-claude-btn {
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.68rem;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.titlebar .strip-claude-btn:hover,
+.titlebar .strip-claude-btn[aria-expanded="true"] {
+  background: var(--hover);
+}
+
+.titlebar .strip-claude-btn:focus-visible {
+  outline: 1px solid var(--claude);
+  outline-offset: 1px;
+}
+
+.strip-claude-pop {
+  position: fixed;
+  z-index: 1000;
+  max-width: 240px;
+  padding: 0.5rem 0.65rem;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--elevated);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 0.72rem;
+  display: grid;
+  gap: 0.15rem;
+}
+
+.strip-claude-pop.hidden {
+  display: none;
+}
+
+.strip-claude-pop .scp-when {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.strip-claude-pop .scp-left,
+.strip-claude-pop .scp-note {
+  color: var(--text-3);
+}
+
+.strip-claude-pop .scp-when ~ .scp-note {
+  margin-top: 0.4rem;
+  font-size: 0.66rem;
+}

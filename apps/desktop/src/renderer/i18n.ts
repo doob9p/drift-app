@@ -249,6 +249,13 @@ const en: Dict = {
   "claude.usage.resetSoon": "resets soon",
   "claude.usage.resetInMin": "resets in {n}m",
   "claude.usage.resetInHour": "resets in {n}h",
+  "claude.usage.resetAt": "Resets",
+  "claude.usage.resetUnknown": "Reset time not known yet",
+  "claude.usage.today": "Today",
+  "claude.usage.tomorrow": "Tomorrow",
+  "claude.usage.inDH": "in {d}d {h}h",
+  "claude.usage.inHM": "in {h}h {m}m",
+  "claude.usage.inM": "in {m}m",
   "claude.sendTo": "Send to another Claude…",
   "claude.sendTo.title": "Send to Claude",
   "claude.sendTo.to": "Message for “{name}”",
@@ -1126,6 +1133,13 @@ const ko: Dict = {
   "claude.usage.resetSoon": "곧 리셋",
   "claude.usage.resetInMin": "{n}분 후 리셋",
   "claude.usage.resetInHour": "{n}시간 후 리셋",
+  "claude.usage.resetAt": "초기화",
+  "claude.usage.resetUnknown": "초기화 시각을 아직 모릅니다",
+  "claude.usage.today": "오늘",
+  "claude.usage.tomorrow": "내일",
+  "claude.usage.inDH": "{d}일 {h}시간 후",
+  "claude.usage.inHM": "{h}시간 {m}분 후",
+  "claude.usage.inM": "{m}분 후",
   "claude.sendTo": "다른 Claude로 보내기…",
   "claude.sendTo.title": "Claude로 보내기",
   "claude.sendTo.to": "“{name}”에 보낼 메시지",
@@ -1820,5 +1834,9 @@ export function applyDomI18n(root: ParentNode = document): void {
       : t(key);
     el.title = label;
     if (el.hasAttribute("aria-label")) el.setAttribute("aria-label", label);
+  });
+  root.querySelectorAll<HTMLElement>("[data-i18n-aria-label]").forEach((el) => {
+    const key = el.dataset.i18nAriaLabel;
+    if (key) el.setAttribute("aria-label", t(key));
   });
 }
