@@ -4222,7 +4222,7 @@ body.is-resizing-col {
   --unseen-glow: #e5534b;
 }
 .board-card.board-card-claude:is(.is-unseen-done, .is-unseen-waiting, .is-unseen-error) {
-  animation: claude-unseen-glow 1.6s ease-in-out infinite;
+  animation: claude-unseen-glow 1s ease-in-out infinite;
 }
 
 @keyframes claude-unseen-glow {
@@ -4240,8 +4240,40 @@ body.is-resizing-col {
   }
 }
 
+/* 미니맵 칸도 같은 색·박자로 반짝인다 */
+.board-minimap-card.is-unseen-done {
+  --unseen-glow: #d97757;
+}
+.board-minimap-card.is-unseen-waiting {
+  --unseen-glow: #e0b341;
+}
+.board-minimap-card.is-unseen-error {
+  --unseen-glow: #e5534b;
+}
+.board-minimap-card:is(.is-unseen-done, .is-unseen-waiting, .is-unseen-error) {
+  overflow: visible;
+  z-index: 1;
+  background: color-mix(in srgb, var(--unseen-glow) 38%, #1a2230);
+  animation: minimap-unseen-glow 1s ease-in-out infinite;
+}
+
+@keyframes minimap-unseen-glow {
+  0%,
+  100% {
+    border-color: color-mix(in srgb, var(--unseen-glow) 45%, transparent);
+    box-shadow: 0 0 0 0 transparent;
+  }
+  50% {
+    border-color: var(--unseen-glow);
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--unseen-glow) 55%, transparent),
+      0 0 6px 1px color-mix(in srgb, var(--unseen-glow) 40%, transparent);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .board-card.board-card-claude:is(.is-unseen-done, .is-unseen-waiting, .is-unseen-error) {
+  .board-card.board-card-claude:is(.is-unseen-done, .is-unseen-waiting, .is-unseen-error),
+  .board-minimap-card:is(.is-unseen-done, .is-unseen-waiting, .is-unseen-error) {
     animation: none;
     border-color: var(--unseen-glow);
   }

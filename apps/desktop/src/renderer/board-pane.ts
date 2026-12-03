@@ -982,6 +982,7 @@ export function createBoardPane(
   let mapFrame: MapFrame = { worldX: 0, worldY: 0, scale: 1, ox: 0, oy: 0 };
   let mapCollapsed = false;
   let minimapDirty = true;
+  const UNSEEN = ["is-unseen-done", "is-unseen-error", "is-unseen-waiting"];
   let persistTimer: number | null = null;
   let overflowMenuEl: HTMLDivElement | null = null;
 
@@ -1869,6 +1870,8 @@ export function createBoardPane(
         focus?.cardId === card.id ? " is-focused" : ""
       }${chip ? " is-chip" : ""}`;
       node.dataset.cardId = card.id;
+      const unseen = UNSEEN.find((c) => cardEls.get(card.id)?.classList.contains(c));
+      if (unseen) node.classList.add(unseen);
       node.style.left = `${ox + (card.x - WORLD.x) * scale}px`;
       node.style.top = `${oy + (card.y - WORLD.y) * scale}px`;
       node.style.width = `${Math.max(3, w * scale)}px`;
@@ -2576,8 +2579,22 @@ export function createBoardPane(
     }
   }
 
+  /** 카드와 미니맵 칸의 반짝임을 같이 맞춘다. status 없으면 끈다 */
+  function setUnseen(el: HTMLElement, status?: string): void {
+    el.classList.remove(...UNSEEN);
+    if (status) el.classList.add(`is-unseen-${status}`);
+    const id = el.dataset.cardId;
+    const node = id
+      ? (minimapWorld.querySelector(`[data-card-id="${CSS.escape(id)}"]`) as HTMLElement | null)
+      : null;
+    if (node) {
+      node.classList.remove(...UNSEEN);
+      if (status) node.classList.add(`is-unseen-${status}`);
+    }
+  }
+
   function clearUnseen(el: HTMLElement): void {
-    el.classList.remove("is-unseen-done", "is-unseen-error", "is-unseen-waiting");
+    setUnseen(el);
   }
 
   // Coming back to the app counts as seeing the already-focused card.
@@ -5794,11 +5811,10 @@ export function createBoardPane(
       // when the app window itself is in the background.
       const el = cardEls.get(card.id);
       if (el && status !== prev) {
-        el.classList.remove("is-unseen-done", "is-unseen-error", "is-unseen-waiting");
         const attention =
           status === "done" || status === "error" || status === "waiting";
         const seen = focus?.cardId === card.id && document.hasFocus();
-        if (attention && !seen) el.classList.add(`is-unseen-${status}`);
+        setUnseen(el, attention && !seen ? status : undefined);
       }
       schedulePersist();
     },
