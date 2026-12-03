@@ -1,5 +1,19 @@
 import { icons } from "./icons.js";
 import { t } from "./i18n.js";
+import { showToast } from "./toast.js";
+import { copyText } from "./clipboard.js";
+
+// 코드 블록 복사 버튼: renderMarkdown 결과가 어디에 그려지든(채팅·수신함 등) 한 곳에서 처리한다
+document.addEventListener("click", (e) => {
+  const btn = (e.target as HTMLElement | null)?.closest?.("[data-copy-code]");
+  if (!btn) return;
+  e.preventDefault();
+  const text = btn.closest("pre.md-code")?.querySelector("code")?.textContent ?? "";
+  if (!text) return;
+  void copyText(text).then((ok) => {
+    showToast(ok ? t("chat.copied") : t("chat.copyFail"), ok ? "ok" : "error");
+  });
+});
 
 /** Lightweight markdown for chat bubbles — no extra dependency. */
 export function renderMarkdown(src: string): string {

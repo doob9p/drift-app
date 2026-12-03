@@ -107,21 +107,6 @@ export function createChatController(root: HTMLElement): ChatController {
     timeTimer = window.setInterval(refreshRelativeTimes, 30_000);
   }
 
-  root.addEventListener("click", (e) => {
-    const btn = (e.target as HTMLElement).closest(
-      "[data-copy-code]"
-    ) as HTMLButtonElement | null;
-    if (!btn || !root.contains(btn)) return;
-    e.preventDefault();
-    const pre = btn.closest("pre.md-code");
-    const code = pre?.querySelector("code");
-    const text = code?.textContent ?? "";
-    if (!text) return;
-    void copyText(text).then((ok) => {
-      showToast(ok ? t("chat.copied") : t("chat.copyFail"), ok ? "ok" : "error");
-    });
-  });
-
   function ensureThread(): void {
     root.querySelector(".chat-empty")?.remove();
   }
