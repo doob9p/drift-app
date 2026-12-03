@@ -1887,11 +1887,14 @@ body.is-resizing-col {
 
 .modal.modal-settings {
   width: min(720px, calc(100vw - 2rem));
-  max-height: min(640px, calc(100vh - 2.5rem));
+  --settings-max-h: min(640px, calc(100vh - 2.5rem));
+  max-height: var(--settings-max-h);
   padding: 0;
   gap: 0;
   display: grid;
   grid-template-columns: 168px minmax(0, 1fr);
+  /* 행이 내용 높이로 늘어나면 본문이 잘리기만 하고 스크롤이 안 됨 */
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
 }
 
@@ -1965,6 +1968,7 @@ body.is-resizing-col {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  max-height: var(--settings-max-h);
   padding: 1.2rem 1.35rem 1.35rem;
   overflow: auto;
 }

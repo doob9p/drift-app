@@ -899,7 +899,7 @@ export function createInboxService(opts: {
   async function setServerConfig(url: string, token: string, socketPath?: string) {
     const u = String(url || "").trim().replace(/\/+$/, "");
     if (!/^https?:\/\//.test(u)) return { error: "주소는 https:// 로 시작해야 합니다" };
-    const prev = readJSON<any>(serverFile, null);
+    const prev = readJSON<any>(serverFile, null) ?? readJSON<any>(potomonFile, null);
     let tokenEnc: string | null = typeof prev?.tokenEnc === "string" ? prev.tokenEnc : null;
     if (token && token.trim()) {
       if (!(await safeStorage.isAsyncEncryptionAvailable())) return { error: "이 PC 에서는 토큰을 안전하게 저장할 수 없습니다" };
