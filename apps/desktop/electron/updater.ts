@@ -10,7 +10,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -43,19 +44,12 @@ let started = false;
 let downloadedVersion: string | null = null;
 let pendingInfo: UpdateInfo | null = null;
 let downloadedZipPath: string | null = null;
+/** 같은 버전을 두 번 받지 않게 진행 중인 다운로드를 공유한다 */
+let downloading: { version: string; promise: Promise<void> } | null = null;
+let installStarted = false;
 
 function dismissedPath(): string {
   return path.join(app.getPath("userData"), "drift", "update-dismissed.json");
-}
-
-function readDismissed(): DismissedState {
-  try {
-    const file = dismissedPath();
-    if (!existsSync(file)) return {};
-    return JSON.parse(readFileSync(file, "utf8")) as DismissedState;
-  } catch {
-    return {};
-  }
 }
 
 function writeDismissed(version: string): void {
@@ -282,7 +276,8 @@ async function downloadMacUpdate(
   });
 }
 
-async function installMacUpdate(): Promise<void> {
+/** 받아 둔 zip 으로 .app 을 바꾸는 도우미를 띄운다. relaunch 면 바꾼 뒤 다시 연다 */
+function spawnMacInstaller(relaunch: boolean): void {
   if (!downloadedZipPath || !existsSync(downloadedZipPath)) {
     throw new Error("Update archive missing — download again");
   }
@@ -291,7 +286,8 @@ async function installMacUpdate(): Promise<void> {
     throw new Error(`Cannot locate Drift.app (${appPath})`);
   }
 
-  const work = await mkdtemp(path.join(tmpdir(), "drift-install-"));
+  installStarted = true;
+  const work = mkdtempSync(path.join(tmpdir(), "drift-install-"));
   const scriptPath = path.join(work, "install.sh");
   const logPath = path.join(app.getPath("logs"), "drift-update.log");
 
@@ -338,18 +334,21 @@ fi
 xattr -cr "$APP_PATH" || true
 rm -rf "$BACKUP"
 rm -f "$ZIP_PATH"
-open "$APP_PATH"
+${relaunch ? 'open "$APP_PATH"' : "# 종료하면서 설치: 다시 열지 않는다"}
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) install done"
 `;
 
-  await writeFile(scriptPath, script, { mode: 0o755 });
-  await chmod(scriptPath, 0o755);
+  writeFileSync(scriptPath, script, { mode: 0o755 });
 
   const child = spawn("/bin/bash", [scriptPath], {
     detached: true,
     stdio: "ignore",
   });
   child.unref();
+}
+
+function installMacUpdate(): void {
+  spawnMacInstaller(true);
   // Give the helper a moment to start before we tear down.
   setTimeout(() => app.quit(), 300);
 }
@@ -369,11 +368,7 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
       const result = await autoUpdater.checkForUpdates();
       const info = result?.updateInfo ?? null;
       const version = info?.version ?? null;
-      const dismissed = readDismissed();
-      const available =
-        !!version &&
-        version !== app.getVersion() &&
-        dismissed.version !== version;
+      const available = !!version && version !== app.getVersion();
       const update = available && info
         ? ({
             version: info.version,
@@ -400,11 +395,20 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle("updater:download", async () => {
     if (!app.isPackaged) return { ok: false as const, reason: "dev" as const };
     try {
-      if (process.platform === "darwin") {
-        await downloadMacUpdate(getWindow);
-      } else {
-        await autoUpdater.downloadUpdate();
+      const version = pendingInfo?.version ?? "";
+      if (version && downloadedVersion === version) {
+        // 이미 받아 둠: 화면만 다시 맞춘다
+        send(getWindow(), "updater:downloaded", { version, currentVersion: app.getVersion() });
+        return { ok: true as const };
       }
+      if (!downloading || downloading.version !== version) {
+        const promise = process.platform === "darwin"
+          ? downloadMacUpdate(getWindow)
+          : autoUpdater.downloadUpdate().then(() => undefined);
+        downloading = { version, promise };
+        promise.finally(() => { if (downloading?.promise === promise) downloading = null; }).catch(() => {});
+      }
+      await downloading.promise;
       return { ok: true as const };
     } catch (err) {
       return {
@@ -419,7 +423,7 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
     if (!app.isPackaged) return { ok: false as const, reason: "dev" as const };
     try {
       if (process.platform === "darwin") {
-        await installMacUpdate();
+        installMacUpdate();
         return { ok: true as const, version: downloadedVersion };
       }
       autoUpdater.quitAndInstall(false, true);
@@ -451,10 +455,6 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
 
   autoUpdater.on("update-available", (info) => {
     pendingInfo = info;
-    const dismissed = readDismissed();
-    if (dismissed.version && dismissed.version === info.version) {
-      return;
-    }
     const payload: UpdateAvailablePayload = {
       version: info.version,
       currentVersion: app.getVersion(),
@@ -483,6 +483,17 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
       version: info.version,
       currentVersion: app.getVersion(),
     });
+  });
+
+  // macOS: 받아 두고 재시작하지 않았으면 종료할 때 설치한다(Windows 의 autoInstallOnAppQuit 와 같은 동작)
+  app.on("will-quit", () => {
+    if (process.platform !== "darwin" || installStarted) return;
+    if (!downloadedZipPath || !existsSync(downloadedZipPath)) return;
+    try {
+      spawnMacInstaller(false);
+    } catch (err) {
+      console.warn("[updater] install on quit failed:", err);
+    }
   });
 
   autoUpdater.on("error", (err) => {

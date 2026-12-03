@@ -65,6 +65,7 @@ import {
 } from "./claude-projects-rail.js";
 import { mountPotomonTab, type PotomonTab } from "./potomon-tab.js";
 import { mountInboxPane, type InboxPane } from "./inbox-pane.js";
+import { mountUpdateBar } from "./update-bar.js";
 import { createPotomonWindow } from "./potomon-float.js";
 import { createPotomonBattleWindow } from "./potomon-battle-float.js";
 import type {
@@ -242,8 +243,6 @@ const SPLASH_AT = {
   ready: 100,
 } as const;
 
-let splashHeldForUpdate = false;
-
 function setSplashProgress(
   percent: number,
   message?: string,
@@ -264,8 +263,6 @@ function setSplashProgress(
 async function dismissSplash(): Promise<void> {
   const root = document.getElementById("app-splash");
   if (!root || root.classList.contains("is-done")) return;
-  // Keep the intro visible when an update is already on screen.
-  if (splashHeldForUpdate || root.classList.contains("is-updating")) return;
   setSplashProgress(100);
   const wait = Math.max(0, SPLASH_MIN_MS - (performance.now() - splashStartedAt));
   if (wait > 0) await new Promise((r) => window.setTimeout(r, wait));
@@ -1256,25 +1253,6 @@ const els = {
   btnShortcutsClose: document.getElementById(
     "btn-shortcuts-close"
   ) as HTMLButtonElement,
-  splashUpdate: document.getElementById("app-splash-update")!,
-  splashUpdateTitle: document.getElementById("app-splash-update-title")!,
-  splashUpdateLead: document.getElementById("app-splash-update-lead")!,
-  splashUpdateCurrentLabel: document.getElementById(
-    "app-splash-update-current-label"
-  )!,
-  splashUpdateLatestLabel: document.getElementById(
-    "app-splash-update-latest-label"
-  )!,
-  splashUpdateCurrent: document.getElementById("app-splash-update-current")!,
-  splashUpdateLatest: document.getElementById("app-splash-update-latest")!,
-  splashUpdateNotes: document.getElementById("app-splash-update-notes")!,
-  splashUpdateError: document.getElementById("app-splash-update-error")!,
-  btnSplashUpdateLater: document.getElementById(
-    "btn-splash-update-later"
-  ) as HTMLButtonElement,
-  btnSplashUpdateAction: document.getElementById(
-    "btn-splash-update-action"
-  ) as HTMLButtonElement,
   apiKeyInput: document.getElementById("api-key-input") as HTMLInputElement,
   apiKeyUnset: document.getElementById("api-key-unset")!,
   apiKeySet: document.getElementById("api-key-set")!,
@@ -1706,13 +1684,25 @@ function renderSettingsUpdateUi(): void {
       status.textContent = t("settings.upToDate");
       goBtn.classList.add("hidden");
       break;
-    case "available":
-      status.textContent = t("settings.updateAvailable", {
-        version: settingsUpdateUi.latestVersion,
-      });
-      goBtn.classList.remove("hidden");
-      goBtn.textContent = t("update.download");
+    case "available": {
+      const bar = updateBar.state();
+      const mine = bar.version === settingsUpdateUi.latestVersion;
+      if (mine && bar.phase === "downloading") {
+        status.textContent = t("update.downloading", { percent: String(bar.percent) });
+        goBtn.classList.add("hidden");
+      } else if (mine && bar.phase === "ready") {
+        status.textContent = t("update.ready");
+        goBtn.classList.remove("hidden");
+        goBtn.textContent = t("update.install");
+      } else {
+        status.textContent = mine && bar.phase === "error"
+          ? t("update.error", { error: bar.error })
+          : t("settings.updateAvailable", { version: settingsUpdateUi.latestVersion });
+        goBtn.classList.remove("hidden");
+        goBtn.textContent = t("update.download");
+      }
       break;
+    }
     case "error":
       status.textContent = t("update.error", {
         error: settingsUpdateUi.error || "unknown",
@@ -1757,6 +1747,7 @@ async function checkSettingsUpdate(): Promise<void> {
         error: "",
         update,
       };
+      updateBar.start(update, { shown: true });
     } else {
       settingsUpdateUi = {
         status: "latest",
@@ -5982,12 +5973,6 @@ function closeShortcutsPanel(): void {
 }
 
 function closeTopModal(): boolean {
-  const splash = document.getElementById("app-splash");
-  if (splash && !splash.classList.contains("is-done") && splash.classList.contains("is-updating")) {
-    if (updateSplash.phase === "downloading") return true;
-    void dismissUpdateSplash();
-    return true;
-  }
   if (!els.modalSettings.classList.contains("hidden")) {
     closeSettingsModal();
     return true;
@@ -6003,152 +5988,12 @@ function closeTopModal(): boolean {
   return false;
 }
 
-type UpdateSplashPhase = "available" | "downloading" | "ready" | "error";
-
-let updateSplash = {
-  version: "",
-  currentVersion: "",
-  phase: "available" as UpdateSplashPhase,
-};
-
-function plainReleaseNotes(raw: string | null | undefined): string {
-  return (raw ?? "")
-    .replace(/<\s*br\s*\/?\s*>/gi, "\n")
-    .replace(/<\/\s*p\s*>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&")
-    .replace(/\n{3,}/g, "\n\n")
-    .split("\n")
-    .filter((line) => !/^\s*Co-authored-by:/i.test(line))
-    .join("\n")
-    .trim();
-}
-
-function setUpdateSplashProgress(percent: number): void {
-  const pct = Math.max(0, Math.min(100, Math.round(percent)));
-  setSplashProgress(pct, undefined, { absolute: true });
-  if (updateSplash.phase === "downloading") {
-    els.splashUpdateLead.textContent = t("update.downloading", {
-      percent: String(pct),
-    });
-    els.btnSplashUpdateAction.textContent = t("update.downloading", {
-      percent: String(pct),
-    });
-  }
-}
-
-function renderUpdateSplashAction(): void {
-  const busy = updateSplash.phase === "downloading";
-  els.btnSplashUpdateLater.disabled = busy;
-  els.btnSplashUpdateAction.disabled = busy;
-  if (updateSplash.phase === "ready") {
-    els.btnSplashUpdateAction.textContent = t("update.install");
-    els.splashUpdateLead.textContent = t("update.ready");
-  } else if (updateSplash.phase === "downloading") {
-    els.btnSplashUpdateAction.textContent = t("update.downloading", {
-      percent: String(splashPercent),
-    });
-  } else {
-    els.btnSplashUpdateAction.textContent = t("update.download");
-    els.splashUpdateLead.textContent = t("update.lead");
-  }
-}
-
-function showUpdateSplash(payload: {
-  version: string;
-  currentVersion: string;
-  releaseNotes?: string | null;
-}): void {
-  splashHeldForUpdate = true;
-  updateSplash = {
-    version: payload.version,
-    currentVersion: payload.currentVersion,
-    phase: "available",
-  };
-  const root = document.getElementById("app-splash");
-  if (!root) return;
-  root.classList.remove("is-done");
-  root.classList.add("is-updating");
-  root.setAttribute("aria-busy", "true");
-  els.splashUpdate.hidden = false;
-  els.splashUpdateTitle.textContent = t("update.title");
-  els.splashUpdateLead.textContent = t("update.lead");
-  els.splashUpdateCurrentLabel.textContent = t("update.current");
-  els.splashUpdateLatestLabel.textContent = t("update.latest");
-  els.splashUpdateCurrent.textContent = payload.currentVersion;
-  els.splashUpdateLatest.textContent = payload.version;
-  els.btnSplashUpdateLater.textContent = t("update.later");
-  const notes = plainReleaseNotes(payload.releaseNotes);
-  if (notes) {
-    els.splashUpdateNotes.textContent = notes;
-    els.splashUpdateNotes.classList.remove("hidden");
-  } else {
-    els.splashUpdateNotes.textContent = "";
-    els.splashUpdateNotes.classList.add("hidden");
-  }
-  els.splashUpdateError.classList.add("hidden");
-  els.splashUpdateError.textContent = "";
-  setSplashProgress(0, undefined, { absolute: true });
-  renderUpdateSplashAction();
-}
-
-async function dismissUpdateSplash(): Promise<void> {
-  const version = updateSplash.version;
-  const phase = updateSplash.phase;
-  splashHeldForUpdate = false;
-  const root = document.getElementById("app-splash");
-  if (root) {
-    root.classList.remove("is-updating");
-    root.classList.add("is-done");
-    root.setAttribute("aria-busy", "false");
-  }
-  els.splashUpdate.hidden = true;
-  if (version && phase !== "ready") {
-    await api.dismissUpdate(version);
-  }
-}
-
-els.btnSplashUpdateLater.onclick = () => {
-  void dismissUpdateSplash();
-};
-
-els.btnSplashUpdateAction.onclick = () => {
-  void (async () => {
-    els.splashUpdateError.classList.add("hidden");
-    if (updateSplash.phase === "ready") {
-      const result = await api.installUpdate();
-      if (!result.ok) {
-        updateSplash.phase = "error";
-        renderUpdateSplashAction();
-        els.splashUpdateError.textContent = t("update.error", {
-          error:
-            "message" in result && result.message
-              ? result.message
-              : result.reason,
-        });
-        els.splashUpdateError.classList.remove("hidden");
-      }
-      return;
-    }
-    updateSplash.phase = "downloading";
-    renderUpdateSplashAction();
-    setUpdateSplashProgress(0);
-    const result = await api.downloadUpdate();
-    if (!result.ok) {
-      updateSplash.phase = "error";
-      renderUpdateSplashAction();
-      els.splashUpdateError.textContent = t("update.error", {
-        error: result.message ?? result.reason,
-      });
-      els.splashUpdateError.classList.remove("hidden");
-    }
-  })();
-};
+// 새 버전은 창 위쪽 바로 알리고, 받기를 누르면 뒤에서 받는다 (update-bar.ts)
+const updateBar = mountUpdateBar({
+  host: document.body,
+  api,
+  onChange: () => renderSettingsUpdateUi(),
+});
 
 api.onUpdateAvailable((payload) => {
   settingsUpdateUi = {
@@ -6158,45 +6003,6 @@ api.onUpdateAvailable((payload) => {
     update: payload,
   };
   renderSettingsUpdateUi();
-  showUpdateSplash(payload);
-});
-
-api.onUpdateProgress((payload) => {
-  const root = document.getElementById("app-splash");
-  if (!root || !root.classList.contains("is-updating")) return;
-  updateSplash.phase = "downloading";
-  setUpdateSplashProgress(payload.percent);
-  els.btnSplashUpdateLater.disabled = true;
-  els.btnSplashUpdateAction.disabled = true;
-});
-
-api.onUpdateDownloaded((payload) => {
-  const root = document.getElementById("app-splash");
-  if (!root || !root.classList.contains("is-updating")) {
-    showUpdateSplash({
-      version: payload.version,
-      currentVersion: payload.currentVersion,
-      releaseNotes: null,
-    });
-  }
-  updateSplash.version = payload.version;
-  updateSplash.currentVersion = payload.currentVersion;
-  updateSplash.phase = "ready";
-  els.splashUpdateLatest.textContent = payload.version;
-  els.splashUpdateTitle.textContent = t("update.title");
-  setUpdateSplashProgress(100);
-  renderUpdateSplashAction();
-});
-
-api.onUpdateError((payload) => {
-  const root = document.getElementById("app-splash");
-  if (!root || !root.classList.contains("is-updating")) return;
-  updateSplash.phase = "error";
-  renderUpdateSplashAction();
-  els.splashUpdateError.textContent = t("update.error", {
-    error: payload.message,
-  });
-  els.splashUpdateError.classList.remove("hidden");
 });
 
 /** 에디터의 .md 를 수신함으로: 저장 안 된 변경이 있으면 먼저 저장한다(보내는 것은 디스크의 파일) */
@@ -10282,8 +10088,11 @@ els.btnCheckUpdate.onclick = () => {
 };
 els.btnGoUpdate.onclick = () => {
   const update = settingsUpdateUi.update;
-  if (!update) return;
-  showUpdateSplash(update);
+  if (updateBar.state().phase === "ready") updateBar.install();
+  else if (update) {
+    updateBar.start(update, { shown: true });
+    updateBar.download();
+  }
 };
 els.settingsLocalShell.onchange = async () => {
   const next = els.settingsLocalShell.value as LocalShellId;
@@ -10875,18 +10684,10 @@ void (async () => {
       els.stripApi.classList.add("hidden");
     }
 
-    setSplashProgress(SPLASH_AT.ready, t("splash.updates"));
-    // Check while intro is still up so Update / Later stay on the splash.
-    const updateCheck = await Promise.race([
-      api.checkForUpdate(),
-      new Promise<null>((r) => window.setTimeout(() => r(null), 8_000)),
-    ]);
-    if (
-      updateCheck &&
-      updateCheck.ok &&
-      updateCheck.available &&
-      updateCheck.update
-    ) {
+    setSplashProgress(SPLASH_AT.ready, t("splash.ready"));
+    // 업데이트 확인은 시작을 막지 않는다. 새 버전이 있으면 위쪽 바로 알리고, 받기는 사용자가 누를 때
+    void api.checkForUpdate().then((updateCheck) => {
+      if (!updateCheck.ok || !updateCheck.available || !updateCheck.update) return;
       settingsUpdateUi = {
         status: "available",
         latestVersion: updateCheck.update.version,
@@ -10894,11 +10695,8 @@ void (async () => {
         update: updateCheck.update,
       };
       renderSettingsUpdateUi();
-      showUpdateSplash(updateCheck.update);
-    }
-    if (!splashHeldForUpdate) {
-      setSplashProgress(SPLASH_AT.ready, t("splash.ready"));
-    }
+      updateBar.start(updateCheck.update);
+    }).catch(() => { /* 오프라인 등: 다음 주기 확인 때 다시 */ });
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     setSplashProgress(splashPercent, detail || t("splash.starting"));
