@@ -1872,6 +1872,9 @@ export function createBoardPane(
       node.dataset.cardId = card.id;
       const unseen = UNSEEN.find((c) => cardEls.get(card.id)?.classList.contains(c));
       if (unseen) node.classList.add(unseen);
+      if (card.kind === "claude" && card.agentStatus === "running") {
+        node.classList.add("is-running");
+      }
       node.style.left = `${ox + (card.x - WORLD.x) * scale}px`;
       node.style.top = `${oy + (card.y - WORLD.y) * scale}px`;
       node.style.width = `${Math.max(3, w * scale)}px`;
@@ -3166,7 +3169,13 @@ export function createBoardPane(
     if (!badge) return;
     const status = card.agentStatus || "idle";
     badge.dataset.status = status;
-    badge.classList.toggle("is-hidden", status === "idle");
+    // Running is shown by the light orbiting the card border, not a pill.
+    badge.classList.toggle("is-hidden", status === "idle" || status === "running");
+    const running = status === "running";
+    el.classList.toggle("is-running", running);
+    minimapWorld
+      .querySelector(`[data-card-id="${CSS.escape(card.id)}"]`)
+      ?.classList.toggle("is-running", running);
     const label =
       status === "running"
         ? t("claude.status.running")
