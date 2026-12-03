@@ -137,16 +137,28 @@ export function createProjectsRail(
   let folders: ProjectFolder[] = [];
   let collapsed = new Set<string>();
   let activeCwd: string | null = null;
+  /** Highlight only while a card at activeCwd has focus; cwd stays for New Claude. */
+  let activeShown = false;
   let highlightCwd: string | null = null;
   let highlightTimer = 0;
   let wtRepo: string | null = null;
   let importRows: ClaudeTranscriptRow[] = [];
   let refreshTimer = 0;
 
+  function setActiveShown(on: boolean): void {
+    if (activeShown === on) return;
+    activeShown = on;
+    render();
+  }
+
   function setActiveCwd(cwd: string | null): void {
     if (cwd == null && activeCwd == null) return;
-    if (cwd && activeCwd && samePath(cwd, activeCwd)) return;
+    if (cwd && activeCwd && samePath(cwd, activeCwd)) {
+      setActiveShown(true);
+      return;
+    }
     activeCwd = cwd;
+    activeShown = cwd != null;
     handlers.onActiveCwdChange?.(cwd);
     render();
     if (!cwd || !railEl) return;
@@ -355,7 +367,9 @@ export function createProjectsRail(
     row.tabIndex = 0;
     row.dataset.path = f.path;
     row.title = f.path;
-    if (activeCwd && samePath(activeCwd, f.path)) row.classList.add("is-active");
+    if (activeShown && activeCwd && samePath(activeCwd, f.path)) {
+      row.classList.add("is-active");
+    }
     if (highlightCwd && samePath(highlightCwd, f.path)) {
       row.classList.add("is-flash");
     }
@@ -939,6 +953,7 @@ export function createProjectsRail(
     scheduleRefresh,
     getActiveCwd,
     setActiveCwd,
+    setActiveShown,
     highlightPath,
     openWorktreeForCwd,
     openImport,

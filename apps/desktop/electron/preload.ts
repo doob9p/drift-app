@@ -555,6 +555,8 @@ export type DesktopApi = {
     cb: (req: { reqId: string; type: string; payload: any }) => void
   ) => () => void;
   webAiReply: (reqId: string, result: unknown) => void;
+  /** Bounce the Dock icon (macOS) / flash the taskbar when the app is in the background. */
+  requestAttention: () => void;
 
   getAppVersion: () => Promise<{ version: string; packaged: boolean }>;
   checkForUpdate: () => Promise<
@@ -1197,6 +1199,9 @@ const api: DesktopApi = {
   },
   webAiReply: (reqId, result) => {
     ipcRenderer.send("web:ai-reply", { reqId, result });
+  },
+  requestAttention: () => {
+    ipcRenderer.send("app:request-attention");
   },
   onWebOpenTab: (cb) => {
     const listener = (

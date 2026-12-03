@@ -215,6 +215,12 @@ const policy = new ApprovalPolicy("ask");
 
 /** Pending renderer replies for Claude web control (`web:ai-request`). */
 const webAiPending = new Map<string, (value: unknown) => void>();
+ipcMain.on("app:request-attention", () => {
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || win.isFocused()) return;
+  if (process.platform === "darwin") app.dock?.bounce("informational");
+  else win.flashFrame(true);
+});
 ipcMain.on("web:ai-reply", (_e, msg: { reqId?: string; result?: unknown }) => {
   const resolve = msg?.reqId ? webAiPending.get(msg.reqId) : undefined;
   if (!resolve) return;

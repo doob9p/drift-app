@@ -2536,6 +2536,7 @@ export function createBoardPane(
     for (const [id, el] of cardEls) {
       el.classList.toggle("is-focused", Boolean(next && next.cardId === id));
       el.classList.toggle("is-cwd-pair", pairIds.has(id));
+      if (next?.cardId === id) clearUnseen(el);
     }
     if (broadcastActive) syncBroadcastUi(true, broadcastMembers);
     syncAddPromptEnabled();
@@ -2569,6 +2570,16 @@ export function createBoardPane(
       });
     }
   }
+
+  function clearUnseen(el: HTMLElement): void {
+    el.classList.remove("is-unseen-done", "is-unseen-error", "is-unseen-waiting");
+  }
+
+  // Coming back to the app counts as seeing the already-focused card.
+  window.addEventListener("focus", () => {
+    const el = focus?.cardId ? cardEls.get(focus.cardId) : undefined;
+    if (el) clearUnseen(el);
+  });
 
   function focusCard(cardId: string): void {
     const card = cards.find((c) => c.id === cardId);
@@ -5765,8 +5776,20 @@ export function createBoardPane(
         (c): c is ClaudeCard => c.kind === "claude" && c.id === cardId
       );
       if (!card) return;
+      const prev = card.agentStatus;
       card.agentStatus = status;
       syncClaudeStatusBadge(card);
+      // Needs the user (finished / failed / asking) while they were elsewhere
+      // → glow until the card is focused. A focused card counts as unseen too
+      // when the app window itself is in the background.
+      const el = cardEls.get(card.id);
+      if (el && status !== prev) {
+        el.classList.remove("is-unseen-done", "is-unseen-error", "is-unseen-waiting");
+        const attention =
+          status === "done" || status === "error" || status === "waiting";
+        const seen = focus?.cardId === card.id && document.hasFocus();
+        if (attention && !seen) el.classList.add(`is-unseen-${status}`);
+      }
       schedulePersist();
     },
     setClaudeUsage(cardId, usage) {

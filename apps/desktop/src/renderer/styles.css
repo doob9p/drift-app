@@ -1268,18 +1268,15 @@ body.is-resizing-col {
 }
 
 .claude-proj-actions {
-  display: inline-flex;
+  display: none;
   align-items: center;
   gap: 0.12rem;
   flex-shrink: 0;
-  opacity: 0;
-  transition: opacity 0.1s ease;
 }
 
 .claude-proj-row:hover .claude-proj-actions,
-.claude-proj-row:focus-within .claude-proj-actions,
-.claude-proj-row.is-active .claude-proj-actions {
-  opacity: 1;
+.claude-proj-row:focus-within .claude-proj-actions {
+  display: inline-flex;
 }
 
 .claude-proj-action {
@@ -4198,6 +4195,42 @@ body.is-resizing-col {
 
 .board-card.board-card-claude.is-focused {
   border-color: color-mix(in srgb, #d97757 70%, var(--accent));
+}
+
+/* Claude finished / failed / is asking, and the card hasn't been focused since. */
+.board-card.board-card-claude.is-unseen-done {
+  --unseen-glow: #d97757;
+}
+.board-card.board-card-claude.is-unseen-waiting {
+  --unseen-glow: #e0b341;
+}
+.board-card.board-card-claude.is-unseen-error {
+  --unseen-glow: #e5534b;
+}
+.board-card.board-card-claude:is(.is-unseen-done, .is-unseen-waiting, .is-unseen-error) {
+  animation: claude-unseen-glow 1.6s ease-in-out infinite;
+}
+
+@keyframes claude-unseen-glow {
+  0%,
+  100% {
+    border-color: color-mix(in srgb, var(--unseen-glow) 45%, var(--line-strong));
+    box-shadow: 0 0 0 0 transparent, 0 12px 32px rgba(0, 0, 0, 0.34);
+  }
+  50% {
+    border-color: var(--unseen-glow);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--unseen-glow) 55%, transparent),
+      0 0 22px 4px color-mix(in srgb, var(--unseen-glow) 40%, transparent),
+      0 12px 32px rgba(0, 0, 0, 0.34);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-card.board-card-claude:is(.is-unseen-done, .is-unseen-waiting, .is-unseen-error) {
+    animation: none;
+    border-color: var(--unseen-glow);
+  }
 }
 
 .board-card-ico-claude {

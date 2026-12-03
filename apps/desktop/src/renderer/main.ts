@@ -4013,6 +4013,9 @@ board = createBoardPane(els.boardStage, {
     board.removeCard(cardId);
   },
   onFocus(focus: BoardFocus) {
+    if (!focus || (focus.kind !== "claude" && focus.kind !== "terminal")) {
+      projectsRail?.setActiveShown(false);
+    }
     if (!focus) {
       filesFollowTabId = null;
       void syncFilesPanel();
@@ -9015,6 +9018,14 @@ document.getElementById("btn-local")!.onclick = () => void openLocal();
 
 api.onClaudeHook((payload) => {
   board.setClaudeAgentStatus(payload.cardId, payload.status);
+  if (
+    !document.hasFocus() &&
+    (payload.status === "done" ||
+      payload.status === "error" ||
+      payload.status === "waiting")
+  ) {
+    api.requestAttention();
+  }
   void api.updateClaudeSession({
     cardId: payload.cardId,
     status: payload.status,
