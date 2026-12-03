@@ -62,6 +62,8 @@ export type InboxPane = {
   mountSettings: (host: HTMLElement) => void;
   /** 보드의 Claude 카드에 지시서를 끌어 놓았을 때 */
   dropOnCard: (entryId: string, cardId: string, run: boolean) => Promise<void>;
+  /** ⌘F: 미리보기 창이 열려 있으면 본문 찾기를 열고 true */
+  find: () => boolean;
 };
 
 export function mountInboxPane(opts: {
@@ -165,8 +167,101 @@ export function mountInboxPane(opts: {
   function setOpen(v: boolean) {
     open = v;
     opts.stageHost.classList.toggle("open", active && open);
-    if (!(active && open)) markTarget(null);
+    if (!(active && open)) { markTarget(null); closeFind(); }
   }
+  // ── 본문 찾기 (⌘F) ──
+  const findBar = document.createElement("div");
+  findBar.className = "ib-find cm-simple-find hidden";
+  findBar.innerHTML = `
+    <span class="cm-simple-find-ico" aria-hidden="true">${icons.search(14)}</span>
+    <input class="cm-simple-find-input" type="text" placeholder="찾기" autocomplete="off" spellcheck="false" />
+    <span class="ib-find-n" data-find-n></span>
+    <div class="cm-simple-find-actions">
+      <button type="button" class="cm-simple-find-btn" data-find="prev" title="이전 (⇧Enter)" aria-label="이전">${icons.chevronUp(14)}</button>
+      <button type="button" class="cm-simple-find-btn" data-find="next" title="다음 (Enter)" aria-label="다음">${icons.chevronDown(14)}</button>
+      <button type="button" class="cm-simple-find-btn" data-find="close" title="닫기 (Esc)" aria-label="닫기">${icons.close(14)}</button>
+    </div>`;
+  opts.stageHost.append(findBar);
+  const findInput = findBar.querySelector("input") as HTMLInputElement;
+  const findN = findBar.querySelector("[data-find-n]") as HTMLElement;
+  const hl = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights;
+  const Hl = (globalThis as { Highlight?: new (...r: Range[]) => unknown }).Highlight;
+  let hits: Range[] = [];
+  let hitAt = -1;
+  let findKey = "";
+  const findOpen = () => !findBar.classList.contains("hidden");
+  function paintFind(scroll: boolean) {
+    hl?.delete("ib-find-cur");
+    findN.textContent = findInput.value ? `${hits.length ? hitAt + 1 : 0}/${hits.length}` : "";
+    const cur = hits[hitAt];
+    if (!cur || !Hl || !hl) return;
+    hl.set("ib-find-cur", new Hl(cur));
+    if (!scroll) return;
+    const box = stageEl.querySelector(".ib-stage-scroll") as HTMLElement | null;
+    if (!box) return;
+    const r = cur.getBoundingClientRect();
+    const b = box.getBoundingClientRect();
+    if (r.top < b.top + 48 || r.bottom > b.bottom - 24) box.scrollTop += r.top - b.top - b.height / 3;
+  }
+  /** 본문을 다시 훑는다. keep = 지금 위치 근처를 유지(다시 그린 뒤) */
+  function runFind(keep: boolean) {
+    hl?.delete("ib-find");
+    const prev = hitAt;
+    hits = [];
+    hitAt = -1;
+    const q = findInput.value.toLowerCase();
+    const root = stageEl.querySelector(".ib-stage-scroll");
+    if (q && root) {
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode() as Text | null; n; n = walk.nextNode() as Text | null) {
+        const t = n.data.toLowerCase();
+        for (let i = t.indexOf(q); i >= 0; i = t.indexOf(q, i + q.length)) {
+          const r = document.createRange();
+          r.setStart(n, i);
+          r.setEnd(n, i + q.length);
+          hits.push(r);
+        }
+      }
+    }
+    if (hits.length) {
+      hitAt = keep ? Math.min(Math.max(prev, 0), hits.length - 1) : 0;
+      if (Hl && hl) hl.set("ib-find", new Hl(...hits));
+    }
+    paintFind(!keep);
+  }
+  function stepFind(d: 1 | -1) {
+    if (!hits.length) return;
+    hitAt = (hitAt + d + hits.length) % hits.length;
+    paintFind(true);
+  }
+  function closeFind() {
+    findBar.classList.add("hidden");
+    hl?.delete("ib-find");
+    hl?.delete("ib-find-cur");
+    hits = [];
+    hitAt = -1;
+  }
+  function openFind(): boolean {
+    if (!(active && open)) return false;
+    findBar.classList.remove("hidden");
+    findInput.focus();
+    findInput.select();
+    if (findInput.value) runFind(true);
+    return true;
+  }
+  findInput.addEventListener("input", () => runFind(false));
+  findInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeFind(); return; }
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); return; }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "g") { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
+  });
+  findBar.addEventListener("mousedown", (e) => { if (e.target !== findInput) e.preventDefault(); });
+  findBar.addEventListener("click", (e) => {
+    const a = ((e.target as HTMLElement).closest("[data-find]") as HTMLElement | null)?.dataset.find;
+    if (a === "close") closeFind();
+    else if (a) { stepFind(a === "prev" ? -1 : 1); findInput.focus(); }
+  });
+
   stageEl.addEventListener("click", (e) => {
     const a = (e.target as HTMLElement).closest("a[href]") as HTMLAnchorElement | null;
     if (!a) return;
@@ -356,6 +451,9 @@ export function mountInboxPane(opts: {
   }
   function renderStage() {
     renderStageBody();
+    const key = `${tab}:${tab === "qa" ? qaSel : selId}`;
+    if (findOpen()) runFind(key === findKey);
+    findKey = key;
     const x = stageEl.querySelector("[data-ib-close]") as HTMLButtonElement | null;
     if (x) x.onclick = () => setOpen(false);
   }
@@ -821,6 +919,7 @@ export function mountInboxPane(opts: {
     },
     openSend,
     mountSettings,
+    find: openFind,
     async dropOnCard(entryId, cardId, run) {
       opts.stageHost.classList.remove("is-dnd");
       const e = st?.entries.find((x) => x.id === entryId);

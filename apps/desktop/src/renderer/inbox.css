@@ -1211,3 +1211,28 @@ button.ib-foot-count[aria-expanded="true"] {
 .ib-set-folders li {
   min-width: 0;
 }
+
+/* ── 미리보기 본문 찾기 (⌘F) ── */
+.ib-find {
+  position: absolute;
+  top: calc(var(--pane-head-height) + 8px);
+  right: 16px;
+  z-index: 3;
+}
+.ib-find.hidden {
+  display: none !important;
+}
+.ib-find-n {
+  flex: none;
+  font-size: 0.72rem;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+::highlight(ib-find) {
+  background-color: color-mix(in srgb, #e0b87a 35%, transparent);
+  color: inherit;
+}
+::highlight(ib-find-cur) {
+  background-color: #e0b87a;
+  color: #0f1217;
+}
