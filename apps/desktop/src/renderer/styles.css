@@ -4165,7 +4165,7 @@ body.is-resizing-col {
   background: conic-gradient(
     from var(--run-angle),
     transparent 0 70%,
-    var(--accent) 85%,
+    var(--claude) 85%,
     transparent 100%
   );
   -webkit-mask:
@@ -4201,7 +4201,7 @@ body.is-resizing-col {
   .board-card.board-card-claude.is-running::after,
   .board-minimap-card.is-running::after {
     animation: none;
-    background: color-mix(in srgb, var(--accent) 70%, transparent);
+    background: color-mix(in srgb, var(--claude) 70%, transparent);
   }
 }
 
