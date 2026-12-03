@@ -74,6 +74,14 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
+/* xterm's DOM renderer measures glyphs (WidthCache) with the inherited
+   letter-spacing, then pads each cell to the grid. The body's -0.01em made
+   every glyph measure ~0.14px narrow → each cell painted that much wide, and
+   long Claude lines ran 2–3 cols past the right edge. Keep xterm neutral. */
+.xterm {
+  letter-spacing: normal;
+}
+
 /* Splash markup lives in index.html for first paint; keep styles here too. */
 #app-splash {
   position: fixed;
@@ -4147,9 +4155,27 @@ body.is-resizing-col {
   border-radius: 12px;
   background: var(--panel);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
-  overflow: hidden;
+  /* clip (not hidden) so overflow-clip-margin can let the resize edges
+     straddle the border — hit zone half outside, half inside. */
+  overflow: clip;
+  overflow-clip-margin: 5px;
   transform-origin: top left;
   contain: layout style paint;
+}
+
+/* The clip margin also lets square child corners paint past the rounded
+   border. Round the first/last content blocks to the inner radius instead
+   (12px - 1px border). Head: background only — its menus must not clip. */
+.board-card > :first-child:not(.board-card-edges) {
+  border-top-left-radius: 11px;
+  border-top-right-radius: 11px;
+}
+
+.board-card > :not(.board-card-edges):has(+ .board-card-edges),
+.board-card > :not(.board-card-edges):last-child {
+  border-bottom-left-radius: 11px;
+  border-bottom-right-radius: 11px;
+  overflow: hidden;
 }
 
 .board-card.is-arranging {
@@ -4637,35 +4663,9 @@ body.is-resizing-col {
   font-kerning: none;
 }
 
-/* Same overlay scrollbar behavior as .terminal-host.
-   Keep thin width stable (not none→thin on hover): flipping scrollbar-width
-   steals layout px and clips the last Claude/TUI column. On Windows,
-   fitTerminalWithoutHScroll reserves a matching gutter; macOS overlay
-   scrollbars do not need one. */
-.board-term-host .xterm-viewport {
-  scrollbar-width: thin;
-  /* Fit/NF subpixel slack — never show a horizontal bar inside the card. */
-  overflow-x: hidden;
-}
-
-.board-term-host .xterm-viewport::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-  background: transparent;
-}
-
-.board-term-host .xterm-viewport::-webkit-scrollbar-thumb {
-  background: transparent;
-  border-radius: 999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
-}
-
-.board-term-host .term-can-scroll:hover .xterm-viewport::-webkit-scrollbar-thumb,
-.board-term-host .term-scrolling .xterm-viewport::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
-  border: 2px solid transparent;
-  background-clip: padding-box;
+/* xterm 6 scrolls via its own overlay scrollbar; never show a horizontal one. */
+.board-term-host .xterm-scrollable-element > .scrollbar.horizontal {
+  display: none;
 }
 
 .board-prompt-body {
@@ -4707,67 +4707,69 @@ body.is-resizing-col {
 .board-card-edge[data-edge="s"] {
   left: 10px;
   right: 10px;
-  height: 8px;
+  height: 10px;
   cursor: ns-resize;
 }
 
 .board-card-edge[data-edge="n"] {
-  top: -2px;
+  top: -5px;
 }
 
 .board-card-edge[data-edge="s"] {
-  bottom: -2px;
+  bottom: -5px;
 }
 
 .board-card-edge[data-edge="e"],
 .board-card-edge[data-edge="w"] {
   top: 10px;
   bottom: 10px;
-  width: 8px;
+  width: 10px;
   cursor: ew-resize;
 }
 
 .board-card-edge[data-edge="e"] {
-  right: -2px;
+  right: -5px;
 }
 
 .board-card-edge[data-edge="w"] {
-  left: -2px;
+  left: -5px;
 }
 
 .board-card-edge[data-edge="ne"],
 .board-card-edge[data-edge="nw"],
 .board-card-edge[data-edge="se"],
 .board-card-edge[data-edge="sw"] {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 
 .board-card-edge[data-edge="ne"] {
-  top: -2px;
-  right: -2px;
+  top: -5px;
+  right: -5px;
   cursor: nesw-resize;
 }
 
 .board-card-edge[data-edge="nw"] {
-  top: -2px;
-  left: -2px;
+  top: -5px;
+  left: -5px;
   cursor: nwse-resize;
 }
 
 .board-card-edge[data-edge="se"] {
-  right: -2px;
-  bottom: -2px;
+  right: -5px;
+  bottom: -5px;
   cursor: nwse-resize;
 }
 
 .board-card-edge[data-edge="sw"] {
-  left: -2px;
-  bottom: -2px;
+  left: -5px;
+  bottom: -5px;
   cursor: nesw-resize;
 }
 
 .board-card-edge.is-grip {
+  right: -2px;
+  bottom: -2px;
   width: 18px;
   height: 18px;
   background:
@@ -5291,32 +5293,6 @@ body.is-resizing-editor {
   height: 100%;
   box-sizing: border-box;
   padding: 0;
-}
-
-/* Stable thin gutter — avoid none→thin width steal (same as .board-term-host). */
-.terminal-host .xterm-viewport {
-  scrollbar-width: thin;
-  overflow-x: hidden;
-}
-
-.terminal-host .xterm-viewport::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-  background: transparent;
-}
-
-.terminal-host .xterm-viewport::-webkit-scrollbar-thumb {
-  background: transparent;
-  border-radius: 999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
-}
-
-.terminal-host .term-can-scroll:hover .xterm-viewport::-webkit-scrollbar-thumb,
-.terminal-host .term-scrolling .xterm-viewport::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
-  border: 2px solid transparent;
-  background-clip: padding-box;
 }
 
 .status-pill {
@@ -9499,6 +9475,39 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   height: 1px;
   margin: 1.1em 0;
   background: color-mix(in srgb, var(--border) 85%, var(--text-3));
+}
+
+.board-card-journal .journal-prose .tableWrapper {
+  margin: 0.5rem 0;
+  overflow-x: auto;
+}
+
+.board-card-journal .journal-prose table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font-size: 0.92em;
+}
+
+.board-card-journal .journal-prose th,
+.board-card-journal .journal-prose td {
+  border: 1px solid var(--line-strong);
+  padding: 0.3rem 0.5rem;
+  vertical-align: top;
+  text-align: left;
+}
+
+.board-card-journal .journal-prose th {
+  background: var(--panel-2);
+  font-weight: 650;
+}
+
+.board-card-journal .journal-prose th p,
+.board-card-journal .journal-prose td p {
+  margin: 0;
+}
+
+.board-card-journal .journal-prose .selectedCell {
+  background: var(--accent-soft);
 }
 
 .board-card-journal .journal-prose blockquote {

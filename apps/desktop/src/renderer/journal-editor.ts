@@ -8,6 +8,7 @@ import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import Link from "@tiptap/extension-link";
 import Underline from "@tiptap/extension-underline";
+import { TableKit } from "@tiptap/extension-table";
 import { BubbleMenu } from "@tiptap/extension-bubble-menu";
 import { PluginKey } from "@tiptap/pm/state";
 import { Suggestion, type SuggestionProps } from "@tiptap/suggestion";
@@ -78,6 +79,37 @@ pasteTurndown.escape = (str: string) => str;
   turndown.escape = (str: string) =>
     baseEscape(str).replace(/^(\s*\d+)\)(?=\s)/gm, "$1\\)");
 }
+
+/** One GFM table cell: inline markdown, line breaks as <br>, pipes escaped. */
+function tableCellMd(cell: HTMLElement): string {
+  return turndown
+    .turndown(cell.innerHTML)
+    .trim()
+    .replace(/\s*\n+\s*/g, "<br>")
+    .replace(/\|/g, "\\|");
+}
+
+// Tables round-trip as GFM pipe tables (turndown core has no table support,
+// and without this the editor flattened cells into one run-on line).
+turndown.addRule("table", {
+  filter: "table",
+  replacement: (_content, node) => {
+    const rows = Array.from((node as HTMLTableElement).rows);
+    if (!rows.length) return "";
+    const grid = rows.map((r) =>
+      Array.from(r.cells).map((c) => tableCellMd(c as HTMLElement))
+    );
+    const cols = Math.max(...grid.map((r) => r.length));
+    const line = (cells: string[]) =>
+      `| ${Array.from({ length: cols }, (_, i) => cells[i] ?? "").join(" | ")} |`;
+    const out = [
+      line(grid[0]!),
+      `| ${Array.from({ length: cols }, () => "---").join(" | ")} |`,
+      ...grid.slice(1).map(line),
+    ];
+    return `\n\n${out.join("\n")}\n\n`;
+  },
+});
 
 turndown.addRule("taskItem", {
   filter: (node) =>
@@ -607,6 +639,7 @@ export function mountJournalEditor(
       Image.configure({ allowBase64: false }),
       TaskList,
       TaskItem.configure({ nested: true }),
+      TableKit.configure({ table: { resizable: false } }),
       JournalTabTrap,
       Placeholder.configure({
         placeholder:

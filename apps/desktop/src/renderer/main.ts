@@ -79,6 +79,7 @@ import type {
 import { createFlowEditor } from "./flow-editor.js";
 import { createMcpPane } from "./claude-mcp-pane.js";
 import { createPipelinePanel } from "./pipeline-panel.js";
+import { installXtermImeFixes } from "./xterm-ime.js";
 import type { FlowDef, FlowEvent } from "@drift/core";
 import {
   attachmentsToSdkImages,
@@ -281,7 +282,7 @@ const state = {
   chatMode: "agent" as ChatMode,
   locale: "ko" as AppLocale,
   localShell: "powershell" as LocalShellId,
-  boardSize: "m" as BoardSizeId,
+  boardSize: "auto" as BoardSizeId,
   christmasTheme: false,
   christmasSnowAmount: 0.55,
   christmasSnowSpeed: 0.5,
@@ -888,13 +889,16 @@ app.innerHTML = `
             <label class="settings-board-size" id="settings-board-size-row">
               <span data-i18n="settings.boardSize">Board size</span>
               <select id="settings-board-size">
+                <option value="auto" data-i18n="settings.boardSizeAuto">Auto · grows with cards</option>
                 <option value="s" data-i18n="settings.boardSizeS">Small · 1800×1200</option>
                 <option value="m" data-i18n="settings.boardSizeM">Medium · 2400×1600</option>
                 <option value="l" data-i18n="settings.boardSizeL">Large · 3000×2000</option>
                 <option value="xl" data-i18n="settings.boardSizeXl">Extra large · 3600×2400</option>
+                <option value="2xl" data-i18n="settings.boardSize2xl">2XL · 4800×3200</option>
+                <option value="3xl" data-i18n="settings.boardSize3xl">3XL · 6000×4000</option>
               </select>
               <span class="settings-hint" id="settings-board-size-hint" data-i18n="settings.boardSizeHint"
-                >Canvas bounds for panning. Larger sizes use more memory when zooming terminals.</span
+                >Auto grows the board as cards move out (up to 6000×4000).</span
               >
             </label>
             <div class="settings-theme-block">
@@ -3992,6 +3996,14 @@ function closeFlowCard(cardId: string): void {
 }
 
 board = createBoardPane(els.boardStage, {
+  onBoardSizeAutoGrow(size) {
+    state.boardSize = size;
+    els.settingsBoardSize.value = size;
+    void api.setBoardSize(size);
+    const dims = BOARD_SIZE_PRESETS[size as Exclude<BoardSizeId, "auto">];
+    if (!dims) return;
+    showToast(t("board.arrangeGrew", { size: `${dims.w}×${dims.h}` }), "info");
+  },
   onOpenExternal(url: string) {
     void api.openExternal(url).then((res) => {
       if (!res.ok) showToast(t("files.openFolderFail"), "error");
@@ -5164,26 +5176,19 @@ api.onWebAiRequest(({ reqId, type, payload }) => {
   })();
 });
 
-type TermCore = {
-  viewport?: { scrollBarWidth?: number };
-  _renderService?: { dimensions?: { css?: { cell?: { width?: number } } } };
-};
+/**
+ * Empty space kept right of the last column. Glyphs that paint a little wider
+ * than their cell (bold, Hangul fallback face, Nerd Font icons, Claude's
+ * cursor block, sub-pixel rounding under board zoom) were clipped by the
+ * card's overflow:hidden when cols filled the mount edge-to-edge. Patchbay
+ * keeps a similar right padding and doesn't show the clipping.
+ */
+const TERM_RIGHT_GUTTER_PX = 6;
 
-function termCore(tab: TabView): TermCore | undefined {
-  return (tab.term as unknown as { _core?: TermCore })._core;
-}
-
-function termCellWidth(tab: TabView): number {
-  return termCore(tab)?._renderService?.dimensions?.css?.cell?.width ?? 0;
-}
-
-/** How many cols the mount can hold right now (FitAddon scrollbar aside). */
+/** How many cols the mount can hold right now. */
 function termTargetCols(tab: TabView): number {
-  const parent = tab.term.element?.parentElement;
-  const cellW = termCellWidth(tab);
-  if (!parent || cellW <= 0) return tab.term.cols;
-  // Tiny DPR/canvas slack only — do not leave a permanent empty column strip.
-  return Math.max(2, Math.floor((parent.clientWidth - 2) / cellW));
+  // Same math as fit() — FitAddon reserves the overlay scrollbar width.
+  return tab.fit.proposeDimensions()?.cols ?? tab.term.cols;
 }
 
 /**
@@ -5191,50 +5196,26 @@ function termTargetCols(tab: TabView): number {
  * still be a few px wider than the mount. We use overflow-x:hidden, so that
  * shows up as the last column clipped mid-glyph — not a scrollbar.
  *
- * FitAddon also subtracts `viewport.scrollBarWidth`. On macOS overlay
- * scrollbars that value is often still ~15px even though layout is not
- * stolen — Claude then lays out for fewer cols and leaves a fat empty
- * strip on the right. Neutralize the bogus gutter, size to parent width,
- * then shave only if the canvas actually overflows.
- *
- * Important: `.xterm-viewport` often grows with the screen, so scrollWidth ===
- * clientWidth even while the parent clips. Measure screen vs mount parent.
- * Never touch rows (scrollback).
+ * Size to the parent width, then shave only if the canvas actually overflows.
+ * Measure screen vs mount parent; never touch rows (scrollback).
  */
 function fitTerminalWithoutHScroll(tab: TabView): void {
   const termEl = tab.term.element;
   const parent = termEl?.parentElement;
   if (!termEl || !parent) return;
 
-  const core = termCore(tab);
-
-  // Overlay scrollbars (macOS/Linux) don't consume layout width. Windows thin
-  // classic bars do — keep a small reservation there only.
-  if (core?.viewport) {
-    core.viewport.scrollBarWidth = api.platform === "win32" ? 10 : 0;
-  }
-
+  // Trust FitAddon's cols: it keeps the 14px overlay-scrollbar lane free.
+  // Widening past it put Claude's last column under the scrollbar (clipped).
   tab.fit.fit();
 
-  const cellW = termCellWidth(tab);
   const parentW = parent.clientWidth;
-  if (cellW > 0 && parentW > 0) {
-    const targetCols = Math.max(2, Math.floor((parentW - 2) / cellW));
-    if (tab.term.cols !== targetCols) {
-      tab.term.resize(targetCols, tab.term.rows);
-    }
-  }
 
   let guard = 0;
   while (tab.term.cols > 2 && guard++ < 16) {
     const screen = termEl.querySelector(".xterm-screen") as HTMLElement | null;
-    const used = Math.max(
-      screen?.offsetWidth ?? 0,
-      termEl.scrollWidth,
-      termEl.offsetWidth
-    );
     // Layout sizes only (offset/client) — getBoundingClientRect breaks under board zoom.
-    if (used <= parentW) break;
+    const screenW = screen?.offsetWidth ?? 0;
+    if (screenW <= parentW - TERM_RIGHT_GUTTER_PX && termEl.scrollWidth <= parentW) break;
     tab.term.resize(tab.term.cols - 1, tab.term.rows);
   }
 }
@@ -5251,6 +5232,12 @@ function scheduleOpenTerminalFitGuard(tab: TabView, freezeMs: number): void {
   for (const ms of delays) {
     window.setTimeout(() => {
       if (!state.tabs.has(tab.id)) return;
+      // After the freeze, catch up both ways — a card that shrank during the
+      // freeze otherwise keeps the old cols and clips on the right.
+      if (ms > freezeMs) {
+        syncTerminalSize(tab, { force: true });
+        return;
+      }
       const target = termTargetCols(tab);
       // Only act when clearly underfitted — avoid shrink churn / prompt rewrite.
       if (target > tab.term.cols + 1) {
@@ -5258,6 +5245,39 @@ function scheduleOpenTerminalFitGuard(tab: TabView, freezeMs: number): void {
       }
     }, ms);
   }
+}
+
+/**
+ * A late font remeasure can change the cell width while the card box stays
+ * the same — cols must follow, or the screen outgrows the mount and the
+ * right edge clips. Force past the box-unchanged skip.
+ */
+function remeasureAndRefit(term: Terminal, tabId: string): void {
+  remasureTermMetrics(term);
+  const tab = state.tabs.get(tabId);
+  if (tab) syncTerminalSize(tab, { force: true });
+}
+
+/**
+ * Safety net (Patchbay does the same): whenever xterm's grid changes, the PTY
+ * follows. Any path that resizes xterm without syncTerminalSize otherwise
+ * leaves Claude wrapping at a wider width than the screen shows.
+ */
+function bindPtySizeToTerm(term: Terminal, tabId: string): void {
+  let timer: number | undefined;
+  term.onResize(() => {
+    if (timer != null) window.clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      timer = undefined;
+      const tab = state.tabs.get(tabId);
+      if (!tab || tab.term !== term) return;
+      const { cols, rows } = term;
+      if (tab.lastCols === cols && tab.lastRows === rows) return;
+      tab.lastCols = cols;
+      tab.lastRows = rows;
+      void api.resizeTerminal(tabId, cols, rows);
+    }, 80);
+  });
 }
 
 /** Keep xterm + PTY sizes locked together — never resize one without the other. */
@@ -6324,34 +6344,6 @@ function patchXtermMouseForCssTransform(term: Terminal): void {
   };
 }
 
-/** Show the xterm scrollbar only while content overflows and the user hovers/scrolls. */
-function wireTerminalScrollbar(host: HTMLElement, term: Terminal): void {
-  const viewport = host.querySelector(".xterm-viewport") as HTMLElement | null;
-  if (!viewport) return;
-
-  let scrollTimer: number | undefined;
-  const syncOverflow = () => {
-    const canScroll = viewport.scrollHeight > viewport.clientHeight + 1;
-    host.classList.toggle("term-can-scroll", canScroll);
-    if (!canScroll) host.classList.remove("term-scrolling");
-  };
-  const onScroll = () => {
-    syncOverflow();
-    if (!host.classList.contains("term-can-scroll")) return;
-    host.classList.add("term-scrolling");
-    if (scrollTimer) window.clearTimeout(scrollTimer);
-    scrollTimer = window.setTimeout(() => {
-      host.classList.remove("term-scrolling");
-      scrollTimer = undefined;
-    }, 700);
-  };
-
-  viewport.addEventListener("scroll", onScroll, { passive: true });
-  term.onRender(() => syncOverflow());
-  term.onResize(() => syncOverflow());
-  requestAnimationFrame(syncOverflow);
-}
-
 function createTermTheme(): ConstructorParameters<typeof Terminal>[0] {
   return {
     cursorBlink: true,
@@ -6374,6 +6366,10 @@ function createTermTheme(): ConstructorParameters<typeof Terminal>[0] {
       cursor: "#5b9fd4",
       cursorAccent: "#0c0e12",
       selectionBackground: "rgba(91, 159, 212, 0.28)",
+      // xterm 6 overlay scrollbar (auto-hides when not scrolling).
+      scrollbarSliderBackground: "rgba(255, 255, 255, 0.12)",
+      scrollbarSliderHoverBackground: "rgba(255, 255, 255, 0.2)",
+      scrollbarSliderActiveBackground: "rgba(255, 255, 255, 0.28)",
       black: "#1a1f28",
       red: "#d97884",
       green: "#3dbf7a",
@@ -6506,6 +6502,27 @@ function closeTerminalFind(tabId: string, focusTerm = true): void {
   }
 }
 
+/**
+ * Shift+Enter → ESC CR (what Claude Code's /terminal-setup binds): a newline
+ * in the prompt instead of submit. xterm otherwise sends a bare CR. While
+ * Hangul is still composing, wait for compositionend so the committed
+ * syllable lands before the newline.
+ */
+function handleShiftEnter(term: Terminal, ev: KeyboardEvent, send: (data: string) => void): boolean {
+  if (ev.key !== "Enter" || !ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) return false;
+  ev.preventDefault();
+  const composing = ev.isComposing || ev.keyCode === 229;
+  const ta = term.textarea;
+  if (composing && ta) {
+    ta.addEventListener("compositionend", () => window.setTimeout(() => send("\x1b\r"), 0), {
+      once: true,
+    });
+  } else {
+    send("\x1b\r");
+  }
+  return true;
+}
+
 function mountTabView(
   tabId: string,
   title: string,
@@ -6550,6 +6567,7 @@ function mountTabView(
   term.loadAddon(search);
   term.loadAddon(unicode11);
   term.open(el);
+  installXtermImeFixes(term);
   attachTerminalLinkHandlers(term, {
     onWebUrl: (href, ev) => void handleTerminalWebLink(href, tabId, ev),
     onPath: (text, ev) => void handleTerminalPathLink(tabId, text, ev),
@@ -6561,10 +6579,10 @@ function mountTabView(
   } catch (err) {
     console.warn("unicode11 activate failed", err);
   }
-  wireTerminalScrollbar(el, term);
   remasureTermMetrics(term);
-  window.setTimeout(() => remasureTermMetrics(term), 300);
-  window.setTimeout(() => remasureTermMetrics(term), 1500);
+  window.setTimeout(() => remeasureAndRefit(term, tabId), 300);
+  window.setTimeout(() => remeasureAndRefit(term, tabId), 1500);
+  bindPtySizeToTerm(term, tabId);
 
   term.onData((data) => {
     void api.writeTerminal(tabId, data);
@@ -6572,6 +6590,15 @@ function mountTabView(
   });
 
   term.attachCustomKeyEventHandler((ev) => {
+    if (ev.key === "Enter" && ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+      if (ev.type === "keydown") {
+        handleShiftEnter(term, ev, (data) => {
+          void api.writeTerminal(tabId, data);
+          fanoutBroadcastInput(tabId, data);
+        });
+      }
+      return false;
+    }
     if (ev.type !== "keydown") return true;
     if (
       ev.key === "Escape" &&
@@ -7490,6 +7517,7 @@ function mountClaudeTabView(
   term.loadAddon(search);
   term.loadAddon(unicode11);
   term.open(el);
+  installXtermImeFixes(term);
   attachTerminalLinkHandlers(term, {
     onWebUrl: (href, ev) => void handleTerminalWebLink(href, tabId, ev),
     onPath: (text, ev) => void handleTerminalPathLink(tabId, text, ev),
@@ -7500,17 +7528,23 @@ function mountClaudeTabView(
   } catch (err) {
     console.warn("unicode11 activate failed", err);
   }
-  wireTerminalScrollbar(el, term);
   remasureTermMetrics(term);
   // Late CJK face swap after first paint — one more measure once fonts settle.
-  window.setTimeout(() => remasureTermMetrics(term), 300);
-  window.setTimeout(() => remasureTermMetrics(term), 1500);
+  window.setTimeout(() => remeasureAndRefit(term, tabId), 300);
+  window.setTimeout(() => remeasureAndRefit(term, tabId), 1500);
+  bindPtySizeToTerm(term, tabId);
 
   term.onData((data) => {
     void api.writeTerminal(tabId, data);
   });
 
   term.attachCustomKeyEventHandler((ev) => {
+    if (ev.key === "Enter" && ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+      if (ev.type === "keydown") {
+        handleShiftEnter(term, ev, (data) => void api.writeTerminal(tabId, data));
+      }
+      return false;
+    }
     if (ev.type !== "keydown") return true;
     if (
       ev.key === "Escape" &&
@@ -9495,10 +9529,11 @@ els.settingsBoardSize.onchange = () => {
       const saved = await api.setBoardSize(next);
       state.boardSize = normalizeBoardSizeId(saved.boardSize);
       board.setBoardSize(state.boardSize);
-      const dims = BOARD_SIZE_PRESETS[state.boardSize];
+      const dims =
+        state.boardSize === "auto" ? null : BOARD_SIZE_PRESETS[state.boardSize];
       showToast(
         t("settings.boardSizeChanged", {
-          size: `${dims.w}×${dims.h}`,
+          size: dims ? `${dims.w}×${dims.h}` : t("settings.boardSizeAutoShort"),
         }),
         "info"
       );

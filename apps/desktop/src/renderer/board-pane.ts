@@ -70,6 +70,8 @@ export type ClaudeOverflowAction = "send-to" | "worktree";
 
 export type BoardPaneHandlers = {
   onFocus: (focus: BoardFocus) => void;
+  /** "카드 정리" enlarged the board so every card fits. */
+  onBoardSizeAutoGrow?: (size: BoardSizeId) => void;
   /** Open a URL in the system browser (web card fallback). */
   onOpenExternal: (url: string) => void;
   /** Remove any card by id (web cards). */
@@ -731,20 +733,29 @@ const ZOOM_MAX = 4;
 const ZOOM_BTN_STEP = 1.25;
 const GRID_BASE = 24;
 /**
- * Fixed canvas bounds (Figma-style hard edge).
- * Keep modest: a huge painted DOM layer trips Chromium tile memory limits
- * ("tile memory limits exceeded") when zooming with terminal canvases.
- * Size is mutable via setBoardSize (settings presets).
+ * Canvas bounds (Figma-style hard edge). Fixed presets, or "auto" which
+ * grows right/bottom as cards move out (capped at 3xl). Nothing paints the
+ * whole world anymore (links SVG covers only the cards), so big sizes are
+ * cheap; the cap keeps minimap/zoom-out usable.
  */
+export type FixedBoardSizeId = Exclude<BoardSizeId, "auto">;
+
 export const BOARD_SIZE_PRESETS: Record<
-  BoardSizeId,
+  FixedBoardSizeId,
   { w: number; h: number; label: string }
 > = {
   s: { w: 1800, h: 1200, label: "1800×1200" },
   m: { w: 2400, h: 1600, label: "2400×1600" },
   l: { w: 3000, h: 2000, label: "3000×2000" },
   xl: { w: 3600, h: 2400, label: "3600×2400" },
+  "2xl": { w: 4800, h: 3200, label: "4800×3200" },
+  "3xl": { w: 6000, h: 4000, label: "6000×4000" },
 };
+
+/** Smallest → largest; "auto" grows within [s, 3xl]. */
+const FIXED_BOARD_SIZES: FixedBoardSizeId[] = ["s", "m", "l", "xl", "2xl", "3xl"];
+/** Room auto mode keeps past the farthest card edge. */
+const AUTO_BOARD_MARGIN = 320;
 
 const WORLD = {
   x: 0,
@@ -754,10 +765,11 @@ const WORLD = {
 };
 
 export function normalizeBoardSizeId(value: unknown): BoardSizeId {
-  if (value === "s" || value === "m" || value === "l" || value === "xl") {
-    return value;
+  if (value === "auto") return "auto";
+  if (typeof value === "string" && (FIXED_BOARD_SIZES as string[]).includes(value)) {
+    return value as FixedBoardSizeId;
   }
-  return "m";
+  return "auto";
 }
 
 function wheelDeltaY(e: WheelEvent): number {
@@ -948,7 +960,7 @@ export function createBoardPane(
     for (const flush of journalFlushers.values()) flush();
   });
   let camera: BoardCamera = { x: 0, y: 0, zoom: 1 };
-  let boardSizeId: BoardSizeId = "m";
+  let boardSizeId: BoardSizeId = "auto";
   let spaceHeld = false;
   let panning = false;
   /** When true, pan/zoom (trackpad, Space-drag, minimap, shortcuts) are frozen. */
@@ -1530,9 +1542,19 @@ export function createBoardPane(
   }
 
   function updateLinks(): void {
-    linksSvg.setAttribute("width", String(WORLD.w));
-    linksSvg.setAttribute("height", String(WORLD.h));
-    linksSvg.setAttribute("viewBox", `0 0 ${WORLD.w} ${WORLD.h}`);
+    // Only paint where cards (and so links) are — a world-sized SVG layer is
+    // what blew Chromium's tile memory when zooming on big boards.
+    const ext = contentExtents();
+    const pad = 240;
+    const lx = ext ? Math.floor(ext.minX - pad) : 0;
+    const ly = ext ? Math.floor(ext.minY - pad) : 0;
+    const lw = ext ? Math.ceil(ext.maxX - ext.minX + pad * 2) : 1;
+    const lh = ext ? Math.ceil(ext.maxY - ext.minY + pad * 2) : 1;
+    linksSvg.style.left = `${lx}px`;
+    linksSvg.style.top = `${ly}px`;
+    linksSvg.setAttribute("width", String(lw));
+    linksSvg.setAttribute("height", String(lh));
+    linksSvg.setAttribute("viewBox", `${lx} ${ly} ${lw} ${lh}`);
 
     const parts: string[] = [];
     for (const prompt of cards) {
@@ -1744,19 +1766,48 @@ export function createBoardPane(
 
   function clampCardInWorld(card: BoardCard): void {
     const { w, h } = cardSize(card);
+    if (boardSizeId === "auto") growAutoWorld(card.x + w, card.y + h);
     card.x = clamp(card.x, WORLD.x, WORLD.x + WORLD.w - w);
     card.y = clamp(card.y, WORLD.y, WORLD.y + WORLD.h - h);
   }
 
+  /** Auto mode: extend right/bottom so (right, bottom) fits, up to 3xl. */
+  function growAutoWorld(right: number, bottom: number): void {
+    const cap = BOARD_SIZE_PRESETS["3xl"];
+    const w = Math.min(cap.w, Math.max(WORLD.w, Math.ceil(right + AUTO_BOARD_MARGIN)));
+    const h = Math.min(cap.h, Math.max(WORLD.h, Math.ceil(bottom + AUTO_BOARD_MARGIN)));
+    if (w === WORLD.w && h === WORLD.h) return;
+    WORLD.w = w;
+    WORLD.h = h;
+    markMinimapDirty();
+  }
+
+  /** Auto mode size that fits the given extent (or the cards), within [s, 3xl]. */
+  function autoWorldDims(need?: { w: number; h: number }): { w: number; h: number } {
+    const min = BOARD_SIZE_PRESETS.s;
+    const cap = BOARD_SIZE_PRESETS["3xl"];
+    const ext = contentExtents();
+    const needW = need?.w ?? (ext ? ext.maxX + AUTO_BOARD_MARGIN : 0);
+    const needH = need?.h ?? (ext ? ext.maxY + AUTO_BOARD_MARGIN : 0);
+    return {
+      w: Math.min(cap.w, Math.max(min.w, Math.ceil(needW))),
+      h: Math.min(cap.h, Math.max(min.h, Math.ceil(needH))),
+    };
+  }
+
   function applyBoardSize(next: BoardSizeId): void {
     const id = normalizeBoardSizeId(next);
-    const preset = BOARD_SIZE_PRESETS[id];
-    if (WORLD.w === preset.w && WORLD.h === preset.h && boardSizeId === id) {
+    const dims = id === "auto" ? autoWorldDims() : BOARD_SIZE_PRESETS[id];
+    if (WORLD.w === dims.w && WORLD.h === dims.h && boardSizeId === id) {
       return;
     }
     boardSizeId = id;
-    WORLD.w = preset.w;
-    WORLD.h = preset.h;
+    setWorldDims(dims.w, dims.h);
+  }
+
+  function setWorldDims(w: number, h: number): void {
+    WORLD.w = w;
+    WORLD.h = h;
     for (const card of cards) {
       if (!isMinimizedCard(card)) {
         card.w = Math.min(card.w, WORLD.w);
@@ -2084,7 +2135,11 @@ export function createBoardPane(
     layoutOpenTerminals("fit", { keepView: false });
   }
 
-  /** Tidy cards by session: terminal left, linked prompts stacked to the right. */
+  /**
+   * Tidy every card on the board: session clusters (terminal/Claude + prompts
+   * + linked files/web) first, then flows with their inspect panels, then
+   * everything else (memos, unlinked files/web…) in linked groups.
+   */
   function arrangeCards(): void {
     if (cards.length === 0) return;
 
@@ -2095,203 +2150,312 @@ export function createBoardPane(
       }
     }
 
-    const GAP_X = 56;
-    const GAP_Y = 40;
-    const GROUP_GAP_X = 80;
-    const GROUP_GAP_Y = 72;
-    const ORIGIN_X = 80;
-    const ORIGIN_Y = 80;
+    /** Positions every card; returns the space the layout actually needs. */
+    const placeAll = (): { w: number; h: number } => {
+      const GAP_X = 56;
+      const GAP_Y = 40;
+      const GROUP_GAP_X = 80;
+      const GROUP_GAP_Y = 72;
+      const ORIGIN_X = 80;
+      const ORIGIN_Y = 80;
 
-    // Linked cards move together: same-folder terminal↔Claude pairs, plus
-    // artifacts / URL cards attached to a card. Each cluster is laid out as a
-    // block so "정리" never separates what the connector lines tie together.
-    const parent = new Map<string, string>();
-    const find = (id: string): string => {
-      let r = id;
-      while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!;
-      return r;
-    };
-    const union = (a: string, b: string): void => {
-      const ra = find(a);
-      const rb = find(b);
-      if (ra !== rb) parent.set(rb, ra);
-    };
-    const ids = new Set(cards.map((c) => c.id));
-    for (const card of cards) {
-      if (isPtyCard(card)) {
-        for (const partner of findCwdPartners(card)) union(card.id, partner.id);
-      }
-    }
-    for (const card of cards) {
-      if (
-        (card.kind === "artifact" || card.kind === "web") &&
-        card.sourceCardId &&
-        ids.has(card.sourceCardId)
-      ) {
-        union(card.id, card.sourceCardId);
-      }
-    }
-
-    type Unit = {
-      term?: PtyBoardCard;
-      termSize: { w: number; h: number };
-      prompts: PromptCard[];
-      roots: PromptCard[];
-      w: number;
-      h: number;
-    };
-    const placedPrompts = new Set<string>();
-    const unitLayout = (
-      term: PtyBoardCard | undefined,
-      prompts: PromptCard[]
-    ): Unit => {
-      const termSize = term
-        ? term.minimized
-          ? { w: CHIP_W, h: CHIP_H }
-          : { w: term.w, h: term.h }
-        : { w: 0, h: 0 };
-      const roots = prompts.filter((p) => !p.parentId);
-      let stackH = 0;
-      let stackW = 0;
-      for (const root of roots) {
-        const kids = prompts.filter((p) => p.parentId === root.id);
-        const kidsH =
-          kids.length === 0
-            ? 0
-            : kids.reduce((sum, p, i) => sum + p.h + (i > 0 ? GAP_Y : 0), 0);
-        const kidsW = kids.reduce((m, p) => Math.max(m, p.w), 0);
-        const blockH = Math.max(root.h, kidsH || 0);
-        const blockW = root.w + (kids.length ? GAP_X + kidsW : 0);
-        stackH += (stackH > 0 ? GAP_Y : 0) + blockH;
-        stackW = Math.max(stackW, blockW);
-      }
-      const w = termSize.w + (term && roots.length ? GAP_X : 0) + stackW;
-      const h = Math.max(termSize.h, stackH, 1);
-      return { term, termSize, prompts, roots, w, h };
-    };
-    const placeUnit = (u: Unit, x0: number, y: number): void => {
-      let x = x0;
-      if (u.term) {
-        u.term.x = x;
-        u.term.y = y;
-        clampCardInWorld(u.term);
-        x += u.termSize.w + (u.roots.length ? GAP_X : 0);
-      }
-      let py = y;
-      for (const root of u.roots) {
-        root.x = x;
-        root.y = py;
-        clampCardInWorld(root);
-        const kids = u.prompts.filter((p) => p.parentId === root.id);
-        let cy = py;
-        const cx = x + root.w + GAP_X;
-        for (const child of kids) {
-          child.x = cx;
-          child.y = cy;
-          clampCardInWorld(child);
-          cy += child.h + GAP_Y;
-        }
-        const blockH = Math.max(root.h, kids.length ? cy - py - GAP_Y : root.h);
-        py += blockH + GAP_Y;
-      }
-    };
-
-    let colX = ORIGIN_X;
-    let y = ORIGIN_Y;
-    let colW = 0;
-    const placeCluster = (units: Unit[], extras: BoardCard[]): void => {
-      const unitsW = units.reduce((sum, u, i) => sum + u.w + (i > 0 ? GAP_X : 0), 0);
-      const unitsH = units.reduce((m, u) => Math.max(m, u.h), 0);
-      const extraW = extras.reduce((m, e) => Math.max(m, e.w), 0);
-      const extrasH = extras.reduce((sum, e, i) => sum + e.h + (i > 0 ? GAP_Y : 0), 0);
-      const groupW = unitsW + (extras.length ? GAP_X + extraW : 0);
-      const groupH = Math.max(unitsH, extrasH, 1);
-      if (y > ORIGIN_Y && y + groupH > WORLD.y + WORLD.h - 48) {
-        colX += colW + GROUP_GAP_X;
-        y = ORIGIN_Y;
-        colW = 0;
-      }
-      let x = colX;
-      for (const u of units) {
-        placeUnit(u, x, y);
-        x += u.w + GAP_X;
-      }
-      if (extras.length) {
-        const ex = colX + unitsW + GAP_X;
-        let ey = y;
-        for (const e of extras) {
-          e.x = ex;
-          e.y = ey;
-          clampCardInWorld(e);
-          ey += e.h + GAP_Y;
+      // Linked cards move together: same-folder terminal↔Claude pairs, plus
+      // artifacts / URL cards attached to a card. Each cluster is laid out as a
+      // block so "정리" never separates what the connector lines tie together.
+      const parent = new Map<string, string>();
+      const find = (id: string): string => {
+        let r = id;
+        while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!;
+        return r;
+      };
+      const union = (a: string, b: string): void => {
+        const ra = find(a);
+        const rb = find(b);
+        if (ra !== rb) parent.set(rb, ra);
+      };
+      const ids = new Set(cards.map((c) => c.id));
+      for (const card of cards) {
+        if (isPtyCard(card)) {
+          for (const partner of findCwdPartners(card)) union(card.id, partner.id);
         }
       }
-      colW = Math.max(colW, groupW);
-      y += groupH + GROUP_GAP_Y;
-    };
-
-    const promptsFor = (tabId: string): PromptCard[] =>
-      cards.filter(
-        (c): c is PromptCard =>
-          c.kind === "prompt" && c.tabId === tabId && !placedPrompts.has(c.id)
-      );
-
-    // Clusters in board order (first appearance of a member card).
-    const clusterOrder: string[] = [];
-    const clusterPtys = new Map<string, PtyBoardCard[]>();
-    for (const card of cards) {
-      if (!isPtyCard(card)) continue;
-      const root = find(card.id);
-      if (!clusterPtys.has(root)) {
-        clusterPtys.set(root, []);
-        clusterOrder.push(root);
+      for (const card of cards) {
+        if (
+          (card.kind === "artifact" || card.kind === "web") &&
+          card.sourceCardId &&
+          ids.has(card.sourceCardId)
+        ) {
+          union(card.id, card.sourceCardId);
+        }
       }
-      clusterPtys.get(root)!.push(card);
-    }
-    for (const root of clusterOrder) {
-      const ptys = [...clusterPtys.get(root)!].sort((a, b) => {
-        if (a.kind !== b.kind) return a.kind === "terminal" ? -1 : 1;
-        return a.z - b.z;
-      });
-      const units = ptys.map((pty) => {
-        const prompts = promptsFor(pty.tabId);
+
+      type Unit = {
+        term?: PtyBoardCard;
+        termSize: { w: number; h: number };
+        prompts: PromptCard[];
+        roots: PromptCard[];
+        w: number;
+        h: number;
+      };
+      const placedPrompts = new Set<string>();
+      /** Every card given a new position — leftovers are placed at the end. */
+      const placed = new Set<string>();
+      const boxOf = (c: BoardCard): { w: number; h: number } =>
+        "minimized" in c && c.minimized ? { w: CHIP_W, h: CHIP_H } : { w: c.w, h: c.h };
+      const unitLayout = (
+        term: PtyBoardCard | undefined,
+        prompts: PromptCard[]
+      ): Unit => {
+        const termSize = term
+          ? term.minimized
+            ? { w: CHIP_W, h: CHIP_H }
+            : { w: term.w, h: term.h }
+          : { w: 0, h: 0 };
+        const roots = prompts.filter((p) => !p.parentId);
+        let stackH = 0;
+        let stackW = 0;
+        for (const root of roots) {
+          const kids = prompts.filter((p) => p.parentId === root.id);
+          const kidsH =
+            kids.length === 0
+              ? 0
+              : kids.reduce((sum, p, i) => sum + p.h + (i > 0 ? GAP_Y : 0), 0);
+          const kidsW = kids.reduce((m, p) => Math.max(m, p.w), 0);
+          const blockH = Math.max(root.h, kidsH || 0);
+          const blockW = root.w + (kids.length ? GAP_X + kidsW : 0);
+          stackH += (stackH > 0 ? GAP_Y : 0) + blockH;
+          stackW = Math.max(stackW, blockW);
+        }
+        const w = termSize.w + (term && roots.length ? GAP_X : 0) + stackW;
+        const h = Math.max(termSize.h, stackH, 1);
+        return { term, termSize, prompts, roots, w, h };
+      };
+      const placeUnit = (u: Unit, x0: number, y: number): void => {
+        let x = x0;
+        if (u.term) {
+          u.term.x = x;
+          u.term.y = y;
+          clampCardInWorld(u.term);
+          placed.add(u.term.id);
+          x += u.termSize.w + (u.roots.length ? GAP_X : 0);
+        }
+        let py = y;
+        for (const root of u.roots) {
+          root.x = x;
+          root.y = py;
+          clampCardInWorld(root);
+          placed.add(root.id);
+          const kids = u.prompts.filter((p) => p.parentId === root.id);
+          let cy = py;
+          const cx = x + root.w + GAP_X;
+          for (const child of kids) {
+            child.x = cx;
+            child.y = cy;
+            clampCardInWorld(child);
+            placed.add(child.id);
+            cy += child.h + GAP_Y;
+          }
+          const blockH = Math.max(root.h, kids.length ? cy - py - GAP_Y : root.h);
+          py += blockH + GAP_Y;
+        }
+      };
+
+      let colX = ORIGIN_X;
+      let y = ORIGIN_Y;
+      let colW = 0;
+      /** Unclamped extent of the layout — tells whether the board is big enough. */
+      let maxBottom = ORIGIN_Y;
+      let maxRight = ORIGIN_X;
+      const noteExtent = (bottom: number): void => {
+        maxBottom = Math.max(maxBottom, bottom);
+        maxRight = Math.max(maxRight, colX + colW);
+      };
+      const placeCluster = (units: Unit[], extras: BoardCard[]): void => {
+        const unitsW = units.reduce((sum, u, i) => sum + u.w + (i > 0 ? GAP_X : 0), 0);
+        const unitsH = units.reduce((m, u) => Math.max(m, u.h), 0);
+        const extraW = extras.reduce((m, e) => Math.max(m, boxOf(e).w), 0);
+        const extrasH = extras.reduce((sum, e, i) => sum + boxOf(e).h + (i > 0 ? GAP_Y : 0), 0);
+        const groupW = unitsW + (extras.length ? GAP_X + extraW : 0);
+        const groupH = Math.max(unitsH, extrasH, 1);
+        if (y > ORIGIN_Y && y + groupH > WORLD.y + WORLD.h - 48) {
+          colX += colW + GROUP_GAP_X;
+          y = ORIGIN_Y;
+          colW = 0;
+        }
+        let x = colX;
+        for (const u of units) {
+          placeUnit(u, x, y);
+          x += u.w + GAP_X;
+        }
+        if (extras.length) {
+          const ex = colX + unitsW + GAP_X;
+          let ey = y;
+          for (const e of extras) {
+            e.x = ex;
+            e.y = ey;
+            clampCardInWorld(e);
+            placed.add(e.id);
+            ey += boxOf(e).h + GAP_Y;
+          }
+        }
+        colW = Math.max(colW, groupW);
+        noteExtent(y + groupH);
+        y += groupH + GROUP_GAP_Y;
+      };
+
+      const promptsFor = (tabId: string): PromptCard[] =>
+        cards.filter(
+          (c): c is PromptCard =>
+            c.kind === "prompt" && c.tabId === tabId && !placedPrompts.has(c.id)
+        );
+
+      // Clusters in board order (first appearance of a member card).
+      const clusterOrder: string[] = [];
+      const clusterPtys = new Map<string, PtyBoardCard[]>();
+      for (const card of cards) {
+        if (!isPtyCard(card)) continue;
+        const root = find(card.id);
+        if (!clusterPtys.has(root)) {
+          clusterPtys.set(root, []);
+          clusterOrder.push(root);
+        }
+        clusterPtys.get(root)!.push(card);
+      }
+      for (const root of clusterOrder) {
+        const ptys = [...clusterPtys.get(root)!].sort((a, b) => {
+          if (a.kind !== b.kind) return a.kind === "terminal" ? -1 : 1;
+          return a.z - b.z;
+        });
+        const units = ptys.map((pty) => {
+          const prompts = promptsFor(pty.tabId);
+          prompts.forEach((p) => placedPrompts.add(p.id));
+          return unitLayout(pty, prompts);
+        });
+        const extras = cards.filter(
+          (c): c is ArtifactCard | WebCard =>
+            (c.kind === "artifact" || c.kind === "web") &&
+            !!c.sourceCardId &&
+            find(c.id) === root
+        );
+        placeCluster(units, extras);
+      }
+
+      // Prompt groups whose terminal is gone.
+      const ptyTabs = new Set(cards.filter(isPtyCard).map((c) => c.tabId));
+      for (const card of cards) {
+        if (card.kind !== "prompt" || ptyTabs.has(card.tabId)) continue;
+        const prompts = promptsFor(card.tabId);
+        if (prompts.length === 0) continue;
         prompts.forEach((p) => placedPrompts.add(p.id));
-        return unitLayout(pty, prompts);
-      });
-      const extras = cards.filter(
-        (c): c is ArtifactCard | WebCard =>
-          (c.kind === "artifact" || c.kind === "web") &&
-          !!c.sourceCardId &&
-          find(c.id) === root
-      );
-      placeCluster(units, extras);
-    }
-
-    // Prompt groups whose terminal is gone.
-    const ptyTabs = new Set(cards.filter(isPtyCard).map((c) => c.tabId));
-    for (const card of cards) {
-      if (card.kind !== "prompt" || ptyTabs.has(card.tabId)) continue;
-      const prompts = promptsFor(card.tabId);
-      if (prompts.length === 0) continue;
-      prompts.forEach((p) => placedPrompts.add(p.id));
-      ptyTabs.add(card.tabId);
-      placeCluster([unitLayout(undefined, prompts)], []);
-    }
-
-    const flowCards = cards.filter((c): c is FlowCard => c.kind === "flow");
-    for (const flow of flowCards) {
-      const fw = flow.w;
-      const fh = flow.h;
-      if (y > ORIGIN_Y && y + fh > WORLD.y + WORLD.h - 48) {
-        colX += colW + GROUP_GAP_X;
-        y = ORIGIN_Y;
-        colW = 0;
+        ptyTabs.add(card.tabId);
+        placeCluster([unitLayout(undefined, prompts)], []);
       }
-      flow.x = colX;
-      flow.y = y;
-      clampCardInWorld(flow);
-      colW = Math.max(colW, fw);
-      y += fh + GROUP_GAP_Y;
+
+      // Flows, each with its inspect panels stacked to the right.
+      const flowCards = cards.filter((c): c is FlowCard => c.kind === "flow");
+      for (const flow of flowCards) {
+        const inspects = cards.filter(
+          (c): c is FlowInspectCard => c.kind === "flowInspect" && c.flowCardId === flow.id
+        );
+        const { w: fw, h: fh } = boxOf(flow);
+        const inspW = inspects.reduce((m, c) => Math.max(m, boxOf(c).w), 0);
+        const inspH = inspects.reduce((sum, c, i) => sum + boxOf(c).h + (i > 0 ? GAP_Y : 0), 0);
+        const groupH = Math.max(fh, inspH);
+        if (y > ORIGIN_Y && y + groupH > WORLD.y + WORLD.h - 48) {
+          colX += colW + GROUP_GAP_X;
+          y = ORIGIN_Y;
+          colW = 0;
+        }
+        flow.x = colX;
+        flow.y = y;
+        clampCardInWorld(flow);
+        placed.add(flow.id);
+        let iy = y;
+        for (const insp of inspects) {
+          insp.x = colX + fw + GAP_X;
+          insp.y = iy;
+          clampCardInWorld(insp);
+          placed.add(insp.id);
+          iy += boxOf(insp).h + GAP_Y;
+        }
+        colW = Math.max(colW, fw + (inspects.length ? GAP_X + inspW : 0));
+        noteExtent(y + groupH);
+        y += groupH + GROUP_GAP_Y;
+      }
+
+      // Everything not placed yet (memos, files/web not tied to a session,
+      // stray inspect panels…). Linked cards stay together: the first
+      // non-file/web card anchors the group, the rest stack to its right.
+      const leftoverGroups = new Map<string, BoardCard[]>();
+      for (const card of cards) {
+        if (placed.has(card.id) || placedPrompts.has(card.id)) continue;
+        const key = find(card.id);
+        if (!leftoverGroups.has(key)) leftoverGroups.set(key, []);
+        leftoverGroups.get(key)!.push(card);
+      }
+      for (const group of leftoverGroups.values()) {
+        const anchorIdx = Math.max(
+          0,
+          group.findIndex((c) => c.kind !== "artifact" && c.kind !== "web")
+        );
+        const anchor = group[anchorIdx]!;
+        const rest = group.filter((_, i) => i !== anchorIdx);
+        const a = boxOf(anchor);
+        const restW = rest.reduce((m, c) => Math.max(m, boxOf(c).w), 0);
+        const restH = rest.reduce((sum, c, i) => sum + boxOf(c).h + (i > 0 ? GAP_Y : 0), 0);
+        const groupH = Math.max(a.h, restH);
+        if (y > ORIGIN_Y && y + groupH > WORLD.y + WORLD.h - 48) {
+          colX += colW + GROUP_GAP_X;
+          y = ORIGIN_Y;
+          colW = 0;
+        }
+        anchor.x = colX;
+        anchor.y = y;
+        clampCardInWorld(anchor);
+        let ry = y;
+        for (const c of rest) {
+          c.x = colX + a.w + GAP_X;
+          c.y = ry;
+          clampCardInWorld(c);
+          ry += boxOf(c).h + GAP_Y;
+        }
+        colW = Math.max(colW, a.w + (rest.length ? GAP_X + restW : 0));
+        noteExtent(y + groupH);
+        y += groupH + GROUP_GAP_Y;
+      }
+      return { w: maxRight + 48, h: maxBottom + 48 };
+    };
+
+    // Too many cards for this board → clamping would pile them on top of
+    // each other. Try board sizes from small up until the layout fits.
+    if (boardSizeId === "auto") {
+      // Lay out inside the smallest preset box that fits, then shrink/grow
+      // the board to exactly what the layout uses.
+      let need = { w: 0, h: 0 };
+      for (const id of FIXED_BOARD_SIZES) {
+        const p = BOARD_SIZE_PRESETS[id];
+        WORLD.w = p.w;
+        WORLD.h = p.h;
+        need = placeAll();
+        if (need.w <= p.w && need.h <= p.h) break;
+      }
+      const dims = autoWorldDims(need);
+      setWorldDims(dims.w, dims.h);
+    } else {
+      const startSize = boardSizeId;
+      let sizeIdx = Math.max(0, FIXED_BOARD_SIZES.indexOf(boardSizeId));
+      for (;;) {
+        const need = placeAll();
+        if (
+          (need.w <= WORLD.w && need.h <= WORLD.h) ||
+          sizeIdx >= FIXED_BOARD_SIZES.length - 1
+        ) {
+          break;
+        }
+        sizeIdx++;
+        applyBoardSize(FIXED_BOARD_SIZES[sizeIdx]!);
+      }
+      if (boardSizeId !== startSize) handlers.onBoardSizeAutoGrow?.(boardSizeId);
     }
 
     for (const card of cards) {
@@ -6331,6 +6495,12 @@ export function createBoardPane(
         } else if (card.kind === "web") {
           mountCard(card);
         }
+      }
+      // Auto board: size to the restored cards before the camera is clamped.
+      if (boardSizeId === "auto") {
+        const dims = autoWorldDims();
+        WORLD.w = dims.w;
+        WORLD.h = dims.h;
       }
       if (state.camera) {
         camera = {

@@ -146,7 +146,8 @@ export type LocalShellId = "powershell" | "cmd" | "gitbash";
  * Fixed board canvas size presets (3:2).
  * Larger canvases use more GPU tile memory when zooming terminals.
  */
-export type BoardSizeId = "s" | "m" | "l" | "xl";
+/** Fixed canvas presets, or "auto" (grows with the cards, capped at 3xl). */
+export type BoardSizeId = "s" | "m" | "l" | "xl" | "2xl" | "3xl" | "auto";
 
 export interface AppSettings {
   modelId: string;

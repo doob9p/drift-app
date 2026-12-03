@@ -307,7 +307,7 @@ let appSettings: AppSettings = {
   chatMode: "agent",
   locale: "ko",
   localShell: "powershell",
-  boardSize: "m",
+  boardSize: "auto",
   christmasTheme: false,
   christmasSnowAmount: 0.55,
   christmasSnowSpeed: 0.5,
@@ -337,10 +337,18 @@ function normalizeLocalShell(value: unknown): LocalShellId {
 }
 
 function normalizeBoardSize(value: unknown): BoardSizeId {
-  if (value === "s" || value === "m" || value === "l" || value === "xl") {
+  if (
+    value === "s" ||
+    value === "m" ||
+    value === "l" ||
+    value === "xl" ||
+    value === "2xl" ||
+    value === "3xl" ||
+    value === "auto"
+  ) {
     return value;
   }
-  return "m";
+  return "auto";
 }
 
 function localPtyOpts(size?: { cols?: number; rows?: number; cwd?: string }) {
@@ -643,7 +651,7 @@ async function loadSettings(): Promise<AppSettings> {
       chatMode: "agent",
       locale: "ko",
       localShell: "powershell",
-      boardSize: "m",
+      boardSize: "auto",
       christmasTheme: false,
       christmasSnowAmount: 0.55,
       christmasSnowSpeed: 0.5,
@@ -1144,12 +1152,34 @@ function createWindow(): void {
     (_wc, permission) => permission === "media"
   );
 
+  // A reload (dev HMR, Cmd+R in dev, crash) starts a fresh renderer that
+  // restores cards by spawning new PTYs — it can't reattach to the old ones.
+  // Kill them, or every reload leaves the previous Claude/shell running.
+  mainWindow.webContents.on("did-start-navigation", (details) => {
+    if (!details.isMainFrame || details.isSameDocument) return;
+    disposeAllTabs();
+  });
+  mainWindow.webContents.on("render-process-gone", () => {
+    disposeAllTabs();
+  });
+
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
     mainWindow.webContents.openDevTools({ mode: "detach" });
   } else {
     mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
   }
+}
+
+/** Tear down every PTY tab (renderer reload or window close). */
+function disposeAllTabs(): void {
+  for (const [tabId, tab] of tabs) {
+    tab.unsub?.();
+    tab.unsubExit?.();
+    void tab.backend?.dispose();
+    unregisterClaudeByTab(tabId);
+  }
+  tabs.clear();
 }
 
 function emitTabCwd(tabId: string, cwd: string): void {
@@ -4220,11 +4250,7 @@ app.on("before-quit", (e) => {
 });
 
 app.on("window-all-closed", () => {
-  for (const tab of tabs.values()) {
-    tab.unsub?.();
-    void tab.backend?.dispose();
-  }
-  tabs.clear();
+  disposeAllTabs();
   claudeSessions.clear();
   claudeTabToCard.clear();
   claudeHost?.stop();
