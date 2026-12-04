@@ -5914,8 +5914,45 @@ body.is-resizing-editor {
   color: var(--text-2);
 }
 
+.msg-body.md h4.md-h,
+.msg-body.md h5.md-h,
+.msg-body.md h6.md-h {
+  font-size: 0.84rem;
+  color: var(--text-2);
+}
+
 .msg-body.md .md-h:first-child {
   margin-top: 0;
+}
+
+.msg-body.md hr {
+  margin: 0.8rem 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.msg-body.md blockquote {
+  margin: 0.45rem 0 0.65rem;
+  padding: 0.1rem 0 0.1rem 0.7rem;
+  border-left: 3px solid var(--line);
+  color: var(--text-2);
+}
+
+.msg-body.md del {
+  color: var(--text-3);
+}
+
+.msg-body.md .md-list .md-list {
+  margin: 0.15rem 0 0;
+}
+
+.msg-body.md .md-list li > p {
+  margin: 0;
+}
+
+.msg-body.md .md-list input[type="checkbox"] {
+  margin: 0 0.35rem 0 0;
+  vertical-align: middle;
 }
 
 .msg-body.md .md-list {
