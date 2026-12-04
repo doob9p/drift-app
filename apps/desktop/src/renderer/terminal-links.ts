@@ -147,8 +147,27 @@ export function parseTerminalLinkText(raw: string): ParsedTerminalLink | null {
   };
 }
 
+type RowText = {
+  y: number; // 1-based buffer line
+  text: string; // trailing whitespace trimmed
+  cols: number[]; // cell x (0-based) for each UTF-16 unit of text
+  widths: number[];
+  wrapped: boolean; // xterm soft-wrap continuation of the previous row
+};
+
+const MAX_JOIN_ROWS = 6;
+/** A hard-wrapped row must reach within this many cells of the right edge. */
+const EDGE_SLACK = 4;
+const COMPLETE_EXT_RE = new RegExp(
+  String.raw`\.(?:${FILE_EXT}|png|jpe?g|gif|webp|bmp|ico|pdf|mp4|mov|webm|mp3|wav|zip|csv|log)$`,
+  "i"
+);
+
 /**
  * LinkComputer-style match without URL validation, so filesystem paths work.
+ * Paths that wrap onto following rows are joined: both xterm soft wraps and
+ * TUI hard wraps (Claude Code breaks a long path at its own width and indents
+ * the rest on the next line).
  */
 class FilePathLinkProvider implements ILinkProvider {
   constructor(
@@ -156,15 +175,9 @@ class FilePathLinkProvider implements ILinkProvider {
     private readonly activate: (event: MouseEvent, text: string) => void
   ) {}
 
-  provideLinks(
-    bufferLineNumber: number,
-    callback: (links: ILink[] | undefined) => void
-  ): void {
-    const line = this.terminal.buffer.active.getLine(bufferLineNumber - 1);
-    if (!line) {
-      callback(undefined);
-      return;
-    }
+  private readRow(y: number): RowText | null {
+    const line = this.terminal.buffer.active.getLine(y - 1);
+    if (!line) return null;
     // Build the line text cell by cell, remembering which terminal column each
     // UTF-16 unit came from. Wide glyphs (Hangul, CJK, emoji) take 2 cells, so a
     // plain string index would shift the link range left by one per wide char.
@@ -184,6 +197,69 @@ class FilePathLinkProvider implements ILinkProvider {
       text += chars;
     }
     text = text.replace(/\s+$/, "");
+    cols.length = widths.length = text.length;
+    return { y, text, cols, widths, wrapped: line.isWrapped };
+  }
+
+  /**
+   * How many leading chars of `b` to skip when appending it to `a`, or -1 when
+   * `b` doesn't continue a path cut off at the end of `a`.
+   */
+  private continuation(a: RowText, b: RowText): number {
+    if (!a.text || !b.text) return -1;
+    if (b.wrapped) return 0;
+    const lastX = a.cols[a.text.length - 1]! + a.widths[a.text.length - 1]!;
+    if (lastX < this.terminal.cols - EDGE_SLACK) return -1;
+    const tail = a.text.match(/[^\s"'<>]+$/)?.[0];
+    if (!tail || !/[\/\\]/.test(tail)) return -1;
+    const indent = b.text.match(/^\s*/)![0].length;
+    const head = b.text.slice(indent).match(/^[^\s"'<>]+/)?.[0];
+    if (!head) return -1;
+    // Path already looks complete and the next row starts with prose punctuation.
+    if (COMPLETE_EXT_RE.test(tail) && /^[(\[{]/.test(head)) return -1;
+    return indent;
+  }
+
+  provideLinks(
+    bufferLineNumber: number,
+    callback: (links: ILink[] | undefined) => void
+  ): void {
+    const row = this.readRow(bufferLineNumber);
+    if (!row) {
+      callback(undefined);
+      return;
+    }
+    // Collect the run of rows joined to this one.
+    const rows: { row: RowText; skip: number }[] = [{ row, skip: 0 }];
+    for (let i = 0; i < MAX_JOIN_ROWS; i++) {
+      const first = rows[0]!.row;
+      const prev = first.y > 1 ? this.readRow(first.y - 1) : null;
+      const skip = prev ? this.continuation(prev, first) : -1;
+      if (!prev || skip < 0) break;
+      rows[0]!.skip = skip;
+      rows.unshift({ row: prev, skip: 0 });
+    }
+    for (let i = 0; i < MAX_JOIN_ROWS; i++) {
+      const last = rows[rows.length - 1]!.row;
+      const next = this.readRow(last.y + 1);
+      const skip = next ? this.continuation(last, next) : -1;
+      if (!next || skip < 0) break;
+      rows.push({ row: next, skip });
+    }
+
+    let text = "";
+    const ys: number[] = [];
+    const cols: number[] = [];
+    const widths: number[] = [];
+    for (const { row: r, skip } of rows) {
+      text += r.text.slice(skip);
+      for (let i = skip; i < r.text.length; i++) {
+        ys.push(r.y);
+        cols.push(r.cols[i]!);
+        widths.push(r.widths[i]!);
+      }
+    }
+
     const rex = new RegExp(FILE_PATH_REGEX.source, "g");
     const links: ILink[] = [];
     let match: RegExpExecArray | null;
@@ -209,15 +285,16 @@ class FilePathLinkProvider implements ILinkProvider {
       if (endIdx < startIdx || cols[startIdx] == null || cols[endIdx] == null) {
         continue;
       }
+      const startY = ys[startIdx]!;
+      const endY = ys[endIdx]!;
+      // Only report links that touch the requested row.
+      if (endY < bufferLineNumber || startY > bufferLineNumber) continue;
 
       // xterm ranges are 1-based, inclusive, in cells.
-      const startX = cols[startIdx]! + 1;
-      const endX = cols[endIdx]! + widths[endIdx]!;
-
       links.push({
         range: {
-          start: { x: startX, y: bufferLineNumber },
-          end: { x: endX, y: bufferLineNumber },
+          start: { x: cols[startIdx]! + 1, y: startY },
+          end: { x: cols[endIdx]! + widths[endIdx]!, y: endY },
         },
         text: matched,
         activate: this.activate,
