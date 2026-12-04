@@ -68,6 +68,7 @@ import {
   Workflow,
   Upload,
   CircleCheck,
+  TriangleAlert,
   Unlink,
   ArrowLeft,
   ArrowRight,
@@ -192,4 +193,5 @@ export const icons = {
   gamepad: (size = 14) => lucideSvg(Gamepad2, { size }),
   upload: (size = 14) => lucideSvg(Upload, { size }),
   checkCircle: (size = 14) => lucideSvg(CircleCheck, { size }),
+  alert: (size = 14) => lucideSvg(TriangleAlert, { size }),
 };

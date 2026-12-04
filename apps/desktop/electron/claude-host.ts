@@ -155,6 +155,8 @@ export type ClaudeHookPayload = {
   event: string;
   status: ClaudeAgentStatus;
   raw?: unknown;
+  /** Absolute path a successful Edit/Write/MultiEdit/NotebookEdit touched. */
+  editedFile?: string;
 };
 
 export type ClaudeRateWindow = {
@@ -167,6 +169,16 @@ export type ClaudeUsagePayload = {
   fiveHour?: ClaudeRateWindow;
   sevenDay?: ClaudeRateWindow;
   contextPercent?: number | null;
+  /** Session cost so far (statusline `cost.total_cost_usd`). */
+  costUsd?: number;
+  /** Tokens in the current context / the model's window size. */
+  contextTokens?: number;
+  contextSize?: number;
+  linesAdded?: number;
+  linesRemoved?: number;
+  /** Wall time of the session and the part spent waiting on the API. */
+  durationMs?: number;
+  apiDurationMs?: number;
   modelId?: string;
   modelLabel?: string;
   effortLevel?: string;
@@ -272,6 +284,35 @@ function parseStatuslineUsage(
       contextPercent = null;
     }
   }
+  const costObj =
+    root.cost && typeof root.cost === "object"
+      ? (root.cost as Record<string, unknown>)
+      : null;
+  const costRaw = asFiniteNumber(costObj?.total_cost_usd ?? costObj?.totalCostUsd);
+  const costUsd = costRaw != null && costRaw >= 0 ? costRaw : undefined;
+  const nonNeg = (v: unknown): number | undefined => {
+    const n = asFiniteNumber(v);
+    return n != null && n >= 0 ? n : undefined;
+  };
+  const linesAdded = nonNeg(costObj?.total_lines_added);
+  const linesRemoved = nonNeg(costObj?.total_lines_removed);
+  const durationMs = nonNeg(costObj?.total_duration_ms);
+  const apiDurationMs = nonNeg(costObj?.total_api_duration_ms);
+  const contextSize = nonNeg(ctx?.context_window_size);
+  // used_percentage is computed from current_usage input-side tokens.
+  const cur =
+    ctx?.current_usage && typeof ctx.current_usage === "object"
+      ? (ctx.current_usage as Record<string, unknown>)
+      : null;
+  let contextTokens: number | undefined;
+  if (cur) {
+    contextTokens =
+      (nonNeg(cur.input_tokens) ?? 0) +
+      (nonNeg(cur.cache_creation_input_tokens) ?? 0) +
+      (nonNeg(cur.cache_read_input_tokens) ?? 0);
+  } else if (typeof contextPercent === "number" && contextSize) {
+    contextTokens = Math.round((contextPercent / 100) * contextSize);
+  }
   const model =
     root.model && typeof root.model === "object"
       ? (root.model as Record<string, unknown>)
@@ -300,6 +341,7 @@ function parseStatuslineUsage(
     !fiveHour &&
     !sevenDay &&
     contextPercent === undefined &&
+    costUsd === undefined &&
     !modelId &&
     !modelLabel &&
     !effortLevel
@@ -311,6 +353,13 @@ function parseStatuslineUsage(
     fiveHour,
     sevenDay,
     contextPercent,
+    costUsd,
+    contextTokens,
+    contextSize,
+    linesAdded,
+    linesRemoved,
+    durationMs,
+    apiDurationMs,
     modelId,
     modelLabel,
     effortLevel,
@@ -530,6 +579,23 @@ function mapHookToStatus(eventName: string): ClaudeAgentStatus {
   return "running";
 }
 
+const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+
+/** File a PostToolUse edit hook touched, resolved against the hook's cwd. */
+function extractEditedFile(event: string, raw: unknown): string | undefined {
+  if (event !== "PostToolUse" || !raw || typeof raw !== "object") return undefined;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.tool_name !== "string" || !EDIT_TOOLS.has(o.tool_name)) return undefined;
+  const input =
+    o.tool_input && typeof o.tool_input === "object"
+      ? (o.tool_input as Record<string, unknown>)
+      : null;
+  const p = input?.file_path ?? input?.notebook_path;
+  if (typeof p !== "string" || !p.trim()) return undefined;
+  const cwd = typeof o.cwd === "string" && o.cwd ? o.cwd : undefined;
+  return path.isAbsolute(p) ? path.normalize(p) : cwd ? path.resolve(cwd, p) : undefined;
+}
+
 function extractHookEvent(raw: unknown): string {
   if (!raw || typeof raw !== "object") return "unknown";
   const o = raw as Record<string, unknown>;
@@ -631,7 +697,10 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         },
         hooks: {
           PreToolUse: [{ matcher: "*", hooks: hook }],
-          PostToolUse: [{ matcher: "Agent", hooks: hook }],
+          // Edit tools feed the board's same-file conflict warning.
+          PostToolUse: [
+            { matcher: "Agent|Edit|Write|MultiEdit|NotebookEdit", hooks: hook },
+          ],
           PostToolUseFailure: [{ matcher: "Agent", hooks: hook }],
           SubagentStart: [{ hooks: hook }],
           SubagentStop: [{ hooks: hook }],
@@ -714,7 +783,13 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         return;
       }
       lastStatus.set(cardId, status);
-      deps.onHook({ cardId, event, status, raw });
+      deps.onHook({
+        cardId,
+        event,
+        status,
+        raw,
+        editedFile: extractEditedFile(event, raw),
+      });
       sendJson(res, 200, { ok: true });
     } catch (err) {
       sendJson(res, 500, {

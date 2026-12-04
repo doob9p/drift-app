@@ -56,6 +56,7 @@ import {
   type JournalEditorController,
 } from "./journal-editor.js";
 import { askFsText } from "./files-tree.js";
+import { createEditTracker } from "./claude-conflicts.js";
 
 /** Extensible overflow actions on each terminal card (⋯ menu). */
 export type TerminalOverflowAction =
@@ -66,7 +67,7 @@ export type TerminalOverflowAction =
   | "fit-cwd";
 
 /** Overflow actions on Claude cards. */
-export type ClaudeOverflowAction = "send-to" | "worktree";
+export type ClaudeOverflowAction = "worktree";
 
 /** 수신함 지시서 끌어 놓기용 dataTransfer 형식 (값 = 지시서 id) */
 export const INBOX_DND_TYPE = "application/x-drift-inbox";
@@ -124,10 +125,12 @@ export type BoardPaneHandlers = {
   /** `/model <id>` — alias or full model id. */
   onClaudeSetModel: (cardId: string, model: string) => void;
   onClaudeSetEffort: (cardId: string, effort: ClaudeEffortLevel) => void;
-  /** Project chip / cwd → highlight in Projects rail. */
-  onClaudeRevealProject?: (cardId: string) => void;
   /** Drop / file-picker → insert absolute paths into the Claude prompt. */
   onClaudeInsertFiles?: (cardId: string, files: File[]) => void;
+  /** Usage popover: run `/compact` in the card. */
+  onClaudeCompact?: (cardId: string) => void;
+  /** Usage popover: open a file the session edited. */
+  onClaudeOpenFile?: (cardId: string, path: string) => void;
   /** 수신함 목록에서 끌어 온 지시서를 놓음. run = ⌘ 누른 채 놓음 */
   onClaudeDropInbox?: (cardId: string, entryId: string, run: boolean) => void;
   onFlowRun: (cardId: string) => void;
@@ -589,6 +592,14 @@ export type BoardPane = {
   raiseElement: (el: HTMLElement) => void;
   /** Unlock view, focus, bring forward, and center the camera on a card. */
   focusCard: (cardId: string) => void;
+  /**
+   * Record a file a Claude card edited. Returns the other cards' titles when
+   * this is a new same-file conflict (for a one-time toast), else null.
+   */
+  noteClaudeEdit: (
+    cardId: string,
+    file: string
+  ) => { file: string; otherIds: string[]; otherTitles: string[] } | null;
   setMinimized: (cardId: string, minimized: boolean) => void;
   findCard: (cardId: string) => BoardCard | undefined;
   removeCard: (cardId: string) => void;
@@ -985,10 +996,19 @@ export function createBoardPane(
   const UNSEEN = ["is-unseen-done", "is-unseen-error", "is-unseen-waiting"];
   let persistTimer: number | null = null;
   let overflowMenuEl: HTMLDivElement | null = null;
+  /** Chip a card chrome menu hangs from; the menu follows it when the board moves. */
+  let chromeMenuAnchor: HTMLElement | null = null;
+  const editTracker = createEditTracker();
+  /** "file|otherId" pairs already announced, so each conflict toasts once. */
+  const announcedConflicts = new Set<string>();
+  /** Every file each Claude card edited while Drift was running, newest last. */
+  const claudeEditedFiles = new Map<string, Map<string, string>>();
 
   function closeTerminalOverflowMenu(): void {
     overflowMenuEl?.remove();
     overflowMenuEl = null;
+    chromeMenuAnchor?.setAttribute("aria-expanded", "false");
+    chromeMenuAnchor = null;
     document.querySelectorAll(".claude-picker-flyout").forEach((n) => n.remove());
     document.removeEventListener("pointerdown", onOverflowOutside, true);
     document.removeEventListener("keydown", onOverflowKeydown, true);
@@ -1003,7 +1023,9 @@ export function createBoardPane(
       t instanceof Element &&
       (t.closest(".board-card-more") ||
         t.closest("[data-claude-mode]") ||
-        t.closest("[data-claude-model]"))
+        t.closest("[data-claude-model]") ||
+        t.closest("[data-claude-conflict]") ||
+        t.closest("[data-claude-usage]"))
     ) {
       return;
     }
@@ -1875,6 +1897,9 @@ export function createBoardPane(
       if (card.kind === "claude" && card.agentStatus === "running") {
         node.classList.add("is-running");
       }
+      if (cardEls.get(card.id)?.classList.contains("has-conflict")) {
+        node.classList.add("has-conflict");
+      }
       node.style.left = `${ox + (card.x - WORLD.x) * scale}px`;
       node.style.top = `${oy + (card.y - WORLD.y) * scale}px`;
       node.style.width = `${Math.max(3, w * scale)}px`;
@@ -1938,6 +1963,17 @@ export function createBoardPane(
     grid.style.backgroundPosition = `${camera.x}px ${camera.y}px`;
 
     zoomLabel.textContent = `${Math.round(camera.zoom * 100)}%`;
+    if (overflowMenuEl && chromeMenuAnchor?.isConnected) {
+      // A chip panned out of the board (under the sidebar or off-screen)
+      // takes its menu with it instead of leaving it floating over other UI.
+      const a = chromeMenuAnchor.getBoundingClientRect();
+      const v = viewport.getBoundingClientRect();
+      if (a.left < v.left || a.right > v.right || a.top < v.top || a.bottom > v.bottom) {
+        closeTerminalOverflowMenu();
+      } else {
+        placeClaudeChromeMenu(chromeMenuAnchor, overflowMenuEl);
+      }
+    }
     updateMinimap();
     if (persist) schedulePersist();
   }
@@ -3189,23 +3225,233 @@ export function createBoardPane(
     badge.textContent = label;
   }
 
+  function formatUsd(n: number): string {
+    return `$${n < 10 ? n.toFixed(2) : n < 100 ? n.toFixed(1) : Math.round(n)}`;
+  }
+
   function syncClaudeUsageUi(card: ClaudeCard): void {
     const el = cardEls.get(card.id);
     if (!el) return;
     const wrap = el.querySelector("[data-claude-usage]") as HTMLElement | null;
     if (!wrap) return;
-    // Plan limits live in the top strip. Cards only show this session's context %.
+    // Plan limits live in the top strip. Cards show this session's context
+    // fill as a gauge and what the session has cost so far.
     const ctx = card.usage?.contextPercent;
-    if (typeof ctx !== "number") {
+    const cost = card.usage?.costUsd;
+    const hasCtx = typeof ctx === "number";
+    const hasCost = typeof cost === "number" && cost > 0;
+    if (!hasCtx && !hasCost) {
       wrap.classList.add("is-hidden");
       wrap.replaceChildren();
       wrap.removeAttribute("title");
       return;
     }
-    const used = Math.round(ctx);
+    const tips: string[] = [];
+    let html = "";
+    if (hasCtx) {
+      const used = Math.round(ctx);
+      const level = used >= 90 ? " is-crit" : used >= 75 ? " is-warn" : "";
+      html += `<span class="claude-usage-chip is-ctx${level}" data-kind="ctx"><span class="claude-ctx-gauge" aria-hidden="true"><span style="width:${used}%"></span></span><span class="claude-usage-val">${used}%</span></span>`;
+      tips.push(t("claude.usage.contextTip", { used: String(used) }));
+    }
+    if (hasCost) {
+      html += `<span class="claude-usage-chip is-cost" data-kind="cost"><span class="claude-usage-val">${formatUsd(cost)}</span></span>`;
+      tips.push(t("claude.usage.costTip", { cost: formatUsd(cost) }));
+    }
     wrap.classList.remove("is-hidden");
-    wrap.innerHTML = `<span class="claude-usage-chip is-ctx" data-kind="ctx"><span class="claude-usage-label">${t("claude.usage.context")}</span><span class="claude-usage-val">${used}%</span></span>`;
-    wrap.title = t("claude.usage.contextTip", { used: String(used) });
+    wrap.innerHTML = html;
+    wrap.title = tips.join(" · ");
+  }
+
+  function claudeTitleOf(cardId: string): string {
+    const c = cards.find((x) => x.id === cardId);
+    return c && c.kind === "claude" ? c.title : cardId;
+  }
+
+  function syncClaudeConflictUi(card: ClaudeCard): void {
+    const el = cardEls.get(card.id);
+    if (!el) return;
+    const chip = el.querySelector("[data-claude-conflict]") as HTMLElement | null;
+    if (!chip) return;
+    const conflicts = editTracker.conflictsFor(card.id);
+    el.classList.toggle("has-conflict", conflicts.length > 0);
+    minimapWorld
+      .querySelector(`[data-card-id="${CSS.escape(card.id)}"]`)
+      ?.classList.toggle("has-conflict", conflicts.length > 0);
+    if (!conflicts.length) {
+      chip.classList.add("is-hidden");
+      chip.removeAttribute("title");
+      return;
+    }
+    chip.classList.remove("is-hidden");
+    const count = chip.querySelector("[data-claude-conflict-count]");
+    if (count) count.textContent = String(conflicts.length);
+    chip.title = conflicts
+      .map(
+        (c) =>
+          `${basenamePath(c.file)} ← ${c.others.map(claudeTitleOf).join(", ")}`
+      )
+      .join("\n");
+  }
+
+  function syncAllClaudeConflicts(): void {
+    for (const c of cards) if (c.kind === "claude") syncClaudeConflictUi(c);
+  }
+
+  window.setInterval(() => {
+    if (editTracker.prune()) syncAllClaudeConflicts();
+  }, 60_000);
+
+  function openClaudeConflictMenu(anchor: HTMLElement, card: ClaudeCard): void {
+    closeTerminalOverflowMenu();
+    const conflicts = editTracker.conflictsFor(card.id);
+    if (!conflicts.length) return;
+    const esc = (v: string) =>
+      v.replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`);
+    const menu = document.createElement("div");
+    menu.className = "board-overflow-menu claude-chrome-menu claude-conflict-menu";
+    menu.setAttribute("role", "menu");
+    menu.innerHTML = conflicts
+      .flatMap((c) =>
+        c.others.map(
+          (other) => `
+      <button type="button" class="board-overflow-item" role="menuitem" data-conflict-card="${esc(other)}" title="${esc(c.file)}">
+        <span class="board-overflow-label">${esc(basenamePath(c.file))}</span>
+        <span class="claude-conflict-peer">${esc(claudeTitleOf(other))}</span>
+      </button>`
+        )
+      )
+      .join("");
+    document.body.append(menu);
+    overflowMenuEl = menu;
+    placeClaudeChromeMenu(anchor, menu);
+    menu.addEventListener("click", (e) => {
+      const btn = (e.target as HTMLElement).closest(
+        "[data-conflict-card]"
+      ) as HTMLElement | null;
+      const target = btn?.dataset.conflictCard;
+      if (!target) return;
+      closeTerminalOverflowMenu();
+      focusCard(target);
+    });
+    document.addEventListener("pointerdown", onOverflowOutside, true);
+    document.addEventListener("keydown", onOverflowKeydown, true);
+  }
+
+  function formatTokens(n: number): string {
+    if (n >= 1_000_000) return `${+(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
+    if (n >= 1000) return `${+(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k`;
+    return String(Math.round(n));
+  }
+
+  function formatDuration(ms: number): string {
+    const sec = Math.round(ms / 1000);
+    if (sec < 60) return t("claude.usage.durS", { n: String(sec) });
+    const min = Math.round(sec / 60);
+    if (min < 60) return t("claude.usage.durM", { n: String(min) });
+    return t("claude.usage.durHM", {
+      h: String(Math.floor(min / 60)),
+      m: String(min % 60),
+    });
+  }
+
+  function openClaudeUsagePopover(anchor: HTMLElement, card: ClaudeCard): void {
+    closeTerminalOverflowMenu();
+    const u = card.usage;
+    if (!u) return;
+    const esc = (v: string) =>
+      v.replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`);
+    const parts: string[] = [];
+
+    const ctx = u.contextPercent;
+    if (typeof ctx === "number") {
+      const used = Math.round(ctx);
+      const level = used >= 90 ? " is-crit" : used >= 75 ? " is-warn" : "";
+      const tokens =
+        u.contextTokens != null && u.contextSize
+          ? t("claude.usage.tokens", {
+              used: formatTokens(u.contextTokens),
+              size: formatTokens(u.contextSize),
+            })
+          : `${used}%`;
+      parts.push(`
+        <div class="cup-ctx${level}">
+          <div class="cup-line"><span class="cup-k">${t("claude.usage.popContext")}</span><span class="cup-v">${esc(tokens)}</span></div>
+          <div class="cup-gauge" aria-hidden="true"><span style="width:${used}%"></span></div>
+          ${used >= 75 ? `<button type="button" class="cup-compact" data-cup-compact>/compact</button>` : ""}
+        </div>`);
+    }
+
+    const stats: string[] = [];
+    if (u.linesAdded != null || u.linesRemoved != null) {
+      stats.push(
+        `<span class="cup-k">${t("claude.usage.lines")}</span><span class="cup-v"><span class="cup-add">+${u.linesAdded ?? 0}</span> <span class="cup-del">−${u.linesRemoved ?? 0}</span></span>`
+      );
+    }
+    if (typeof u.costUsd === "number" && u.costUsd > 0) {
+      stats.push(
+        `<span class="cup-k">${t("claude.usage.cost")}</span><span class="cup-v">${formatUsd(u.costUsd)}</span>`
+      );
+    }
+    if (u.durationMs != null) {
+      const api =
+        u.apiDurationMs
+          ? ` <span class="cup-sub">${t("claude.usage.apiTime", { t: formatDuration(u.apiDurationMs) })}</span>`
+          : "";
+      stats.push(
+        `<span class="cup-k">${t("claude.usage.time")}</span><span class="cup-v">${formatDuration(u.durationMs)}${api}</span>`
+      );
+    }
+    if (stats.length) parts.push(`<div class="cup-stats">${stats.join("")}</div>`);
+
+    const edited = [...(claudeEditedFiles.get(card.id)?.values() ?? [])].reverse();
+    if (edited.length) {
+      const conflicted = new Set(
+        editTracker.conflictsFor(card.id).map((c) => c.file)
+      );
+      const root = card.cwd.replace(/\\/g, "/").replace(/\/$/, "") + "/";
+      const shown = edited.slice(0, 30);
+      parts.push(`
+        <div class="cup-files">
+          <div class="cup-head">${t("claude.usage.files")} <span class="cup-sub">${edited.length}</span></div>
+          ${shown
+            .map((f) => {
+              const norm = f.replace(/\\/g, "/");
+              const rel = norm.startsWith(root) ? norm.slice(root.length) : norm;
+              const slash = rel.lastIndexOf("/");
+              const name = slash >= 0 ? rel.slice(slash + 1) : rel;
+              const dir = slash >= 0 ? rel.slice(0, slash) : "";
+              return `<button type="button" class="cup-file${conflicted.has(f) ? " is-conflict" : ""}" data-cup-file="${esc(f)}" title="${esc(f)}"><span class="cup-file-name">${esc(name)}</span><span class="cup-file-dir">${esc(dir)}</span></button>`;
+            })
+            .join("")}
+          ${edited.length > shown.length ? `<div class="cup-sub cup-more">+${edited.length - shown.length}</div>` : ""}
+        </div>`);
+    }
+    if (!parts.length) return;
+
+    const menu = document.createElement("div");
+    menu.className = "board-overflow-menu claude-chrome-menu claude-usage-pop";
+    menu.setAttribute("role", "dialog");
+    menu.innerHTML = parts.join("");
+    document.body.append(menu);
+    overflowMenuEl = menu;
+    placeClaudeChromeMenu(anchor, menu);
+    menu.addEventListener("click", (e) => {
+      const target = e.target as HTMLElement;
+      if (target.closest("[data-cup-compact]")) {
+        closeTerminalOverflowMenu();
+        handlers.onClaudeCompact?.(card.id);
+        return;
+      }
+      const file = (target.closest("[data-cup-file]") as HTMLElement | null)
+        ?.dataset.cupFile;
+      if (file) {
+        closeTerminalOverflowMenu();
+        handlers.onClaudeOpenFile?.(card.id, file);
+      }
+    });
+    document.addEventListener("pointerdown", onOverflowOutside, true);
+    document.addEventListener("keydown", onOverflowKeydown, true);
   }
 
   function syncClaudeChromeUi(card: ClaudeCard): void {
@@ -3236,13 +3482,17 @@ export function createBoardPane(
   }
 
   function placeClaudeChromeMenu(anchor: HTMLElement, menu: HTMLElement): void {
+    chromeMenuAnchor = anchor;
+    anchor.setAttribute("aria-expanded", "true");
     const rect = anchor.getBoundingClientRect();
+    // Stay inside the board area so menus never cover the sidebar.
+    const v = viewport.getBoundingClientRect();
     const mw = menu.offsetWidth;
     const mh = menu.offsetHeight;
     let left = rect.left;
     let top = rect.top - mh - 4;
-    left = Math.max(8, Math.min(left, window.innerWidth - mw - 8));
-    if (top < 8) top = Math.min(window.innerHeight - mh - 8, rect.bottom + 4);
+    left = Math.max(v.left + 8, Math.min(left, v.right - mw - 8));
+    if (top < v.top + 8) top = Math.min(v.bottom - mh - 8, rect.bottom + 4);
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
   }
@@ -3469,10 +3719,6 @@ export function createBoardPane(
       <button type="button" class="board-overflow-item" role="menuitem" data-action="worktree">
         <span class="board-overflow-ico" aria-hidden="true">${icons.gitBranch(14)}</span>
         <span class="board-overflow-label">${t("claude.worktree")}</span>
-      </button>
-      <button type="button" class="board-overflow-item" role="menuitem" data-action="send-to">
-        <span class="board-overflow-ico" aria-hidden="true">${icons.bot(14)}</span>
-        <span class="board-overflow-label">${t("claude.sendTo")}</span>
       </button>`;
     document.body.append(menu);
     overflowMenuEl = menu;
@@ -3512,18 +3758,6 @@ export function createBoardPane(
     document.addEventListener("keydown", onOverflowKeydown, true);
   }
 
-  function syncClaudeProjectChip(card: ClaudeCard): void {
-    const el = cardEls.get(card.id);
-    if (!el) return;
-    const chip = el.querySelector(
-      "[data-claude-project]"
-    ) as HTMLElement | null;
-    if (!chip) return;
-    const name = shortPathLabel(card.cwd);
-    chip.textContent = name;
-    chip.title = `${t("claude.projectChipTip")}: ${card.cwd}`;
-  }
-
   function buildClaudeCard(card: ClaudeCard): HTMLElement {
     const el = document.createElement("article");
     el.className = "board-card board-card-claude";
@@ -3534,9 +3768,9 @@ export function createBoardPane(
       <header class="board-card-head">
         <span class="board-card-ico board-card-ico-claude" aria-hidden="true">${icons.bot(13)}</span>
         <span class="board-card-title"></span>
-        <button type="button" class="claude-project-chip" data-claude-project title="${t("claude.projectChipTip")}"></button>
         <span class="board-card-cwd" data-claude-cwd></span>
-        <span class="claude-usage" data-claude-usage aria-live="polite"></span>
+        <button type="button" class="claude-conflict-chip is-hidden" data-claude-conflict aria-haspopup="menu">${icons.alert(11)}<span data-claude-conflict-count></span></button>
+        <span class="claude-usage" data-claude-usage role="button" aria-haspopup="dialog" aria-live="polite"></span>
         <span class="board-card-status is-hidden" data-claude-status data-status="idle"></span>
         <div class="board-card-actions">
           <button type="button" class="icon ghost board-card-more" data-i18n-title="board.menu.more" title="${t("board.menu.more")}" aria-label="${t("board.menu.more")}" aria-haspopup="menu">${icons.more(13)}</button>
@@ -3572,18 +3806,7 @@ export function createBoardPane(
     cwdEl.title = card.cwd;
     syncClaudeUsageUi(card);
     syncClaudeChromeUi(card);
-    syncClaudeProjectChip(card);
-    el.querySelector("[data-claude-project]")!.addEventListener(
-      "pointerdown",
-      (e) => {
-        const pe = e as PointerEvent;
-        if (spaceHeld || pe.button !== 0) return;
-        pe.preventDefault();
-        pe.stopPropagation();
-        setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
-        handlers.onClaudeRevealProject?.(card.id);
-      }
-    );
+    syncClaudeConflictUi(card);
 
     // File paths → Claude prompt (DnD + paperclip picker).
     const body = el.querySelector(".board-card-body") as HTMLElement;
@@ -3654,7 +3877,7 @@ export function createBoardPane(
       // Chrome chips handle their own pointerdown (stopPropagation).
       if (
         (e.target as HTMLElement).closest(
-          "[data-claude-chrome], .board-card-more, [data-cwd-gather], [data-claude-project]"
+          "[data-claude-chrome], .board-card-more, [data-cwd-gather], [data-claude-conflict], [data-claude-usage]"
         )
       ) {
         return;
@@ -3698,6 +3921,20 @@ export function createBoardPane(
       (e) =>
         onChromePointerDown(e as PointerEvent, (btn, live) =>
           openClaudeModelMenu(btn, live)
+        )
+    );
+    el.querySelector("[data-claude-conflict]")!.addEventListener(
+      "pointerdown",
+      (e) =>
+        onChromePointerDown(e as PointerEvent, (btn, live) =>
+          openClaudeConflictMenu(btn, live)
+        )
+    );
+    el.querySelector("[data-claude-usage]")!.addEventListener(
+      "pointerdown",
+      (e) =>
+        onChromePointerDown(e as PointerEvent, (btn, live) =>
+          openClaudeUsagePopover(btn, live)
         )
     );
     el.querySelector(".board-card-more")!.addEventListener(
@@ -5764,7 +6001,6 @@ export function createBoardPane(
             cwdEl.title = cwd;
           }
           syncClaudeStatusBadge(card);
-          syncClaudeProjectChip(card);
         }
         markMinimapDirty();
       }
@@ -5800,7 +6036,6 @@ export function createBoardPane(
             cwdEl.textContent = shortPathLabel(patch.cwd);
             cwdEl.title = patch.cwd;
           }
-          syncClaudeProjectChip(card);
         }
         if (patch.agentStatus) syncClaudeStatusBadge(card);
       }
@@ -5832,13 +6067,14 @@ export function createBoardPane(
         (c): c is ClaudeCard => c.kind === "claude" && c.id === cardId
       );
       if (!card) return;
+      // Fields a tick doesn't carry keep their last value.
+      const defined = Object.fromEntries(
+        Object.entries(usage).filter(([, v]) => v !== undefined)
+      ) as Partial<ClaudeUsageSnapshot>;
       card.usage = {
         ...card.usage,
-        ...usage,
-        // Keep prior model/effort if this tick only carried rate limits.
-        modelId: usage.modelId ?? card.usage?.modelId,
-        modelLabel: usage.modelLabel ?? card.usage?.modelLabel,
-        effortLevel: usage.effortLevel ?? card.usage?.effortLevel,
+        ...defined,
+        updatedAt: usage.updatedAt,
       };
       if (usage.effortLevel) {
         card.effortLevel = usage.effortLevel as ClaudeEffortLevel;
@@ -6641,6 +6877,34 @@ export function createBoardPane(
       el.style.zIndex = String(nextZ());
     },
     focusCard,
+    noteClaudeEdit(cardId, file) {
+      const card = cards.find(
+        (c): c is ClaudeCard => c.kind === "claude" && c.id === cardId
+      );
+      if (!card) return null;
+      let mine = claudeEditedFiles.get(cardId);
+      if (!mine) claudeEditedFiles.set(cardId, (mine = new Map()));
+      const fileKey = file.replace(/\\/g, "/").toLowerCase();
+      mine.delete(fileKey); // re-insert so the newest edit sorts last
+      mine.set(fileKey, file);
+      // Only live Claude cards count as peers.
+      const others = editTracker
+        .record(cardId, file)
+        .filter((id) => cards.some((c) => c.kind === "claude" && c.id === id));
+      syncClaudeConflictUi(card);
+      for (const id of others) {
+        const peer = cards.find((c) => c.id === id);
+        if (peer?.kind === "claude") syncClaudeConflictUi(peer);
+      }
+      const fresh = others.filter((id) => {
+        const key = [cardId, id].sort().join("|") + "|" + file;
+        if (announcedConflicts.has(key)) return false;
+        announcedConflicts.add(key);
+        return true;
+      });
+      if (!fresh.length) return null;
+      return { file, otherIds: fresh, otherTitles: fresh.map(claudeTitleOf) };
+    },
     setMinimized(cardId, minimized) {
       const card = cards.find((c) => c.id === cardId);
       if (!card) return;
@@ -6760,6 +7024,13 @@ export function createBoardPane(
       }
       cards = cards.filter((c) => !removeIds.includes(c.id));
       for (const id of removeIds) removeCardEl(id);
+      for (const id of removeIds) {
+        claudeEditedFiles.delete(id);
+        for (const peerId of editTracker.forget(id)) {
+          const peer = cards.find((c) => c.id === peerId);
+          if (peer?.kind === "claude") syncClaudeConflictUi(peer);
+        }
+      }
       if (focus && removeIds.includes(focus.cardId)) {
         const next = cards[0];
         if (!next) {

@@ -58,6 +58,14 @@ export type ClaudeUsageSnapshot = {
   sevenDay?: ClaudeRateWindow;
   /** Context window fill for the current session (0–100). */
   contextPercent?: number | null;
+  /** Session cost so far (statusline `cost.total_cost_usd`). */
+  costUsd?: number;
+  contextTokens?: number;
+  contextSize?: number;
+  linesAdded?: number;
+  linesRemoved?: number;
+  durationMs?: number;
+  apiDurationMs?: number;
   /** From statusline `model.id` / `model.display_name`. */
   modelId?: string;
   modelLabel?: string;

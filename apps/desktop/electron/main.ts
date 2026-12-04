@@ -2351,19 +2351,6 @@ function registerIpc(): void {
     }
   );
 
-  ipcMain.handle("claude:list-sessions", async () => {
-    return {
-      sessions: [...claudeSessions.values()].map((s) => ({
-        cardId: s.cardId,
-        tabId: s.tabId,
-        title: s.title,
-        cwd: s.cwd,
-        sessionId: s.sessionId,
-        status: s.status,
-      })),
-    };
-  });
-
   ipcMain.handle(
     "claude:list-projects",
     async (_e, payload?: { extraCwds?: string[] }) => {
@@ -2520,30 +2507,6 @@ function registerIpc(): void {
         return { error: "Path is required" };
       }
       return removeWorktree(worktreePath.trim());
-    }
-  );
-
-  ipcMain.handle(
-    "claude:send-to-session",
-    async (
-      _e,
-      payload: { fromCardId?: string; toCardId: string; message: string }
-    ) => {
-      const message = typeof payload.message === "string" ? payload.message : "";
-      if (!message.trim()) return { error: "empty message" };
-      const target = claudeSessions.get(payload.toCardId);
-      if (!target) return { error: "Session not found" };
-      if (
-        payload.fromCardId &&
-        payload.fromCardId === target.cardId
-      ) {
-        return { error: "Cannot send to the same session" };
-      }
-      const paste = `\x1b[200~${message}\x1b[201~\r`;
-      const tab = tabs.get(target.tabId);
-      if (!tab?.backend) return { error: "Target session PTY is not available" };
-      tab.backend.write(paste);
-      return { ok: true as const };
     }
   );
 

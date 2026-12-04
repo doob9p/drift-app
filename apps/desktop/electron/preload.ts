@@ -89,16 +89,6 @@ export type DesktopApi = {
     title?: string;
     status?: "idle" | "running" | "waiting" | "done" | "error";
   }) => Promise<{ ok: boolean }>;
-  listClaudeSessions: () => Promise<{
-    sessions: Array<{
-      cardId: string;
-      tabId: string;
-      title: string;
-      cwd: string;
-      sessionId: string;
-      status: string;
-    }>;
-  }>;
   listClaudeProjects: (input?: { extraCwds?: string[] }) => Promise<{
     folders: Array<{
       path: string;
@@ -180,17 +170,13 @@ export type DesktopApi = {
   removeWorktree: (
     worktreePath: string
   ) => Promise<{ ok: true } | { error: string }>;
-  sendToClaudeSession: (input: {
-    fromCardId?: string;
-    toCardId: string;
-    message: string;
-  }) => Promise<{ ok: true } | { error: string }>;
   onClaudeHook: (
     cb: (payload: {
       cardId: string;
       event: string;
       status: "idle" | "running" | "waiting" | "done" | "error";
       raw?: unknown;
+      editedFile?: string;
     }) => void
   ) => () => void;
   getClaudeUsageCache: () => Promise<{
@@ -204,6 +190,13 @@ export type DesktopApi = {
       fiveHour?: { usedPercent: number; resetsAt?: number };
       sevenDay?: { usedPercent: number; resetsAt?: number };
       contextPercent?: number | null;
+      costUsd?: number;
+      contextTokens?: number;
+      contextSize?: number;
+      linesAdded?: number;
+      linesRemoved?: number;
+      durationMs?: number;
+      apiDurationMs?: number;
       modelId?: string;
       modelLabel?: string;
       effortLevel?: string;
@@ -934,7 +927,6 @@ const api: DesktopApi = {
   openClaude: (input) => ipcRenderer.invoke("claude:open", input),
   updateClaudeSession: (input) =>
     ipcRenderer.invoke("claude:update-session", input),
-  listClaudeSessions: () => ipcRenderer.invoke("claude:list-sessions"),
   listClaudeProjects: (input) =>
     ipcRenderer.invoke("claude:list-projects", input ?? {}),
   listClaudeTranscripts: () => ipcRenderer.invoke("claude:list-transcripts"),
@@ -957,8 +949,6 @@ const api: DesktopApi = {
   addWorktree: (input) => ipcRenderer.invoke("git:worktree-add", input),
   removeWorktree: (worktreePath) =>
     ipcRenderer.invoke("git:worktree-remove", worktreePath),
-  sendToClaudeSession: (input) =>
-    ipcRenderer.invoke("claude:send-to-session", input),
   onClaudeHook: (cb) => {
     const listener = (
       _e: Electron.IpcRendererEvent,
@@ -967,6 +957,7 @@ const api: DesktopApi = {
         event: string;
         status: "idle" | "running" | "waiting" | "done" | "error";
         raw?: unknown;
+        editedFile?: string;
       }
     ) => cb(payload);
     ipcRenderer.on("claude:hook", listener);
@@ -981,6 +972,13 @@ const api: DesktopApi = {
         fiveHour?: { usedPercent: number; resetsAt?: number };
         sevenDay?: { usedPercent: number; resetsAt?: number };
         contextPercent?: number | null;
+        costUsd?: number;
+        contextTokens?: number;
+        contextSize?: number;
+        linesAdded?: number;
+        linesRemoved?: number;
+        durationMs?: number;
+        apiDurationMs?: number;
         modelId?: string;
         modelLabel?: string;
         effortLevel?: string;

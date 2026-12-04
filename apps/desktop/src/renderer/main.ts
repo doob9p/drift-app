@@ -4213,14 +4213,22 @@ board = createBoardPane(els.boardStage, {
   onClaudeSetEffort(cardId, effort) {
     void setClaudeEffort(cardId, effort);
   },
-  onClaudeRevealProject(cardId) {
-    const card = board.findCard(cardId);
-    if (!card || card.kind !== "claude") return;
-    setNav("projects");
-    projectsRail?.highlightPath(card.cwd);
-  },
   onClaudeInsertFiles(cardId, files) {
     void insertPathsIntoClaude(cardId, files);
+  },
+  onClaudeCompact(cardId) {
+    const card = board.findCard(cardId);
+    if (!card || card.kind !== "claude") return;
+    void focusClaudeTab(card.tabId).then(() =>
+      api.writeTerminal(card.tabId, "\x15/compact\r")
+    );
+  },
+  onClaudeOpenFile(_cardId, filePath) {
+    void editorPane.openLocal(filePath).then((result) => {
+      if (!result.ok && result.error === "too_large") {
+        void openLargeFileInPager("local", filePath);
+      }
+    });
   },
   onClaudeDropInbox(cardId, entryId, run) {
     void inboxPane?.dropOnCard(entryId, cardId, run);
@@ -7895,53 +7903,7 @@ async function handleClaudeOverflowAction(
   if (action === "worktree") {
     setNav("projects");
     await projectsRail?.openWorktreeForCwd(from.cwd);
-    return;
   }
-  if (action !== "send-to") return;
-  const { sessions } = await api.listClaudeSessions();
-  const peers = sessions.filter((s) => s.cardId !== cardId);
-  if (peers.length === 0) {
-    showToast(t("claude.sendTo.none"), "info", { ms: 5000 });
-    return;
-  }
-  let target = peers[0]!;
-  if (peers.length > 1) {
-    const names = peers.map((s) => s.title).join(", ");
-    const pick = await askFsText({
-      title: `${t("claude.sendTo.title")} — ${names}`,
-      initial: target.title,
-      okLabel: t("claude.sendTo.pick"),
-      cancelLabel: t("files.dialogCancel"),
-    });
-    if (pick == null) return;
-    const hit =
-      peers.find((s) => s.title === pick.trim()) ||
-      peers.find((s) =>
-        s.title.toLowerCase().includes(pick.trim().toLowerCase())
-      );
-    if (!hit) {
-      showToast(t("claude.sendTo.none"), "info");
-      return;
-    }
-    target = hit;
-  }
-  const message = await askFsText({
-    title: t("claude.sendTo.to", { name: target.title }),
-    initial: "",
-    okLabel: t("claude.sendTo.send"),
-    cancelLabel: t("files.dialogCancel"),
-  });
-  if (message == null || !message.trim()) return;
-  const res = await api.sendToClaudeSession({
-    fromCardId: cardId,
-    toCardId: target.cardId,
-    message: message.trim(),
-  });
-  if ("error" in res) {
-    showToast(t("claude.sendTo.fail", { error: res.error }), "error");
-    return;
-  }
-  showToast(t("claude.sendTo.ok"), "info");
 }
 
 async function openSsh(
@@ -8956,6 +8918,24 @@ document.getElementById("btn-local")!.onclick = () => void openLocal();
 
 api.onClaudeHook((payload) => {
   board.setClaudeAgentStatus(payload.cardId, payload.status);
+  if (payload.editedFile) {
+    const conflict = board.noteClaudeEdit(payload.cardId, payload.editedFile);
+    if (conflict) {
+      showToast(
+        t("claude.conflict.toast", {
+          file: basenamePath(conflict.file),
+          others: conflict.otherTitles.join(", "),
+        }),
+        "error",
+        {
+          action: {
+            label: t("claude.conflict.show"),
+            onClick: () => board.focusCard(conflict.otherIds[0]!),
+          },
+        }
+      );
+    }
+  }
   if (
     !document.hasFocus() &&
     (payload.status === "done" ||
@@ -8986,6 +8966,13 @@ api.onClaudeUsage((payload) => {
     fiveHour: payload.fiveHour,
     sevenDay: payload.sevenDay,
     contextPercent: payload.contextPercent,
+    costUsd: payload.costUsd,
+    contextTokens: payload.contextTokens,
+    contextSize: payload.contextSize,
+    linesAdded: payload.linesAdded,
+    linesRemoved: payload.linesRemoved,
+    durationMs: payload.durationMs,
+    apiDurationMs: payload.apiDurationMs,
     modelId: payload.modelId,
     modelLabel: payload.modelLabel,
     effortLevel: payload.effortLevel,

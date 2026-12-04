@@ -1479,29 +1479,6 @@ body.is-resizing-col {
   filter: brightness(1.06);
 }
 
-.claude-project-chip {
-  flex-shrink: 1;
-  min-width: 0;
-  max-width: 7rem;
-  border: 0;
-  background: var(--elevated);
-  color: var(--text-2);
-  border-radius: 6px;
-  font-size: 0.68rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  padding: 0.15rem 0.4rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.claude-project-chip:hover {
-  color: var(--text);
-  background: var(--hover);
-}
-
 .section-label-btn {
   width: 24px;
   height: 24px;
@@ -4274,9 +4251,268 @@ body.is-resizing-col {
   background: color-mix(in srgb, #d97884 18%, var(--panel-2));
 }
 
+/* Neutral and translucent so the chip takes on the header tint (grey, or the
+   Claude clay when focused). Color appears only when context runs high. */
+.claude-usage-chip:is(.is-ctx, .is-cost) {
+  color: var(--text-2);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
 .claude-usage-chip.is-ctx {
-  color: color-mix(in srgb, #5b9fd4 85%, var(--text));
-  background: color-mix(in srgb, #5b9fd4 14%, var(--panel-2));
+  align-items: center;
+}
+
+.claude-usage-chip.is-ctx.is-warn {
+  color: color-mix(in srgb, #d4a35a 90%, var(--text));
+  background: color-mix(in srgb, #d4a35a 16%, transparent);
+}
+
+.claude-usage-chip.is-ctx.is-crit {
+  color: color-mix(in srgb, #d97884 90%, var(--text));
+  background: color-mix(in srgb, #d97884 18%, transparent);
+}
+
+.claude-ctx-gauge {
+  position: relative;
+  width: 1.6rem;
+  height: 0.26rem;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.claude-ctx-gauge > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: currentColor;
+  transition: width 0.3s ease;
+}
+
+.claude-conflict-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  border: 0;
+  border-radius: 999px;
+  padding: 0.08rem 0.36rem;
+  font-size: 0.6rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #e5534b;
+  background: color-mix(in srgb, #e5534b 16%, var(--panel-2));
+  cursor: pointer;
+}
+
+.claude-conflict-chip:hover {
+  background: color-mix(in srgb, #e5534b 26%, var(--panel-2));
+}
+
+.claude-conflict-chip.is-hidden {
+  display: none;
+}
+
+.claude-conflict-menu .board-overflow-item {
+  gap: 0.6rem;
+}
+
+.claude-conflict-peer {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.claude-usage[role="button"] {
+  cursor: pointer;
+  border-radius: 999px;
+}
+
+.claude-usage[role="button"] .claude-usage-chip {
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.claude-usage[role="button"]:hover .claude-usage-chip:is(.is-ctx, .is-cost) {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+}
+
+.claude-usage[role="button"]:hover .claude-usage-chip.is-ctx.is-warn {
+  background: color-mix(in srgb, #d4a35a 26%, transparent);
+}
+
+.claude-usage[role="button"]:hover .claude-usage-chip.is-ctx.is-crit {
+  background: color-mix(in srgb, #d97884 28%, transparent);
+}
+
+.claude-usage[role="button"][aria-expanded="true"] .claude-usage-chip:is(.is-ctx, .is-cost) {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+}
+
+.claude-usage-pop {
+  width: 17rem;
+  padding: 0.6rem 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  font-size: 0.74rem;
+  color: var(--text-2);
+}
+
+.claude-usage-pop .cup-line,
+.claude-usage-pop .cup-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.claude-usage-pop .cup-k,
+.claude-usage-pop .cup-head {
+  color: var(--text-3);
+  font-weight: 550;
+}
+
+.claude-usage-pop .cup-v {
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.claude-usage-pop .cup-sub {
+  color: var(--text-3);
+  font-weight: 500;
+}
+
+.claude-usage-pop .cup-ctx {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  color: var(--text-2);
+}
+
+.claude-usage-pop .cup-ctx.is-warn {
+  color: color-mix(in srgb, #d4a35a 90%, var(--text));
+}
+
+.claude-usage-pop .cup-ctx.is-crit {
+  color: color-mix(in srgb, #d97884 90%, var(--text));
+}
+
+.claude-usage-pop .cup-gauge {
+  position: relative;
+  height: 0.32rem;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.claude-usage-pop .cup-gauge > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: currentColor;
+}
+
+.claude-usage-pop .cup-compact {
+  align-self: flex-start;
+  border: 0;
+  border-radius: 6px;
+  padding: 0.2rem 0.5rem;
+  font: inherit;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: inherit;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  cursor: pointer;
+}
+
+.claude-usage-pop .cup-compact:hover {
+  background: color-mix(in srgb, currentColor 24%, transparent);
+}
+
+.claude-usage-pop .cup-stats {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.3rem 0.8rem;
+}
+
+.claude-usage-pop .cup-stats .cup-v {
+  text-align: right;
+}
+
+.claude-usage-pop .cup-add {
+  color: #3dbf7a;
+}
+
+.claude-usage-pop .cup-del {
+  color: #d97884;
+}
+
+.claude-usage-pop .cup-files {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--line);
+}
+
+.claude-usage-pop .cup-head {
+  justify-content: flex-start;
+  margin-bottom: 0.15rem;
+}
+
+.claude-usage-pop .cup-file {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  min-width: 0;
+  border: 0;
+  border-radius: 5px;
+  padding: 0.2rem 0.35rem;
+  margin: 0 -0.35rem;
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.claude-usage-pop .cup-file:hover {
+  background: var(--hover);
+}
+
+.claude-usage-pop .cup-file.is-conflict .cup-file-name {
+  color: #e5534b;
+}
+
+.claude-usage-pop .cup-file-name {
+  flex: 0 0 auto;
+  font-weight: 600;
+}
+
+.claude-usage-pop .cup-file-dir {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: 0.68rem;
+}
+
+.claude-usage-pop .cup-more {
+  padding: 0.1rem 0;
+}
+
+.claude-usage-pop .cup-files {
+  max-height: 14rem;
+  overflow-y: auto;
+}
+
+.board-minimap-card.has-conflict {
+  box-shadow: inset 0 0 0 1.5px #e5534b;
 }
 
 .claude-usage-chip.is-pending {
@@ -6961,7 +7197,8 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   backdrop-filter: blur(6px);
   display: grid;
   place-items: center;
-  z-index: 40;
+  /* 수신함 미리보기 창(.inbox-stage, 65)·보드 도구(60)보다 위 */
+  z-index: 70;
 }
 
 .modal {
