@@ -355,6 +355,10 @@
 .ib-drawer-grip:hover {
   background: color-mix(in srgb, var(--accent) 30%, transparent);
 }
+.ib-stage-bar .ib-copy {
+  flex: none;
+  margin-right: -8px;
+}
 .ib-stage-bar .ib-close {
   flex: none;
   margin-left: auto;

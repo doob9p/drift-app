@@ -4,6 +4,7 @@ import "./inbox.css";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { showToast } from "./toast.js";
+import { copyText } from "./clipboard.js";
 import { INBOX_DND_TYPE } from "./board-pane.js";
 
 const CHANNELS = ["aos", "ios", "web", "back"] as const;
@@ -473,7 +474,7 @@ export function mountInboxPane(opts: {
       : `<div class="msg-body md">${renderMarkdown(strip(e.parts[0].text))}</div>`;
     const path = e.bundle ? `묶음 · ${e.parts.map((p) => `${p.ch}/${p.name}`).join(", ")}` : `inbox/${e.parts[0].ch}/${e.parts[0].name}`;
     stageEl.innerHTML = `
-      <div class="ib-stage-bar"><code title="${esc(path)}">${esc(path)}</code><button type="button" class="icon ghost ib-close" data-ib-close title="닫기 (Esc)" aria-label="닫기">${icons.close(14)}</button></div>
+      <div class="ib-stage-bar"><code title="${esc(path)}">${esc(path)}</code><button type="button" class="icon ghost ib-copy" data-ib-copy title="전체 복사" aria-label="전체 복사">${icons.copy(14)}</button><button type="button" class="icon ghost ib-close" data-ib-close title="닫기 (Esc)" aria-label="닫기">${icons.close(14)}</button></div>
       <div class="ib-stage-scroll">
         <article class="ib-doc">
           <h1 class="ib-doc-title">${esc(e.bundle ? `묶음 · ${e.title}` : e.title)}</h1>
@@ -506,6 +507,9 @@ export function mountInboxPane(opts: {
     markTarget(cur);
     (stageEl.querySelector("[data-ib-run]") as HTMLButtonElement).onclick = () => void deliver(true);
     (stageEl.querySelector("[data-ib-put]") as HTMLButtonElement).onclick = () => void deliver(false);
+    (stageEl.querySelector("[data-ib-copy]") as HTMLButtonElement).onclick = () =>
+      void copyText(e.parts.map((p) => p.text.trim()).join("\n\n")).then((ok) =>
+        showToast(ok ? "복사했습니다" : "복사하지 못했습니다", ok ? "ok" : "error"));
   }
 
   function renderQaStage() {
