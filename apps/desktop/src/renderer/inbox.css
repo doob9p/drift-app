@@ -79,9 +79,16 @@
   padding: 2px;
   border-radius: 10px;
   background: #0d1015;
+  /* 폭이 좁으면 좌우로 밀어서 본다 */
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.ib-seg::-webkit-scrollbar {
+  display: none;
 }
 .ib-seg button {
-  flex: 1 1 0;
+  flex: 1 0 auto;
   height: 28px;
   padding: 0 6px;
   border: 0;
@@ -93,7 +100,7 @@
   white-space: nowrap;
 }
 .ib-seg button span {
-  margin-left: 4px;
+  margin-left: 3px;
   font-size: 0.68rem;
   opacity: 0.75;
 }

@@ -13,7 +13,7 @@ type Part = { ch: Channel; name: string; mtime: string; title: string; text: str
 type Handled = { by: string; how: string; at: number };
 type Entry = {
   id: string; title: string; from: string; bundle: string | null; direct: boolean; at: number;
-  chs: Channel[]; parts: Part[]; unread: boolean; handled: Handled | null;
+  chs: Channel[]; parts: Part[]; unread: boolean; handled: Handled | null; to?: string[];
 };
 type Person = { id: string; name: string; mine: boolean; version: string; channels: Channel[]; answers: Channel[]; state: "idle" | "working" | "away" };
 type QaItem = {
@@ -32,9 +32,10 @@ type State = {
   checkedAt: number;
   qa: QaItem[];
   qaError: string | null;
+  sent: Entry[];
 };
 type Session = { cardId: string; title: string; cwd: string; status: string };
-type Filter = "all" | "unread" | "direct" | "handled";
+type Filter = "all" | "unread" | "direct" | "handled" | "sent";
 
 const esc = (s: string) =>
   String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
@@ -93,6 +94,8 @@ export function mountInboxPane(opts: {
   let presOpen = false;
   // 질문·답 탭
   let tab: "mail" | "qa" = "mail";
+  // 지시서 › 보냄 필터에서 고른 것
+  let sentSel: string | null = null;
   let qaSel: string | null = null;
   let qaCh: Channel = "back";
   let qaDraft = "";
@@ -123,6 +126,13 @@ export function mountInboxPane(opts: {
     try { await (tab === "qa" ? api.qaRefresh() : api.refresh()); } finally { b.classList.remove("is-spinning"); }
   });
   $l("[data-ib-markall]").addEventListener("click", () => void api.markAllRead());
+  // 필터 줄: 세로 휠도 좌우로 민다(트랙패드는 그대로 좌우)
+  $l("[data-ib-filters]").addEventListener("wheel", (e) => {
+    const el = e.currentTarget as HTMLElement;
+    if (el.scrollWidth <= el.clientWidth || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    el.scrollLeft += e.deltaY;
+  }, { passive: false });
 
   // ── 미리보기(가운데) 뼈대 ──
   opts.stageHost.innerHTML = `<div class="ib-drawer-grip" data-ib-grip role="separator" aria-orientation="vertical" aria-label="창 너비 조절"></div><div class="ib-stage" data-ib-stage></div>`;
@@ -282,6 +292,11 @@ export function mountInboxPane(opts: {
     });
   };
   const selected = (): Entry | null => st?.entries.find((e) => e.id === selId) ?? null;
+  const sentVisible = (): Entry[] => (st?.sent ?? []).filter((e) =>
+    !e.chs.every((c) => chOff.has(c))
+    && (!query || `${e.title} ${(e.to ?? []).join(" ")} ${e.parts.map((p) => p.name).join(" ")}`.toLowerCase().includes(query)));
+  const sentMode = () => tab === "mail" && filter === "sent";
+  const pickSent = (id: string | null) => { sentSel = id; setOpen(id != null); renderList(); renderStage(); };
   const qaVisible = (): QaItem[] => (st?.qa ?? []).filter((q) => !query || `${q.question} ${q.from} ${q.answer ?? ""} ${q.by ?? ""}`.toLowerCase().includes(query));
   const firstLine = (t: string) => (t || "").split("\n").map((l) => l.trim()).find(Boolean)?.replace(/[#*`>|]/g, "") ?? "";
   /** "이름 / 세션" → 이름 (세션) */
@@ -291,6 +306,7 @@ export function mountInboxPane(opts: {
       : `<span class="ib-qa-state off"><i class="ib-dot ib-dot-off"></i>답 기다리는 중</span>`;
 
   function select(id: string | null) {
+    if (sentMode()) filter = "all"; // 받은 지시서를 열 때(알림의 "보기" 등)
     selId = id;
     pickedCard = null;
     setOpen(id != null);
@@ -309,30 +325,37 @@ export function mountInboxPane(opts: {
       `<button type="button" role="tab" aria-selected="${tab === k}" class="${tab === k ? "on" : ""}" data-tab="${k}">${k === "mail" ? "지시서" : "질문·답"}${k === "qa" && waitingQa ? `<span class="ib-tab-n" title="답 기다리는 내 질문">${waitingQa}</span>` : ""}</button>`).join("");
     $l("[data-ib-tabs]").querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((b) => {
       b.onclick = () => {
-        tab = b.dataset.tab as "mail" | "qa";
+        tab = b.dataset.tab as typeof tab;
         if (tab === "qa") void api.qaRefresh();
-        setOpen(tab === "qa" || selId != null);
+        setOpen(tab === "qa" || (sentMode() ? sentSel : selId) != null);
         renderList();
         renderStage();
       };
     });
-    $l("[data-ib-markall]").classList.toggle("hidden", tab === "qa");
+    $l("[data-ib-markall]").classList.toggle("hidden", tab === "qa" || sentMode());
     $l("[data-ib-filters]").classList.toggle("hidden", tab === "qa");
     $l("[data-ib-chs]").classList.toggle("hidden", tab === "qa");
-    $l<HTMLInputElement>("[data-ib-q]").placeholder = tab === "qa" ? "질문·답 검색" : "제목·보낸 사람 검색";
+    $l<HTMLInputElement>("[data-ib-q]").placeholder = tab === "qa" ? "질문·답 검색" : sentMode() ? "제목·받는 사람 검색" : "제목·보낸 사람 검색";
     const counts: Record<Filter, number> = {
       all: st.entries.length,
       unread: st.entries.filter((e) => e.unread).length,
       direct: st.entries.filter((e) => e.direct).length,
       handled: st.entries.filter((e) => e.handled).length,
+      sent: (st.sent ?? []).length,
     };
-    const F: Array<[Filter, string]> = [["all", "전체"], ["unread", "안 읽음"], ["direct", "나에게"], ["handled", "처리됨"]];
+    const F: Array<[Filter, string]> = [["all", "전체"], ["unread", "안 읽음"], ["direct", "나에게"], ["handled", "처리됨"], ["sent", "보냄"]];
     $l("[data-ib-filters]").innerHTML = F.map(([k, label]) =>
       `<button type="button" role="radio" aria-checked="${filter === k}" class="${filter === k ? "on" : ""}" data-f="${k}">${label}<span>${counts[k]}</span></button>`).join("");
     $l("[data-ib-filters]").querySelectorAll<HTMLButtonElement>("[data-f]").forEach((b) => {
-      b.onclick = () => { filter = b.dataset.f as Filter; renderList(); };
+      b.onclick = () => {
+        const was = sentMode();
+        filter = b.dataset.f as Filter;
+        if (was !== sentMode()) { setOpen((sentMode() ? sentSel : selId) != null); renderStage(); }
+        renderList();
+        $l(`[data-ib-filters] [data-f="${filter}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+      };
     });
-    const shownChs = CHANNELS.filter((c) => st!.prefs.channels.includes(c) || st!.entries.some((e) => e.chs.includes(c)));
+    const shownChs = CHANNELS.filter((c) => st!.prefs.channels.includes(c) || (sentMode() ? st!.sent : st!.entries).some((e) => e.chs.includes(c)));
     $l("[data-ib-chs]").innerHTML = shownChs.length
       ? `<span class="ib-chfilter-label">채널</span>` + shownChs.map((c) =>
         `<button type="button" aria-pressed="${!chOff.has(c)}" class="ib-chbtn ${chOff.has(c) ? "" : "on"}" data-c="${c}"><i class="ib-dot ib-dot-${c}"></i>${c}</button>`).join("")
@@ -372,6 +395,27 @@ export function mountInboxPane(opts: {
         : `<li class="ib-empty">${st.qaError ? esc(st.qaError) : query ? "이 조건에 맞는 질문이 없습니다" : "최근 3일 동안 오간 질문이 없습니다.<br>아래 입력칸이나 Claude 카드의 ask_channel 로 다른 팀에 물어볼 수 있습니다."}</li>`;
       ul.scrollTop = top;
       ul.querySelectorAll<HTMLButtonElement>("[data-qa]").forEach((b) => { b.onclick = () => { qaSel = b.dataset.qa!; setOpen(true); renderList(); renderStage(); void loadSessions(); }; });
+    } else if (sentMode()) {
+      const items = sentVisible();
+      ul.innerHTML = items.length
+        ? items.map((e) => `
+        <li role="option" aria-selected="${e.id === sentSel}">
+          <button type="button" class="ib-row${e.id === sentSel ? " sel" : ""}" data-sent="${esc(e.id)}">
+            <span class="ib-row-top">
+              ${e.bundle ? `<span class="ib-bundle-ico" title="묶음">${icons.layers(13)}</span>` : ""}
+              <span class="ib-row-title">${esc(e.bundle ? `${e.title} (${e.parts.length}건)` : e.title)}</span>
+              <span class="ib-row-ago">${ago(e.at)}</span>
+            </span>
+            <span class="ib-row-meta">
+              ${e.chs.map(chip).join("")}
+              ${e.to?.length ? `<span class="ib-row-from">→ ${esc(e.to.join(", "))}</span>` : e.direct ? `<span class="ib-tag">골라 보냄</span>` : ""}
+              ${e.handled ? `<span class="ib-row-done">${icons.check(11)}${esc(e.handled.by)}</span>` : ""}
+            </span>
+          </button>
+        </li>`).join("")
+        : `<li class="ib-empty">${st.loading ? "불러오는 중…" : query ? "이 조건에 맞는 지시서가 없습니다" : "최근 3일 동안 보낸 지시서가 없습니다"}</li>`;
+      ul.scrollTop = top;
+      ul.querySelectorAll<HTMLButtonElement>("[data-sent]").forEach((b) => { b.onclick = () => pickSent(b.dataset.sent!); });
     } else {
     const list = visible();
     ul.innerHTML = list.length
@@ -452,7 +496,7 @@ export function mountInboxPane(opts: {
   }
   function renderStage() {
     renderStageBody();
-    const key = `${tab}:${tab === "qa" ? qaSel : selId}`;
+    const key = `${tab}:${tab === "qa" ? qaSel : sentMode() ? `s:${sentSel}` : selId}`;
     if (findOpen()) runFind(key === findKey);
     findKey = key;
     const x = stageEl.querySelector("[data-ib-close]") as HTMLButtonElement | null;
@@ -460,6 +504,7 @@ export function mountInboxPane(opts: {
   }
   function renderStageBody() {
     if (tab === "qa") return renderQaStage();
+    if (sentMode()) return renderSentStage();
     const e = selected();
     if (!e) {
       stageEl.innerHTML = `<div class="ib-stage-empty">${icons.inbox(28)}<p>${st?.entries.length ? "왼쪽에서 지시서를 고르세요" : "받은 지시서가 여기에 보입니다"}</p></div>`;
@@ -507,6 +552,36 @@ export function mountInboxPane(opts: {
     markTarget(cur);
     (stageEl.querySelector("[data-ib-run]") as HTMLButtonElement).onclick = () => void deliver(true);
     (stageEl.querySelector("[data-ib-put]") as HTMLButtonElement).onclick = () => void deliver(false);
+    (stageEl.querySelector("[data-ib-copy]") as HTMLButtonElement).onclick = () =>
+      void copyText(e.parts.map((p) => p.text.trim()).join("\n\n")).then((ok) =>
+        showToast(ok ? "복사했습니다" : "복사하지 못했습니다", ok ? "ok" : "error"));
+  }
+
+  function renderSentStage() {
+    const e = st?.sent.find((x) => x.id === sentSel) ?? null;
+    markTarget(null);
+    if (!e) {
+      stageEl.innerHTML = `<div class="ib-stage-empty">${icons.inbox(28)}<p>왼쪽에서 보낸 지시서를 고르세요</p></div>`;
+      return;
+    }
+    const strip = (t: string) => t.replace(/^---[\s\S]*?---\s*/, "").replace(/^\s*#{1,6}\s+.*(\r?\n|$)/, "");
+    const body = e.bundle
+      ? e.parts.map((p) => `<section class="ib-part"><h2 class="ib-part-head">${chip(p.ch)}<span>${esc(p.title)}</span><code>${esc(p.name)}</code></h2><div class="msg-body md">${renderMarkdown(strip(p.text))}</div></section>`).join("")
+      : `<div class="msg-body md">${renderMarkdown(strip(e.parts[0].text))}</div>`;
+    const path = e.bundle ? `묶음 · ${e.parts.map((p) => `${p.ch}/${p.name}`).join(", ")}` : `inbox/${e.parts[0].ch}/${e.parts[0].name}`;
+    stageEl.innerHTML = `
+      <div class="ib-stage-bar"><code title="${esc(path)}">${esc(path)}</code><button type="button" class="icon ghost ib-copy" data-ib-copy title="전체 복사" aria-label="전체 복사">${icons.copy(14)}</button><button type="button" class="icon ghost ib-close" data-ib-close title="닫기 (Esc)" aria-label="닫기">${icons.close(14)}</button></div>
+      <div class="ib-stage-scroll">
+        <article class="ib-doc">
+          <h1 class="ib-doc-title">${esc(e.bundle ? `묶음 · ${e.title}` : e.title)}</h1>
+          <div class="ib-doc-meta">
+            ${e.chs.map(chip).join("")}<span aria-hidden="true">·</span><span>${clock(e.at)}</span>
+            ${e.to?.length ? `<span aria-hidden="true">·</span><span>받는 사람 <b>${esc(e.to.join(", "))}</b></span>` : e.direct ? `<span class="ib-tag">골라 보냄</span>` : ""}
+          </div>
+          ${e.handled ? `<div class="ib-handled" role="status">${icons.check(14)}<span>처리됨 · ${esc(howText(e.handled))}</span></div>` : ""}
+          ${body}
+        </article>
+      </div>`;
     (stageEl.querySelector("[data-ib-copy]") as HTMLButtonElement).onclick = () =>
       void copyText(e.parts.map((p) => p.text.trim()).join("\n\n")).then((ok) =>
         showToast(ok ? "복사했습니다" : "복사하지 못했습니다", ok ? "ok" : "error"));
@@ -621,6 +696,7 @@ export function mountInboxPane(opts: {
     st = next;
     opts.onBadge(next.entries.filter((e) => e.unread).length);
     if (selId && !next.entries.some((e) => e.id === selId)) selId = null;
+    if (sentSel && !(next.sent ?? []).some((e) => e.id === sentSel)) sentSel = null;
     renderList();
     if (active) renderStage();
     settingsRenderers.forEach((f) => f());
@@ -654,6 +730,14 @@ export function mountInboxPane(opts: {
       const go = (n?: QaItem) => { if (n) { qaSel = n.id; setOpen(true); renderList(); renderStage(); } };
       if (ev.key === "ArrowDown") { ev.preventDefault(); go(items[Math.min(items.length - 1, k + 1)]); }
       else if (ev.key === "ArrowUp") { ev.preventDefault(); go(items[Math.max(0, k - 1)]); }
+      else if (ev.key === "/") { ev.preventDefault(); $l<HTMLInputElement>("[data-ib-q]").focus(); }
+      return;
+    }
+    if (sentMode()) {
+      const items = sentVisible();
+      const k = items.findIndex((e) => e.id === sentSel);
+      if (ev.key === "ArrowDown") { ev.preventDefault(); const n = items[Math.min(items.length - 1, k + 1)]; if (n) pickSent(n.id); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault(); const n = items[Math.max(0, k - 1)]; if (n) pickSent(n.id); }
       else if (ev.key === "/") { ev.preventDefault(); $l<HTMLInputElement>("[data-ib-q]").focus(); }
       return;
     }

@@ -48,6 +48,8 @@ export type InboxEntry = {
   parts: InboxPart[];
   unread: boolean;
   handled: InboxHandled | null;
+  /** 보낸 것: 골라 보낸 사람 이름(이 PC 에서 보낼 때 적어 둔 것) */
+  to?: string[];
 };
 export type InboxPerson = {
   id: string;
@@ -86,6 +88,8 @@ export type InboxState = {
   checkedAt: number;
   qa: QaItem[];
   qaError: string | null;
+  /** 내가 보낸 지시서(서버 묶음 기록의 보낸 사람 + 이 PC 보낸 기록). 최근 3일 */
+  sent: InboxEntry[];
 };
 export type InboxSession = { cardId: string; tabId: string; title: string; cwd: string; status: string };
 
@@ -136,6 +140,14 @@ export function createInboxService(opts: {
   const directFile = path.join(dir, "direct.json");
   let directs = readJSON<Array<{ ch: InboxChannel; name: string; from: string; at: number }>>(directFile, [])
     .filter((d) => isChannel(d.ch) && Date.now() - d.at < KEEP_MS);
+  // 이 PC 에서 보낸 기록(받는 사람 이름은 서버 기록에 없어서 여기 적어 둔다). 3일 보관
+  const sentFile = path.join(dir, "sent.json");
+  type SentLog = { ch: InboxChannel; name: string; to: string[]; at: number };
+  let sentLog = readJSON<SentLog[]>(sentFile, []).filter((x) => isChannel(x?.ch) && Date.now() - x.at < KEEP_MS);
+  function logSent(ch: InboxChannel, name: string, to: string[]) {
+    sentLog = [...sentLog.filter((x) => !(x.ch === ch && x.name === name) && Date.now() - x.at < KEEP_MS), { ch, name, to, at: Date.now() }];
+    writeJSON(sentFile, sentLog);
+  }
 
   // ── 서버 설정: 환경변수 > 수신함 설정. PoTomon 도 이 설정을 쓴다(shared.config) ──
   const serverFile = path.join(dir, "server-config.json");
@@ -198,6 +210,7 @@ export function createInboxService(opts: {
   let connError: string | null = null;
   let presence: InboxPerson[] = [];
   let entries: InboxEntry[] = [];
+  let sent: InboxEntry[] = [];
   let loading = false;
   let listError: string | null = null;
   let checkedAt = 0;
@@ -215,7 +228,7 @@ export function createInboxService(opts: {
     conn, connError,
     server: { source: serverSource, url: runtime.url, tokenSaved, version: runtime.version },
     prefs, entries, presence, loading, listError, checkedAt,
-    qa: qaItems, qaError,
+    qa: qaItems, qaError, sent,
   });
   const pushState = () => {
     opts.send("inbox:event", { ev: "state", data: snapshot() });
@@ -406,6 +419,7 @@ export function createInboxService(opts: {
     return null;
   }
   function applyHandled() {
+    for (const e of sent) e.handled = handledOf(e.parts, e.at);
     for (const e of entries) {
       e.handled = handledOf(e.parts, e.at);
       // 누가(나·팀원) 처리했으면 안 읽음에서 뺀다
@@ -487,9 +501,12 @@ export function createInboxService(opts: {
       for (const d of directs) mine.add(d.ch);
       const files: Array<{ ch: InboxChannel; name: string; mtime: string }> = [];
       const errors: string[] = [];
+      const listed = new Map<InboxChannel, Array<{ name: string; mtime: string }>>();
       await Promise.all([...mine].map(async (ch) => {
         try {
-          for (const f of await listChannel(base, ch)) {
+          const list = await listChannel(base, ch);
+          listed.set(ch, list);
+          for (const f of list) {
             if (Date.now() - Date.parse(f.mtime) < KEEP_MS) files.push({ ch, ...f });
           }
         } catch (err: any) { errors.push(err.message); }
@@ -510,7 +527,7 @@ export function createInboxService(opts: {
       }
       if (seenChanged) writeJSON(seenChFile, [...seenChannels]);
 
-      const bundles = files.length ? await listBundles(base) : [];
+      const bundles = await listBundles(base);
       const isDirect = (f: { ch: string; name: string }) => directs.find((d) => d.ch === f.ch && d.name === f.name);
       const groups = new Map<Bundle, typeof files>();
       const singles: Array<(typeof files)[number] & { from: string; direct: boolean }> = [];
@@ -542,6 +559,7 @@ export function createInboxService(opts: {
       }
       next.sort((a, b) => b.at - a.at);
       entries = next;
+      sent = await buildSent(base, bundles, listed);
       applyHandled();
       // 지금 목록에 있는 것만 읽음 기록에 남긴다
       const present = new Set(files.map(keyOf));
@@ -554,6 +572,48 @@ export function createInboxService(opts: {
       loading = false;
       pushState();
     }
+  }
+  /** 보낸 것: 서버 묶음 기록 중 보낸 사람이 나인 것 + 이 PC 보낸 기록. 본문은 지금 서버에 있는 파일 */
+  async function buildSent(base: string, bundles: Bundle[], listed: Map<InboxChannel, Array<{ name: string; mtime: string }>>): Promise<InboxEntry[]> {
+    const me = myName();
+    const mineB = bundles.filter((b) => (b.from || "").trim() === me && Date.now() - b.updatedAt < KEEP_MS);
+    const groups: Array<{ bundle: Bundle | null; items: Array<{ ch: InboxChannel; name: string }> }> = [];
+    const seen = new Set<string>();
+    for (const b of mineB) {
+      const items = b.items.filter((i) => isChannel(i.channel)).map((i) => ({ ch: i.channel as InboxChannel, name: i.name }));
+      if (b.single) for (const i of items) groups.push({ bundle: null, items: [i] });
+      else groups.push({ bundle: b, items });
+      for (const i of items) seen.add(`${i.ch}/${i.name}`);
+    }
+    for (const x of sentLog) if (!seen.has(`${x.ch}/${x.name}`)) groups.push({ bundle: null, items: [{ ch: x.ch, name: x.name }] });
+    // 받지 않는 채널도 목록을 읽어 파일 시각을 안다
+    const need = [...new Set(groups.flatMap((g) => g.items.map((i) => i.ch)))].filter((ch) => !listed.has(ch));
+    await Promise.all(need.map(async (ch) => { try { listed.set(ch, await listChannel(base, ch)); } catch { /* 이번엔 건너뛴다 */ } }));
+    const out: InboxEntry[] = [];
+    for (const g of groups) {
+      const parts: InboxPart[] = [];
+      for (const i of g.items) {
+        const f = listed.get(i.ch)?.find((x) => x.name === i.name);
+        if (!f || Date.now() - Date.parse(f.mtime) >= KEEP_MS) continue;
+        try {
+          const text = await readText(base, i.ch, f.name, f.mtime);
+          if (text.trim()) parts.push({ ch: i.ch, name: f.name, mtime: f.mtime, text, title: titleOf(text, f.name) });
+        } catch { /* 지워졌거나 못 읽음 */ }
+      }
+      if (!parts.length) continue;
+      parts.sort((a, b) => INBOX_CHANNELS.indexOf(a.ch) - INBOX_CHANNELS.indexOf(b.ch));
+      const b = g.bundle;
+      const e = b
+        ? makeEntry(`s:b:${b.bundle}`, b.bundle, b.bundle, me, false, parts)
+        : makeEntry(`s:f:${parts[0].ch}/${parts[0].name}`, parts[0].title, null, me, false, parts);
+      const log = sentLog.find((x) => parts.some((p) => p.ch === x.ch && p.name === x.name));
+      const bd = b ?? mineB.find((x) => x.items.some((i) => i.channel === parts[0].ch && i.name === parts[0].name));
+      e.unread = false;
+      e.direct = !!bd?.toWho || !!log?.to.length;
+      if (log?.to.length) e.to = log.to;
+      out.push(e);
+    }
+    return out.sort((a, b) => b.at - a.at);
   }
   function makeEntry(id: string, title: string, bundle: string | null, from: string, direct: boolean, parts: InboxPart[]): InboxEntry {
     return {
@@ -661,8 +721,10 @@ export function createInboxService(opts: {
         const n = presence.find((p) => p.id === id)?.name || "나간 사람";
         if (!missed.includes(n)) missed.push(n);
       }
+      logSent(ch, fileName, to.map((id) => presence.find((p) => p.id === id)?.name || id));
     }
     if (failed.length === chs.length) return { error: failed.join(" / ") };
+    void refresh(); // 보낸 것 탭 (받지 않는 채널은 소켓 알림이 안 온다)
     return { ok: true as const, sent, missed, failed };
   }
 
@@ -714,7 +776,8 @@ export function createInboxService(opts: {
       }
       const r = await ack("upload", { bundle, items, from: myName() });
       if (r?.error) return { error: `보내지 못했습니다. ${r.error}` };
-      for (const i of items) markOwnSent(i.channel, i.name);
+      for (const i of items) { markOwnSent(i.channel, i.name); logSent(i.channel as InboxChannel, i.name, []); }
+      void refresh();
       const list = items.map((i) => `${i.channel}/${i.name}`);
       announce(`묶음 "${bundle}"${r.appended ? " 추가" : ""}`, [...new Set(items.map((i) => i.channel))]);
       return { result: `묶음 "${bundle}" ${r.appended ? `에 덧붙였습니다(묶음 전체 ${r.total}건)` : "으로 보냈습니다"}: ${list.join(", ")}` };
