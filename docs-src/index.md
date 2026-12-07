@@ -1,0 +1,30 @@
+# 시작하기
+
+Drift는 터미널과 Claude Code 세션을 카드로 펼쳐 두는 데스크톱 앱입니다.
+
+## 설치
+
+[Releases](https://github.com/doob9p/drift-app/releases/latest)에서 받습니다.
+
+| 플랫폼 | 파일 |
+| --- | --- |
+| macOS (Apple Silicon) | `Drift-*-mac-arm64.dmg` |
+| Windows x64 | `Drift-*-win-x64.exe` |
+
+서명되지 않은 빌드라 macOS Gatekeeper나 Windows SmartScreen 안내가 보일 수 있습니다. 시스템 설정에서 허용하면 실행됩니다.
+
+## 첫 카드 만들기
+
+1. 왼쪽 **로컬 터미널**을 누르면 보드에 터미널 카드가 생깁니다.
+2. SSH 호스트가 있다면 목록에서 눌러 카드로 엽니다. `~/.ssh/config`의 호스트는 새로고침 버튼으로 가져옵니다.
+3. Claude Code 카드는 [Claude Code 카드](/claude)에서 이어서 봅니다.
+
+![보드](/img/board.png)
+
+## 둘러보기
+
+- [보드와 셸](/board): 카드 배치, 로컬·SSH 셸
+- [Claude Code 카드](/claude): 상태 표시, 컨텍스트·비용, 파일 충돌
+- [팀 수신함](/inbox): 작업 지시서 주고받기
+- [메모](/memo): 폴더 저널, 검색, 요약
+- [설정과 업데이트](/settings)

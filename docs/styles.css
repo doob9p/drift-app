@@ -79,6 +79,11 @@ a {
   height: 18px;
 }
 
+.top-nav {
+  display: flex;
+  gap: 20px;
+}
+
 .top-link {
   font-size: 14px;
   font-weight: 600;

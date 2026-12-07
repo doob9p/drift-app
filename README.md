@@ -11,6 +11,8 @@
   ·
   <a href="https://doob9p.github.io/drift-app/">Website</a>
   ·
+  <a href="https://doob9p.github.io/drift-app/guide/">Guide</a>
+  ·
   <a href="https://github.com/doob9p/drift-app/releases/latest">Releases</a>
 </p>
 
@@ -50,6 +52,22 @@
 최신 빌드: [Releases](https://github.com/doob9p/drift-app/releases/latest)
 
 > 서명되지 않은 빌드라 macOS Gatekeeper / Windows SmartScreen 안내가 보일 수 있습니다. 시스템 설정에서 허용하면 실행됩니다.
+
+## Guide
+
+사용법은 [가이드](https://doob9p.github.io/drift-app/guide/)에 있습니다. 소스는 `docs-src/`(VitePress)이고, 빌드 결과는 `docs/guide/`에 커밋합니다.
+
+```bash
+cd docs-src && npm install && npm run build   # → docs/guide
+```
+
+가이드 스크린샷은 실제 렌더러를 가짜 데이터로 띄워 찍습니다 (`tools/docs-capture`).
+
+```bash
+cd tools/docs-capture && npm install
+../../node_modules/.bin/vite --config vite.config.mjs   # 다른 터미널에서
+node capture.mjs all ../../docs-src/public/img
+```
 
 ## Develop
 
