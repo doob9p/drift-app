@@ -6,12 +6,12 @@
     <title>Drift — 보드 위에서 터미널과 에이전트</title>
     <meta
       name="description"
-      content="터미널 카드를 보드에 펼치고, SSH·로컬 셸·Cursor 에이전트를 한곳에서. Drift를 다운로드하세요."
+      content="터미널과 Claude Code 세션을 보드에 펼치고, 수신함·메모·회의 기록까지 한곳에서. Drift를 다운로드하세요."
     />
     <meta property="og:title" content="Drift" />
     <meta
       property="og:description"
-      content="보드 위 터미널과 Cursor 에이전트가 함께 있는 데스크톱 앱"
+      content="보드 위 터미널과 Claude Code 세션이 함께 있는 데스크톱 앱"
     />
     <meta property="og:type" content="website" />
     <meta property="og:image" content="./assets/logo-lockup.png" />
@@ -57,10 +57,10 @@
       <section class="hero">
         <div class="hero-copy">
           <p class="brand-word">Drift</p>
-          <h1>터미널을 보드에 펼치고<br />에이전트와 같이 일하세요</h1>
+          <h1>터미널과 Claude Code를<br />보드에 펼쳐 두고 같이 일하세요</h1>
           <p class="lede">
-            로컬·SSH 세션을 카드로 두고 타일·정렬로 정리합니다. 호스트는 폴더로
-            묶고, Cursor 에이전트 제안은 보고 승인한 뒤 바로 실행하세요.
+            로컬·SSH 터미널과 Claude Code 세션을 카드로 두고 한 보드에서 지켜보세요.
+            응답이 필요한 세션은 알려 줍니다.
           </p>
           <div class="cta">
             <a
@@ -121,14 +121,13 @@
                 <article class="card card-c">
                   <header>
                     <i></i><i></i><i></i>
-                    <b>Agent</b>
+                    <b>Claude Code</b>
                   </header>
                   <div class="card-body agent-pane">
                     <p class="agent-msg">배포 전 상태 확인했어요.</p>
-                    <div class="cmd">uptime && df -h /</div>
+                    <div class="cmd">컨텍스트 42% · $0.31</div>
                     <div class="agent-actions">
-                      <span class="chip">승인</span>
-                      <span class="chip ghost">수정</span>
+                      <span class="chip">응답 대기</span>
                     </div>
                   </div>
                 </article>
@@ -165,8 +164,22 @@
             >
           </li>
           <li>
-            <strong>Cursor 에이전트</strong>
-            <span>제안된 명령을 검토·승인한 뒤 현재 호스트에서 실행합니다.</span>
+            <strong>Claude Code 카드</strong>
+            <span
+              >실행 표시등, 컨텍스트 게이지·비용, 응답 대기 알림. 같은 파일을 여러
+              세션이 고치면 경고하고 나란히 비교할 수 있어요.</span
+            >
+          </li>
+          <li>
+            <strong>팀 수신함</strong>
+            <span
+              >작업 지시서를 주고받고 Claude 카드에 끌어 놓아 실행합니다. 질문·답변
+              채널도 있어요.</span
+            >
+          </li>
+          <li>
+            <strong>메모</strong>
+            <span>폴더로 정리하는 저널, 검색, Claude로 하루·한 주 요약.</span>
           </li>
           <li>
             <strong>회의 · 업데이트</strong>
