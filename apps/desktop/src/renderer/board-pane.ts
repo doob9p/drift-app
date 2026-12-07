@@ -68,6 +68,10 @@ export type ClaudeOverflowAction = "worktree";
 
 /** 수신함 지시서 끌어 놓기용 dataTransfer 형식 (값 = 지시서 id) */
 export const INBOX_DND_TYPE = "application/x-drift-inbox";
+/** 넘기기 아이콘 끌기 (값 = 출발 Claude 카드 id) */
+export const HANDOFF_DND_TYPE = "application/x-drift-handoff";
+
+export type HandoffTarget = { cardId: string } | { x: number; y: number };
 
 export type BoardPaneHandlers = {
   onFocus: (focus: BoardFocus) => void;
@@ -126,6 +130,8 @@ export type BoardPaneHandlers = {
   onClaudeOpenFile?: (cardId: string, path: string) => void;
   /** 수신함 목록에서 끌어 온 지시서를 놓음. run = ⌘ 누른 채 놓음 */
   onClaudeDropInbox?: (cardId: string, entryId: string, run: boolean) => void;
+  /** 넘기기 아이콘을 다른 Claude 카드(cardId)나 빈 보드(world x/y)에 놓음 */
+  onClaudeHandoff?: (sourceCardId: string, target: HandoffTarget) => void;
   onFlowRun: (cardId: string) => void;
   onFlowAbort: (cardId: string) => void;
   onFlowApprove: (cardId: string, stepId: string) => void;
@@ -3621,6 +3627,7 @@ export function createBoardPane(
           <span class="claude-chrome-spacer" aria-hidden="true"></span>
           <input type="file" class="claude-file-input" data-claude-file-input multiple hidden />
           <button type="button" class="icon ghost claude-attach-btn" data-claude-attach data-i18n-title="claude.attach" title="${t("claude.attach")}" aria-label="${t("claude.attach")}">${icons.attach(15)}</button>
+          <button type="button" class="icon ghost claude-attach-btn board-card-handoff" data-claude-handoff draggable="true" data-i18n-title="board.handoff" title="${t("board.handoff")}" aria-label="${t("board.handoff")}">${icons.paperPlane(15)}</button>
         </div>
         <div class="claude-drop-hint" data-claude-drop-hint data-i18n="claude.attach.dropHint" aria-hidden="true">${t("claude.attach.dropHint")}</div>
       </div>
@@ -3660,6 +3667,36 @@ export function createBoardPane(
       fileInput.value = "";
       if (!files.length) return;
       handlers.onClaudeInsertFiles?.(card.id, files);
+    });
+
+    // 넘기기: only this icon starts a handoff drag; the header still moves the card.
+    const handoffBtn = el.querySelector(
+      "[data-claude-handoff]"
+    ) as HTMLButtonElement;
+    handoffBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    handoffBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      playHandoffHint(handoffBtn, card.id);
+    });
+    handoffBtn.addEventListener("dragstart", (e) => {
+      if (!e.dataTransfer) return;
+      e.stopPropagation();
+      handoffSourceId = card.id;
+      e.dataTransfer.setData(HANDOFF_DND_TYPE, card.id);
+      e.dataTransfer.effectAllowed = "copy";
+      const live = liveClaude();
+      const chip = document.createElement("div");
+      chip.className = "handoff-drag-chip";
+      chip.textContent = live?.title || card.title;
+      document.body.append(chip);
+      e.dataTransfer.setDragImage(chip, 12, 12);
+      setTimeout(() => chip.remove(), 0);
+      root.classList.add("is-handoff-dragging");
+      el.classList.add("is-handoff-source");
+    });
+    handoffBtn.addEventListener("dragend", () => {
+      endHandoffDrag();
     });
     body.addEventListener("dragenter", (e) => {
       if (!isFileDrag(e.dataTransfer)) return;
@@ -5411,6 +5448,156 @@ export function createBoardPane(
       if (!viewLocked) fitAll();
       e.preventDefault();
     }
+  });
+
+  // 넘기기 drop: a Claude card (not the source) = deliver there; empty board = new card.
+  let handoffSourceId: string | null = null;
+  let handoffHoverEl: HTMLElement | null = null;
+  const isHandoffDrag = (dt: DataTransfer | null) =>
+    !!dt && [...dt.types].includes(HANDOFF_DND_TYPE);
+  const handoffTargetAt = (
+    target: EventTarget | null
+  ): { el: HTMLElement | null; cardId: string | null; blocked: boolean } => {
+    const cardEl = (target as HTMLElement | null)?.closest?.(
+      ".board-card"
+    ) as HTMLElement | null;
+    if (!cardEl) return { el: null, cardId: null, blocked: false };
+    const id = cardEl.dataset.cardId || "";
+    const c = cards.find((x) => x.id === id);
+    if (!c || c.kind !== "claude" || id === handoffSourceId) {
+      return { el: cardEl, cardId: null, blocked: true };
+    }
+    return { el: cardEl, cardId: id, blocked: false };
+  };
+  const setHandoffHover = (next: HTMLElement | null) => {
+    if (handoffHoverEl === next) return;
+    handoffHoverEl?.classList.remove("is-handoff-target");
+    handoffHoverEl = next;
+    handoffHoverEl?.classList.add("is-handoff-target");
+  };
+  /** Click on the plane: paper planes fly to every drop target so the drag is discoverable. */
+  function playHandoffHint(btn: HTMLElement, sourceId: string): void {
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const from = btn.getBoundingClientRect();
+    const fx = from.left + from.width / 2;
+    const fy = from.top + from.height / 2;
+    const view = viewport.getBoundingClientRect();
+
+    btn.classList.remove("is-hinting");
+    void btn.offsetWidth;
+    btn.classList.add("is-hinting");
+    btn.addEventListener("animationend", () => btn.classList.remove("is-hinting"), { once: true });
+
+    const bubble = document.createElement("div");
+    bubble.className = "handoff-hint-bubble";
+    bubble.textContent = t("board.handoff.hint");
+    document.body.append(bubble);
+    const bw = bubble.offsetWidth;
+    bubble.style.left = `${Math.max(8, Math.min(window.innerWidth - bw - 8, fx - bw / 2))}px`;
+    bubble.style.top = `${Math.max(8, from.top - bubble.offsetHeight - 8)}px`;
+    setTimeout(() => bubble.classList.add("is-leaving"), 1800);
+    setTimeout(() => bubble.remove(), 2100);
+
+    const targets: Array<{ el: HTMLElement | null; x: number; y: number }> = [];
+    for (const c of cards) {
+      if (c.kind !== "claude" || c.id === sourceId) continue;
+      const cardEl = root.querySelector(
+        `.board-card[data-card-id="${CSS.escape(c.id)}"]`
+      ) as HTMLElement | null;
+      if (!cardEl) continue;
+      const r = cardEl.getBoundingClientRect();
+      if (r.right < view.left || r.left > view.right || r.bottom < view.top || r.top > view.bottom) continue;
+      targets.push({
+        el: cardEl,
+        x: Math.min(Math.max(r.left + r.width / 2, view.left + 20), view.right - 20),
+        y: Math.min(Math.max(r.top + 18, view.top + 20), view.bottom - 20),
+      });
+    }
+    // Nothing to land on: drift off toward open board space (a new card).
+    if (!targets.length) targets.push({ el: null, x: fx + 90, y: fy - 90 });
+
+    targets.slice(0, 6).forEach((tg, i) => {
+      const pulse = () => {
+        if (!tg.el) return;
+        tg.el.classList.remove("is-handoff-hint");
+        void tg.el.offsetWidth;
+        tg.el.classList.add("is-handoff-hint");
+        setTimeout(() => tg.el?.classList.remove("is-handoff-hint"), 1000);
+      };
+      if (reduce) {
+        pulse();
+        return;
+      }
+      const dx = tg.x - fx;
+      const dy = tg.y - fy;
+      // Lucide's send icon points up-right (−45°).
+      const rot = (Math.atan2(dy, dx) * 180) / Math.PI + 45;
+      const plane = document.createElement("div");
+      plane.className = "handoff-fly";
+      plane.innerHTML = icons.paperPlane(16);
+      plane.style.left = `${fx - 10}px`;
+      plane.style.top = `${fy - 10}px`;
+      document.body.append(plane);
+      const lift = Math.min(80, Math.hypot(dx, dy) * 0.25);
+      const anim = plane.animate(
+        [
+          { transform: `translate(0px, 0px) rotate(${rot}deg) scale(0.6)`, opacity: 0 },
+          { transform: `translate(${dx * 0.1}px, ${dy * 0.1 - lift * 0.3}px) rotate(${rot}deg) scale(1)`, opacity: 1, offset: 0.12 },
+          { transform: `translate(${dx * 0.5}px, ${dy * 0.5 - lift}px) rotate(${rot}deg) scale(1.1)`, opacity: 1, offset: 0.5 },
+          { transform: `translate(${dx}px, ${dy}px) rotate(${rot}deg) scale(0.9)`, opacity: 1, offset: 0.88 },
+          { transform: `translate(${dx}px, ${dy}px) rotate(${rot}deg) scale(0.4)`, opacity: 0 },
+        ],
+        { duration: 820, delay: i * 90, easing: "cubic-bezier(0.45, 0, 0.25, 1)", fill: "both" }
+      );
+      anim.onfinish = () => {
+        plane.remove();
+        pulse();
+      };
+      anim.oncancel = () => plane.remove();
+    });
+  }
+
+  function endHandoffDrag(): void {
+    handoffSourceId = null;
+    setHandoffHover(null);
+    root.classList.remove("is-handoff-dragging");
+    root
+      .querySelectorAll(".is-handoff-source")
+      .forEach((n) => n.classList.remove("is-handoff-source"));
+  }
+  viewport.addEventListener("dragover", (e) => {
+    if (!isHandoffDrag(e.dataTransfer)) return;
+    const hit = handoffTargetAt(e.target);
+    if (hit.blocked) {
+      setHandoffHover(null);
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+      return;
+    }
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    setHandoffHover(hit.cardId ? hit.el : null);
+  });
+  viewport.addEventListener("dragleave", (e) => {
+    if (!isHandoffDrag(e.dataTransfer)) return;
+    if (!viewport.contains(e.relatedTarget as Node | null)) setHandoffHover(null);
+  });
+  viewport.addEventListener("drop", (e) => {
+    if (!isHandoffDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    const sourceId =
+      e.dataTransfer?.getData(HANDOFF_DND_TYPE) || handoffSourceId;
+    const hit = handoffTargetAt(e.target);
+    endHandoffDrag();
+    if (!sourceId || hit.blocked) return;
+    if (hit.cardId) {
+      handlers.onClaudeHandoff?.(sourceId, { cardId: hit.cardId });
+      return;
+    }
+    const rect = viewport.getBoundingClientRect();
+    handlers.onClaudeHandoff?.(sourceId, {
+      x: (e.clientX - rect.left - camera.x) / camera.zoom,
+      y: (e.clientY - rect.top - camera.y) / camera.zoom,
+    });
   });
 
   window.addEventListener("keyup", (e) => {

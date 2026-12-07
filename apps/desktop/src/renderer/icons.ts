@@ -63,6 +63,7 @@ import {
   AppWindow,
   StickyNote,
   Workflow,
+  CalendarClock,
   Upload,
   CircleCheck,
   TriangleAlert,
@@ -179,6 +180,7 @@ export const icons = {
   /** Open folder in Cursor desktop editor. */
   openCursor: (size = 14) => lucideSvg(AppWindow, { size }),
   /** Deploy / build flow card. */
+  schedule: (size = 14) => lucideSvg(CalendarClock, { size }),
   flow: (size = 14) => lucideSvg(Workflow, { size }),
   gamepad: (size = 14) => lucideSvg(Gamepad2, { size }),
   upload: (size = 14) => lucideSvg(Upload, { size }),

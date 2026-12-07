@@ -18,6 +18,8 @@ export async function runClaudePrint(opts: {
   timeoutMs?: number;
   /** Allow only read tools (Read, Grep, Glob) so Claude can look at the folder's code without changing it. No session is saved. */
   readOnlyTools?: boolean;
+  /** Explicit tool allow-list (e.g. ["Read","Grep","Bash(git log:*)"]); wins over readOnlyTools. */
+  allowedTools?: string[];
 }): Promise<ClaudePrintResult> {
   const cli = detectClaudeCli();
   if (!cli.ok) {
@@ -28,6 +30,7 @@ export async function runClaudePrint(opts: {
   if (!prompt) return { ok: false, error: "no_content" };
 
   const cwd = opts.cwd || os.homedir();
+  const allowed = (opts.allowedTools ?? []).map((x) => x.trim()).filter(Boolean);
   const timeoutMs = opts.timeoutMs ?? 180_000;
   // Dock-launched Electron has a thin PATH; match Terminal so `claude`
   // finds node + auth helpers the same way interactive sessions do.
@@ -42,8 +45,12 @@ export async function runClaudePrint(opts: {
         "text",
         // Disable tools + auto-deny prompts so -p cannot hang waiting for TTY.
         "--tools",
-        opts.readOnlyTools ? "Read,Grep,Glob" : "",
-        ...(opts.readOnlyTools ? ["--no-session-persistence"] : []),
+        allowed.length
+          ? [...new Set(allowed.map((x) => x.replace(/\(.*$/, "")))].join(",")
+          : opts.readOnlyTools ? "Read,Grep,Glob" : "",
+        // With dontAsk, only pre-approved tools may run; mirror the allow-list.
+        ...(allowed.length ? ["--allowedTools", allowed.join(",")] : []),
+        ...(allowed.length || opts.readOnlyTools ? ["--no-session-persistence"] : []),
         "--permission-mode",
         "dontAsk",
         "--permission-prompts",

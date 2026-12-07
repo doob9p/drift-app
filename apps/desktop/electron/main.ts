@@ -6,6 +6,8 @@ import {
   Menu,
   nativeImage,
   net,
+  Notification,
+  powerMonitor,
   protocol,
   dialog,
   session,
@@ -71,6 +73,7 @@ import {
   shouldRunScheduledJournalBackup,
 } from "./journal-backup";
 import { runClaudePrint } from "./claude-print";
+import { createAutomationsService } from "./automations";
 import { registerJournalIpc } from "./journal-ipc";
 import { initAutoUpdater } from "./updater";
 import {
@@ -123,6 +126,7 @@ import {
 } from "./claude-projects";
 import { createPotomonService, registerPotomonIpc } from "./potomon/service";
 import { createInboxService, registerInboxIpc, type InboxService } from "./inbox/service";
+import { registerHandoffIpc } from "./handoff";
 
 type Backend = LocalPtyBackend | SshPtyBackend;
 
@@ -161,6 +165,7 @@ const claudeSessions = new Map<string, ClaudeSessionRecord>();
 const claudeTabToCard = new Map<string, string>();
 let claudeHost: ClaudeHost | null = null;
 let inboxService: InboxService | null = null;
+let automationsRendererReady = false;
 
 /** Pending renderer replies for Claude web control (`web:ai-request`). */
 const webAiPending = new Map<string, (value: unknown) => void>();
@@ -395,6 +400,45 @@ function openPathInCursorApp(
     }
     return { ok: false as const, error: last };
   })();
+}
+
+function registerAutomations(): void {
+  const svc = createAutomationsService({
+    dataDir,
+    locale: () => appSettings.locale,
+    canOpenCard: () => automationsRendererReady && !!mainWindow && !mainWindow.isDestroyed(),
+    send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
+    runPrint: runClaudePrint,
+    notify: ({ title, body, automationId }) => {
+      if (!Notification.isSupported()) return;
+      const n = new Notification({ title, body });
+      n.on("click", () => {
+        const win = mainWindow;
+        if (!win || win.isDestroyed()) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        win.webContents.send("automations:focus", automationId);
+      });
+      n.show();
+    },
+  });
+  ipcMain.handle("automations:list", () => svc.list());
+  ipcMain.handle("automations:upsert", (_e, input) => svc.upsert(input));
+  ipcMain.handle("automations:set-enabled", (_e, id: string, enabled: boolean) =>
+    svc.setEnabled(id, enabled === true)
+  );
+  ipcMain.handle("automations:remove", (_e, id: string) => svc.remove(id));
+  ipcMain.handle("automations:run", (_e, id: string) => svc.runNow(id));
+  ipcMain.handle("automations:dismiss-missed", (_e, id: string) => svc.dismissMissed(id));
+  ipcMain.handle("automations:renderer-ready", () => {
+    // Renderer mounted: cards can open now. Catch up on anything already due/missed.
+    automationsRendererReady = true;
+    void svc.check();
+    return { ok: true };
+  });
+  powerMonitor.on("resume", () => setTimeout(() => void svc.check(), 3_000));
+  svc.start();
 }
 
 function dataDir(): string {
@@ -983,6 +1027,11 @@ function createWindow(): void {
   mainWindow.once("ready-to-show", () => {
     mainWindow?.show();
   });
+  // Automations may open cards only after the renderer mounted its listeners.
+  automationsRendererReady = false;
+  mainWindow.on("closed", () => {
+    automationsRendererReady = false;
+  });
 
   // Cmd/Ctrl+R and F5 still fire as browser reload even without the menu item.
   mainWindow.webContents.on("before-input-event", (event, input) => {
@@ -1013,6 +1062,7 @@ function createWindow(): void {
   // Kill them, or every reload leaves the previous Claude/shell running.
   mainWindow.webContents.on("did-start-navigation", (details) => {
     if (!details.isMainFrame || details.isSameDocument) return;
+    automationsRendererReady = false;
     disposeAllTabs();
   });
   mainWindow.webContents.on("render-process-gone", () => {
@@ -3380,6 +3430,17 @@ app.whenReady().then(async () => {
     },
   });
   registerInboxIpc(ipcMain, inboxService);
+  registerHandoffIpc(ipcMain, {
+    dataDir,
+    listClaudeSessions: () => [...claudeSessions.values()],
+    writeToTab: (tabId, data) => {
+      const tab = tabs.get(tabId);
+      if (!tab?.backend) return false;
+      tab.backend.write(data);
+      return true;
+    },
+  });
+  registerAutomations();
   registerPotomonIpc(
     ipcMain,
     createPotomonService({

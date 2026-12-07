@@ -28,6 +28,7 @@ import {
   type MeetingPaneController,
 } from "./meeting-pane.js";
 import { showToast } from "./toast.js";
+import { openHandoffSheet } from "./handoff-sheet.js";
 import { escapeHtml } from "./html.js";
 import { createJournalSidebar } from "./journal-sidebar.js";
 import {
@@ -53,6 +54,8 @@ import {
 } from "./claude-projects-rail.js";
 import { mountPotomonTab, type PotomonTab } from "./potomon-tab.js";
 import { mountInboxPane, type InboxPane } from "./inbox-pane.js";
+import { mountAutomationsPane } from "./automations-pane.js";
+import { mountRailLayout, type RailController } from "./rail-layout.js";
 import { mountUpdateBar } from "./update-bar.js";
 import { createPotomonWindow } from "./potomon-float.js";
 import { createPotomonBattleWindow } from "./potomon-battle-float.js";
@@ -284,6 +287,7 @@ type NavId =
   | "projects"
   | "files"
   | "flows"
+  | "automations"
   | "inbox"
   | "meetings"
   | "journal"
@@ -292,6 +296,7 @@ type NavId =
 const tabCwds = new Map<string, string>();
 /** 수신함 화면 (아래에서 mountInboxPane 으로 만든다) */
 let inboxPane: InboxPane | null = null;
+let rail: RailController | null = null;
 
 if (/Mac|darwin/i.test(navigator.userAgent)) {
   document.documentElement.classList.add("is-mac");
@@ -356,20 +361,23 @@ app.innerHTML = `
             <img class="rail-brand-mark" src="./brand/logo-mark.png" alt="" width="22" height="13" draggable="false" />
           </button>
           <div class="rail-group">
+            <button type="button" class="rail-btn" data-nav="inbox" title="수신함" aria-label="수신함">${icons.inbox(17)}<span class="rail-btn-badge ib-rail-badge hidden" id="rail-inbox-badge" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn active" data-nav="sessions" data-i18n-title="nav.sessions" title="Sessions" aria-label="Sessions">${icons.server(17)}</button>
             <button type="button" class="rail-btn" data-nav="projects" data-i18n-title="nav.projects" title="Projects" aria-label="Projects">${icons.bot(17)}</button>
             <button type="button" class="rail-btn" data-nav="files" data-i18n-title="nav.files" title="Files" aria-label="Files">${icons.folder(17)}</button>
-            <button type="button" class="rail-btn" data-nav="flows" data-i18n-title="nav.flows" title="Flows" aria-label="Flows">${icons.flow(17)}</button>
-            <button type="button" class="rail-btn" data-nav="inbox" title="수신함" aria-label="수신함">${icons.inbox(17)}<span class="rail-btn-badge ib-rail-badge hidden" id="rail-inbox-badge" aria-hidden="true"></span></button>
+            <button type="button" class="rail-btn rail-off" data-nav="flows" data-i18n-title="nav.flows" title="Flows" aria-label="Flows">${icons.flow(17)}<span class="rail-btn-badge hidden" aria-hidden="true"></span></button>
+            <button type="button" class="rail-btn rail-off" data-nav="automations" data-i18n-title="nav.automations" title="Automations" aria-label="Automations">${icons.schedule(17)}<span class="rail-btn-badge hidden" aria-hidden="true"></span></button>
+            <button type="button" class="rail-btn rail-off" data-nav="journal" data-i18n-title="nav.journal" title="Journal" aria-label="Journal">${icons.notebook(17)}</button>
+            <button type="button" class="rail-btn rail-off" data-nav="meetings" data-i18n-title="nav.meetings" title="Meetings" aria-label="Meetings">${icons.mic(17)}</button>
             <button type="button" class="rail-btn hidden" data-nav="potomon" id="rail-potomon" title="포켓몬 대전" aria-label="포켓몬 대전" hidden>${icons.gamepad(17)}<span class="rail-btn-badge hidden" id="rail-potomon-badge" aria-hidden="true">1</span></button>
           </div>
         </div>
         <div class="rail-group rail-group-bottom">
-          <button type="button" class="rail-btn" data-nav="journal" data-i18n-title="nav.journal" title="Journal" aria-label="Journal">${icons.notebook(17)}</button>
-          <button type="button" class="rail-btn" data-nav="meetings" data-i18n-title="nav.meetings" title="Meetings" aria-label="Meetings">${icons.mic(17)}</button>
+          <button type="button" class="rail-btn" id="rail-more" data-i18n-title="nav.more" title="More" aria-label="More" aria-haspopup="menu" aria-expanded="false">${icons.more(17)}<span class="rail-btn-badge hidden" id="rail-more-badge" aria-hidden="true"></span></button>
           <button type="button" class="rail-btn" data-nav="settings" data-i18n-title="nav.settings" title="Settings" aria-label="Settings">${icons.settings(17)}</button>
         </div>
       </nav>
+      <div class="rail-more-pop hidden" id="rail-more-pop" role="menu"></div>
 
       <aside class="nav-panel" id="nav-panel">
         <section class="nav-view" data-view="sessions">
@@ -531,6 +539,8 @@ app.innerHTML = `
           <div class="flow-list-empty" id="flow-list-empty" data-i18n="sidebar.flowsEmpty">No saved flows yet</div>
           <ul class="flow-list" id="flow-list"></ul>
         </section>
+
+        <section class="nav-view hidden" data-view="automations" id="automations-host"></section>
 
         <section class="nav-view hidden" data-view="journal">
           <div class="sidebar-tools journal-tools">
@@ -2697,6 +2707,41 @@ board = createBoardPane(els.boardStage, {
   onClaudeDropInbox(cardId, entryId, run) {
     void inboxPane?.dropOnCard(entryId, cardId, run);
   },
+  onClaudeHandoff(sourceCardId, target) {
+    const source = board.findCard(sourceCardId);
+    if (!source || source.kind !== "claude") return;
+    const dest = "cardId" in target ? board.findCard(target.cardId) : null;
+    if ("cardId" in target && dest?.kind !== "claude") return;
+    const destCard = dest?.kind === "claude" ? dest : null;
+    openHandoffSheet({
+      sourceTitle: source.title,
+      targetTitle: destCard?.title ?? null,
+      draft: () => api.handoff.draft(sourceCardId),
+      send: async (brief) => {
+        const fail = (error: string) => {
+          showToast(t("handoff.failed"), "error", { detail: error });
+          return { error };
+        };
+        const saved = await api.handoff.save({ sourceCardId, brief });
+        if ("error" in saved) return fail(saved.error);
+        if (destCard) {
+          const r = await api.handoff.deliver({
+            targetCardId: destCard.id,
+            text: `${t("handoff.pasteHead", { title: source.title })}\n\n${brief}`,
+          });
+          return "error" in r ? fail(r.error) : r;
+        }
+        const pos = "x" in target ? target : { x: source.x + 40, y: source.y + 40 };
+        const opened = await openClaudeSession({
+          cwd: source.cwd,
+          initialPrompt: t("handoff.prompt", { title: source.title, path: saved.path }),
+          addDirs: [saved.dir],
+          layout: { x: pos.x, y: pos.y },
+        });
+        return opened ? { ok: true as const } : { error: "open_failed" };
+      },
+    });
+  },
   onToggleBroadcast() {
     toggleBroadcastInput();
   },
@@ -3914,6 +3959,7 @@ function openSettingsModal(category?: SettingsCategory): void {
   document.querySelectorAll<HTMLElement>(".rail-btn[data-nav]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.nav === "settings");
   });
+  rail?.sync();
   setSettingsCategory(category ?? settingsCategory);
   renderSettingsVersion();
   void syncJournalBackupUi();
@@ -3927,6 +3973,7 @@ function closeSettingsModal(): void {
   document.querySelectorAll<HTMLElement>(".rail-btn[data-nav]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.nav === activeNav);
   });
+  rail?.sync();
 }
 
 let potomonTab: PotomonTab | null = null;
@@ -3985,15 +4032,21 @@ function wirePotomonEasterEgg(): void {
 
 wirePotomonEasterEgg();
 
+// 레일: 탭을 끌어 순서를 바꾸거나 "…" 팝오버로 넣고 뺀다 (rail-layout.ts)
+rail = mountRailLayout({
+  group: document.querySelector<HTMLElement>(".rail-top .rail-group")!,
+  moreBtn: document.getElementById("rail-more")!,
+  pop: document.getElementById("rail-more-pop")!,
+  getActive: () => (settingsModalOpen ? "settings" : activeNav),
+  go: (id) => setNav(id),
+});
+
 // 수신함: 왼쪽 목록 + 가운데 미리보기 + 보내기 창 + 설정 › 수신함 (inbox-pane.ts)
 inboxPane = mountInboxPane({
   listHost: document.getElementById("inbox-list-host")!,
   stageHost: document.getElementById("inbox-stage")!,
   onBadge: (n) => {
-    const badge = document.getElementById("rail-inbox-badge");
-    if (!badge) return;
-    badge.textContent = n > 99 ? "99+" : String(n);
-    badge.classList.toggle("hidden", n === 0);
+    rail?.setBadge("inbox", n);
   },
   openSettings: () => openSettingsModal("inbox"),
   show: () => setNav("inbox"),
@@ -4002,6 +4055,24 @@ inboxPane = mountInboxPane({
   readFile: (p) => api.readFile(p),
 });
 inboxPane.mountSettings(document.getElementById("settings-inbox")!);
+
+// 자동화: 예약된 Claude 실행. 카드 모드는 여기서 보드에 카드를 연다.
+mountAutomationsPane({
+  api,
+  host: document.getElementById("automations-host")!,
+  show: () => setNav("automations"),
+  onMissedChange: (n) => {
+    rail?.setBadge("automations", n);
+  },
+});
+api.onAutomationOpenCard((req) => {
+  void openClaudeSession({
+    cwd: req.cwd,
+    title: req.title,
+    initialPrompt: req.prompt.replace(/\s*\n+\s*/g, " / "),
+  });
+});
+void api.automationsRendererReady();
 
 /** 도전 초대가 오면 게임 탭 레일에 빨간 뱃지. 수락·거절·만료·취소 시 지움. 탭은 자동 전환하지 않음. */
 function setPotomonInviteBadge(on: boolean): void {
@@ -4246,6 +4317,8 @@ function setNav(id: NavId): void {
   document.querySelectorAll<HTMLElement>(".rail-btn[data-nav]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.nav === id);
   });
+  rail?.sync();
+  rail?.closeMore();
   document.querySelectorAll<HTMLElement>(".nav-view[data-view]").forEach((view) => {
     view.classList.toggle("hidden", view.dataset.view !== id);
   });

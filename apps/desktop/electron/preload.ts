@@ -252,6 +252,27 @@ export type DesktopApi = {
   }>;
   getBoard: () => Promise<unknown>;
   saveBoard: (state: unknown) => Promise<{ ok: true }>;
+  listAutomations: () => Promise<import("./automations").AutomationsState>;
+  upsertAutomation: (
+    input: import("./automations").AutomationInput
+  ) => Promise<import("./automations").AutomationsState>;
+  setAutomationEnabled: (
+    id: string,
+    enabled: boolean
+  ) => Promise<import("./automations").AutomationsState>;
+  removeAutomation: (id: string) => Promise<import("./automations").AutomationsState>;
+  runAutomation: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  dismissAutomationMissed: (
+    id: string
+  ) => Promise<import("./automations").AutomationsState>;
+  automationsRendererReady: () => Promise<{ ok: true }>;
+  onAutomationsChanged: (
+    cb: (state: import("./automations").AutomationsState) => void
+  ) => () => void;
+  onAutomationOpenCard: (
+    cb: (req: import("./automations").AutomationCardRequest) => void
+  ) => () => void;
+  onAutomationFocus: (cb: (automationId: string) => void) => () => void;
   listFlows: () => Promise<FlowDef[]>;
   getFlow: (id: string) => Promise<FlowDef | null>;
   upsertFlow: (input: {
@@ -799,6 +820,16 @@ export type DesktopApi = {
   >;
   potomon: PotomonBridge;
   inbox: InboxBridge;
+  handoff: HandoffBridge;
+};
+
+// 넘기기 (electron/handoff.ts 와 짝)
+export type HandoffBridge = {
+  /** 출발 카드 대화를 인계 브리프로 요약 (claude -p) */
+  draft: (sourceCardId: string) => Promise<{ ok: true; brief: string } | { error: string }>;
+  save: (input: { sourceCardId: string; brief: string }) => Promise<{ ok: true; path: string; dir: string } | { error: string }>;
+  /** 기존 카드 입력칸에 붙여넣고 Enter */
+  deliver: (input: { targetCardId: string; text: string }) => Promise<{ ok: true } | { error: string }>;
 };
 
 // 수신함 (electron/inbox/service.ts 와 짝). 상태는 onEvent("state") 로 통째로 온다.
@@ -976,6 +1007,29 @@ const api: DesktopApi = {
   listLocalShells: () => ipcRenderer.invoke("settings:list-local-shells"),
   getBoard: () => ipcRenderer.invoke("board:get"),
   saveBoard: (state) => ipcRenderer.invoke("board:save", state),
+  listAutomations: () => ipcRenderer.invoke("automations:list"),
+  upsertAutomation: (input) => ipcRenderer.invoke("automations:upsert", input),
+  setAutomationEnabled: (id, enabled) =>
+    ipcRenderer.invoke("automations:set-enabled", id, enabled),
+  removeAutomation: (id) => ipcRenderer.invoke("automations:remove", id),
+  runAutomation: (id) => ipcRenderer.invoke("automations:run", id),
+  dismissAutomationMissed: (id) => ipcRenderer.invoke("automations:dismiss-missed", id),
+  automationsRendererReady: () => ipcRenderer.invoke("automations:renderer-ready"),
+  onAutomationsChanged: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, state: import("./automations").AutomationsState) => cb(state);
+    ipcRenderer.on("automations:changed", listener);
+    return () => ipcRenderer.removeListener("automations:changed", listener);
+  },
+  onAutomationOpenCard: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, req: import("./automations").AutomationCardRequest) => cb(req);
+    ipcRenderer.on("automations:open-card", listener);
+    return () => ipcRenderer.removeListener("automations:open-card", listener);
+  },
+  onAutomationFocus: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, id: string) => cb(id);
+    ipcRenderer.on("automations:focus", listener);
+    return () => ipcRenderer.removeListener("automations:focus", listener);
+  },
   listFlows: () => ipcRenderer.invoke("flows:list"),
   getFlow: (id) => ipcRenderer.invoke("flows:get", id),
   upsertFlow: (input) => ipcRenderer.invoke("flows:upsert", input),
@@ -1220,6 +1274,11 @@ const api: DesktopApi = {
       ipcRenderer.on("inbox:event", handler);
       return () => ipcRenderer.off("inbox:event", handler);
     },
+  },
+  handoff: {
+    draft: (sourceCardId) => ipcRenderer.invoke("handoff:draft", sourceCardId),
+    save: (input) => ipcRenderer.invoke("handoff:save", input),
+    deliver: (input) => ipcRenderer.invoke("handoff:deliver", input),
   },
   potomon: {
     state: () => ipcRenderer.invoke("potomon:state"),
