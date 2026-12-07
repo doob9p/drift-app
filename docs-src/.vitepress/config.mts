@@ -19,6 +19,7 @@ export default defineConfig({
       { text: "시작하기", link: "/" },
       { text: "보드와 셸", link: "/board" },
       { text: "Claude Code 카드", link: "/claude" },
+      { text: "자동화", link: "/automations" },
       { text: "팀 수신함", link: "/inbox" },
       { text: "메모", link: "/memo" },
       { text: "설정과 업데이트", link: "/settings" },

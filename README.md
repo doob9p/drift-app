@@ -22,12 +22,14 @@
 
 ## Features
 
-- **보드 터미널 · Claude Code 카드** — 세션을 카드로 펼치고 타일·정렬로 배치. Claude 카드는 실행 표시등, 컨텍스트 게이지·비용, 응답 대기 시 강조, 같은 파일을 여러 세션이 고칠 때 충돌 경고와 나란히 비교를 제공합니다
+- **보드 터미널 · Claude Code 카드** — 세션을 카드로 펼치고 타일·정렬로 배치. Claude 카드는 실행 표시등, 컨텍스트 게이지·비용, 응답 대기 시 강조, 같은 파일을 여러 세션이 고칠 때 충돌 경고와 나란히 비교를 제공합니다. 한 카드의 작업을 요약해 다른 카드로 넘길 수도 있습니다
+- **자동화** — 정해진 요일·시각에 Claude 카드를 열어 프롬프트나 스킬을 실행. 놓친 실행은 자동으로 돌리지 않고 알림으로 알려 줍니다
 - **로컬 · SSH 셸** — 로컬은 iTerm에 가까운 PATH·히스토리, SSH는 호스트 폴더로 묶어 두고 바로 전환
 - **파일 · 찾기 · 단축키** — 경로 바를 더블클릭해 이동, 터미널에서 ⌘F / Ctrl+F로 검색, **Help → Keyboard Shortcuts** (`⌘⇧/` / `Ctrl+Shift+/`)로 전체 단축키 확인
 - **팀 수신함** — 작업 지시서를 주고받고 Claude 카드에 끌어 놓아 실행, 질문·답변 채널
 - **메모** — 폴더로 정리하는 저널, 검색, Claude로 하루·한 주 요약
 - **회의 기록** — 마이크 녹음, 실시간 받아쓰기, 요약
+- **왼쪽 탭 정리** — 탭을 꾹 눌러 끌어 순서를 바꾸고, 덜 쓰는 탭은 **…** 메뉴로 모읍니다
 - **자동 업데이트** — GitHub Releases 기반. 설정에서 버전 확인·업데이트 가능 (패키지 빌드)
 
 시즌 테마(눈·단풍·벚꽃·비·반딧불)를 보드에 켤 수 있습니다. 눈은 Option 드래그로 굴리고, 비 테마에서는 Option을 누르면 우산으로 빗줄기를 가릴 수 있습니다.
@@ -85,43 +87,24 @@ npm run rebuild:native
 
 > Repo folder: `drift-app`. npm packages: `@drift/*`.
 
-## Release (macOS)
+## Release
 
-`electron-builder` + `electron-updater` → **GitHub Releases**.
+`electron-builder` + `electron-updater` → **GitHub Releases**. `scripts/release.mjs`가 macOS와 Windows를 한 번에 올립니다.
 
-1. [`apps/desktop/package.json`](apps/desktop/package.json) (및 루트) `"version"` 올리기
-2. `export GH_TOKEN=ghp_...`
-3. 로컬 확인: `npm run dist:mac`
-4. 배포: `npm run release:mac`
+1. [`apps/desktop/package.json`](apps/desktop/package.json) 과 루트 `package.json`의 `"version"` 올리기 (기능 추가는 `0.x.0`, 수정은 `0.x.y`)
+2. 커밋하고 `main`에 push
+3. `GH_TOKEN=... npm run release` (한 플랫폼만: `npm run release -- mac` / `-- win`)
+
+스크립트는 먼저 **초안** 릴리스를 만들고, 플랫폼별로 빌드·업로드한 뒤, 필요한 파일이 모두 있는지 확인하고 공개합니다. 공개 후 `latest-mac.yml` / `latest.yml`이 새 버전을 가리키는지도 확인합니다. 중간에 실패하면 초안이 남으니 같은 명령을 다시 실행하면 이어서 진행합니다. 커밋하지 않은 변경이 있거나 HEAD가 `origin/main`이 아니면 실행되지 않습니다.
 
 포함되어야 하는 산출물:
 
-- `Drift-*-mac-*.dmg` (설치)
-- `Drift-*-mac-*.zip` (자동 업데이트)
-- `latest-mac.yml`
+- `Drift-*-mac-*.dmg` (설치), `Drift-*-mac-*.zip` (자동 업데이트), `latest-mac.yml`
+- `Drift-*-win-*.exe`, `Drift-*-win-*.zip`, `latest.yml`
 
-현재 macOS는 Apple Developer ID 서명·공증 없이 배포됩니다 (`identity: null`).
+macOS는 Apple Developer ID 서명·공증 없이 배포됩니다 (`identity: null`).
 
-## Release (Windows)
-
-Windows 설치 파일은 Windows에서 빌드해야 합니다 (`node-pty`). Mac에서는 GitHub Actions를 사용합니다.
-
-- 태그 `v*` push 또는 Actions → **Release Windows** → Run workflow  
-- 워크플로: [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml)
-
-로컬 (Windows):
-
-```bash
-npm ci
-npm run dist:win
-npm run release:win   # needs GH_TOKEN
-```
-
-산출물:
-
-- `Drift-*-win-*-setup.exe` / `Drift-*-win-*.exe`
-- `Drift-*-win-*.zip`
-- `latest.yml`
+Windows만 따로 올려야 하면 태그 `v*` push 또는 Actions → **Release Windows** → Run workflow ([`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml))를 쓸 수도 있습니다. Windows 로컬 빌드는 `npm ci && npm run dist:win` 입니다 (`node-pty` 때문에 Windows에서 빌드).
 
 패키지 앱은 실행 시(및 주기적으로) 업데이트를 확인합니다. 새 버전이 있으면 스플래시에서 **나중에** / **업데이트** → 다운로드 → **다시 시작하여 설치** 흐름으로 이어집니다. **설정 → 버전**에서도 현재 버전을 보고 업데이트를 확인할 수 있습니다.
 

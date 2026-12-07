@@ -24,7 +24,8 @@ Drift는 터미널과 Claude Code 세션을 카드로 펼쳐 두는 데스크톱
 ## 둘러보기
 
 - [보드와 셸](/board): 카드 배치, 로컬·SSH 셸
-- [Claude Code 카드](/claude): 상태 표시, 컨텍스트·비용, 파일 충돌
+- [Claude Code 카드](/claude): 상태 표시, 컨텍스트·비용, 파일 충돌, 다른 카드로 넘기기
+- [자동화](/automations): 정해진 시각에 Claude 실행
 - [팀 수신함](/inbox): 작업 지시서 주고받기
 - [메모](/memo): 폴더 저널, 검색, 요약
 - [설정과 업데이트](/settings)
