@@ -88,6 +88,7 @@ import {
   saveJournalAsset,
   saveJournalNote,
   upsertJournalSummary,
+  watchJournal,
 } from "./journal";
 import {
   createJournalBackup,
@@ -4221,6 +4222,11 @@ app.whenReady().then(async () => {
   createWindow();
   initAutoUpdater(() => mainWindow);
   void maybeRunScheduledJournalBackup();
+  void watchJournal(() => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send("journal:changed");
+    }
+  });
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

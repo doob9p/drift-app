@@ -728,6 +728,7 @@ export type DesktopApi = {
       }
     | { error: string; runId?: string }
   >;
+  onJournalChanged: (cb: () => void) => () => void;
   listJournalNotes: () => Promise<
     Array<{
       id: string;
@@ -1285,6 +1286,11 @@ const api: DesktopApi = {
   deleteMeeting: (id) => ipcRenderer.invoke("meeting:delete", id),
   exportMeeting: (id) => ipcRenderer.invoke("meeting:export", id),
   summarizeMeeting: (id) => ipcRenderer.invoke("meeting:summarize", id),
+  onJournalChanged: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on("journal:changed", listener);
+    return () => ipcRenderer.removeListener("journal:changed", listener);
+  },
   listJournalNotes: () => ipcRenderer.invoke("journal:list"),
   createJournalNote: (input) => ipcRenderer.invoke("journal:create", input),
   getJournalNote: (id) => ipcRenderer.invoke("journal:get", id),

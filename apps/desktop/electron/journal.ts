@@ -1,4 +1,5 @@
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { app } from "electron";
 import { newId } from "@drift/core";
@@ -364,6 +365,43 @@ export async function upsertJournalSummary(opts: {
     range: opts.range,
     body: opts.body,
   });
+}
+
+/**
+ * Watch the journal folder for changes made outside the app (e.g. the /daily
+ * skill writing a new note straight to disk). Only meta.json / folders.json /
+ * note-folder add-remove matter for the list; media and body edits are ignored.
+ */
+export async function watchJournal(onChange: () => void): Promise<() => void> {
+  await ensureRoot();
+  let timer: NodeJS.Timeout | null = null;
+  let watcher: FSWatcher | null = null;
+  try {
+    watcher = watch(journalRoot(), { recursive: true }, (_event, filename) => {
+      const name = filename ? String(filename) : "";
+      if (name) {
+        const parts = name.split(path.sep);
+        const base = parts[parts.length - 1];
+        const relevant =
+          base === "meta.json" ||
+          base === "folders.json" ||
+          (parts.length === 1 && !base.startsWith("."));
+        if (!relevant) return;
+      }
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        onChange();
+      }, 300);
+    });
+    watcher.on("error", (err) => console.warn("[journal] watch error", err));
+  } catch (err) {
+    console.warn("[journal] watch failed", err);
+  }
+  return () => {
+    if (timer) clearTimeout(timer);
+    watcher?.close();
+  };
 }
 
 export { journalRoot, noteDir };

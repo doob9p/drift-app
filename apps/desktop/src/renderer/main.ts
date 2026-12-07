@@ -5206,6 +5206,10 @@ function applyFlowEvent(event: FlowEvent): void {
 }
 
 api.onFlowEvent((event) => applyFlowEvent(event));
+// 메모가 앱 밖(/daily·/weekly 스킬 등)에서 추가·변경되면 목록을 다시 읽는다.
+api.onJournalChanged(() => {
+  if (activeNav === "journal") void refreshJournalList();
+});
 
 board.root.addEventListener("board:add-prompt", ((e: CustomEvent<{ tabId: string }>) => {
   if (!CURSOR_API_UI_ENABLED) return;
