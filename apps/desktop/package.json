@@ -1,7 +1,7 @@
 {
   "name": "@drift/desktop",
   "productName": "Drift",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "description": "Drift — board for terminals, SSH sessions, and Claude Code",
   "author": "doob9p",

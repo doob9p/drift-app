@@ -207,6 +207,53 @@ export function mountAutomationsPane(deps: {
       .join("");
   }
 
+  function fmtTime(v: string): string {
+    const [h, m] = v.split(":").map(Number);
+    const hh = h % 12 === 0 ? 12 : h % 12;
+    return `${t(h < 12 ? "auto.am" : "auto.pm")} ${hh}:${String(m).padStart(2, "0")}`;
+  }
+
+  function syncTime(): void {
+    const label = editor?.querySelector(".au-time-label");
+    if (label) label.textContent = fmtTime(field("time").value || "18:00");
+  }
+
+  function renderTimePop(): void {
+    const pop = editor!.querySelector<HTMLElement>(".au-timepop")!;
+    const [h, m] = (field("time").value || "18:00").split(":").map(Number);
+    const pm = h >= 12;
+    const h12 = h % 12 === 0 ? 12 : h % 12;
+    const mins = Array.from({ length: 12 }, (_, i) => i * 5);
+    if (!mins.includes(m)) mins.push(m), mins.sort((a, b) => a - b);
+    const col = (items: { v: number; label: string; on: boolean; k: string }[]) =>
+      `<div class="au-tcol">${items
+        .map((i) => `<button type="button" class="au-topt${i.on ? " on" : ""}" data-tk="${i.k}" data-tv="${i.v}">${i.label}</button>`)
+        .join("")}</div>`;
+    pop.innerHTML =
+      col([
+        { v: 0, label: t("auto.am"), on: !pm, k: "ap" },
+        { v: 1, label: t("auto.pm"), on: pm, k: "ap" },
+      ]) +
+      col(Array.from({ length: 12 }, (_, i) => i + 1).map((v) => ({ v, label: String(v), on: v === h12, k: "h" }))) +
+      col(mins.map((v) => ({ v, label: String(v).padStart(2, "0"), on: v === m, k: "m" })));
+    pop.querySelector(".au-tcol:nth-child(3) .on, .au-tcol:nth-child(2) .on")?.scrollIntoView({ block: "nearest" });
+    pop.querySelectorAll(".au-tcol").forEach((c) => c.querySelector(".on")?.scrollIntoView({ block: "center" }));
+  }
+
+  function setTime(kind: string, v: number): void {
+    const [h, m] = (field("time").value || "18:00").split(":").map(Number);
+    let pm = h >= 12;
+    let h12 = h % 12 === 0 ? 12 : h % 12;
+    let mm = m;
+    if (kind === "ap") pm = v === 1;
+    else if (kind === "h") h12 = v;
+    else mm = v;
+    const H = (h12 % 12) + (pm ? 12 : 0);
+    field("time").value = `${String(H).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+    syncTime();
+    renderTimePop();
+  }
+
   function buildEditor(item: Item | null): HTMLElement {
     const el = document.createElement("div");
     el.className = "modal modal-automation";
@@ -222,7 +269,11 @@ export function mountAutomationsPane(deps: {
           )
           .join("")}
       </div>
-      <input type="time" class="au-in au-time" data-f="time" value="${escapeHtml(item?.schedule.time ?? "18:00")}" />
+      <div class="au-timewrap">
+        <input type="hidden" data-f="time" value="${escapeHtml(item?.schedule.time ?? "18:00")}" />
+        <button type="button" class="au-in au-time" data-act="time"><span class="au-time-label"></span></button>
+        <div class="au-timepop hidden"></div>
+      </div>
       <div class="au-folder">
         <input type="text" class="au-in" data-f="cwd" placeholder="${escapeHtml(t("auto.f.cwd"))}" value="${escapeHtml(a?.cwd ?? "")}" />
         <button type="button" class="icon ghost au-btn" data-act="pick" title="${escapeHtml(t("auto.f.pick"))}">${icons.folderOpen(14)}</button>
@@ -290,6 +341,7 @@ export function mountAutomationsPane(deps: {
     backdrop.addEventListener("click", onClick);
     document.body.append(backdrop);
     window.addEventListener("keydown", onKey, true);
+    syncTime();
     if (item) renderRuns(item);
     else field("name").focus();
   }
@@ -300,6 +352,17 @@ export function mountAutomationsPane(deps: {
 
   function onClick(e: Event): void {
     const target = e.target as HTMLElement;
+    const pop = editor?.querySelector<HTMLElement>(".au-timepop");
+    const opt = target.closest<HTMLElement>(".au-topt");
+    if (opt) {
+      setTime(opt.dataset.tk!, Number(opt.dataset.tv));
+      return;
+    }
+    if (target.closest('[data-act="time"]')) {
+      if (pop?.classList.toggle("hidden") === false) renderTimePop();
+      return;
+    }
+    if (pop && !target.closest(".au-timepop")) pop.classList.add("hidden");
     const btn = target.closest<HTMLElement>("[data-act],[data-day],.au-run-head");
     if (!btn) return;
     const rowId = target.closest<HTMLElement>(".au-item")?.dataset.id;
@@ -349,6 +412,7 @@ export function mountAutomationsPane(deps: {
         return;
       case "delete":
         if (item) {
+          if (!window.confirm(`${item.name}\n\n${t("auto.deleteConfirm")}`)) return;
           closeModal();
           void act(api.removeAutomation(item.id));
         }

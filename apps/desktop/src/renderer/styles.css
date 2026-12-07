@@ -10196,7 +10196,52 @@ html.is-mac .update-bar {
   align-items: center;
   gap: 3px;
 }
-.au-time { width: auto; align-self: flex-start; }
+.au-timewrap { position: relative; align-self: flex-start; }
+.au-time {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+}
+.au-time svg { color: var(--text-3); }
+.au-time:hover { border-color: var(--accent); }
+.au-timepop {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 5;
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.au-timepop.hidden { display: none; }
+.au-tcol {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 168px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.au-tcol::-webkit-scrollbar { display: none; }
+.au-topt {
+  min-width: 42px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2, var(--text));
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+.au-topt:hover { background: var(--accent-soft); }
+.au-topt.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .au-day {
   padding: 3px 0;
   min-width: 0;
