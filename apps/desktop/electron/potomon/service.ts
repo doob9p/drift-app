@@ -346,6 +346,8 @@ export function createPotomonService(opts: {
 
   // 원격 대전 결과 → 전적 (끊김·시간초과 제외). Patchbay relayNotify 와 같다
   function relayNotify(ev: string, data: any) {
+    // 진행 중인 대전 목록: potomon:state 스냅샷이 옛 값으로 덮어쓰지 않도록 여기서도 갱신한다
+    if (ev === "potomon:live") lives = Array.isArray(data) ? data : [];
     if (ev === "potomon:battle" && data?.over && !data.dropped && !data.watch) {
       companion.recordBattle(data.winner == null ? null : data.winner === data.side);
     }
