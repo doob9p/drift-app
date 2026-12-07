@@ -93,47 +93,6 @@ export type ClaudeCard = BoardCardBase & {
   minimized?: boolean;
 };
 
-export type PromptRunStatus =
-  | "idle"
-  | "running"
-  | "waiting"
-  | "done"
-  | "error";
-
-/** Chat turns stored with the prompt card so restart restores the thread. */
-export type PersistedChatMessage =
-  | {
-      role: "user";
-      text: string;
-      refs?: { name: string; kind: "file" | "dir" }[];
-      attachments?: { name: string; kind: "image" | "text" | "binary" }[];
-    }
-  | {
-      role: "assistant";
-      text: string;
-      tokens?: number;
-      modelId?: string;
-      cost?: string;
-      ts?: number;
-    }
-  | { role: "system"; text: string }
-  | { role: "error"; text: string }
-  | { role: "plan"; steps: string[] };
-
-export type PromptCard = BoardCardBase & {
-  kind: "prompt";
-  tabId: string;
-  title?: string;
-  /** Parent prompt card id when this card is a subagent. */
-  parentId?: string;
-  runStatus?: PromptRunStatus;
-  /** Cursor SDK agent for multi-turn resume across app restarts. */
-  agentId?: string;
-  agentStoreCwd?: string;
-  /** Visible chat thread for this card. Cleared when the card is closed. */
-  messages?: PersistedChatMessage[];
-};
-
 export type FlowCardRunStatus =
   | "idle"
   | "running"
@@ -223,7 +182,6 @@ export type WebCard = BoardCardBase & {
 export type BoardCard =
   | TerminalCard
   | ClaudeCard
-  | PromptCard
   | FlowCard
   | FlowInspectCard
   | ArtifactCard
@@ -245,7 +203,6 @@ export type BoardFocus = {
   kind:
     | "terminal"
     | "claude"
-    | "prompt"
     | "flow"
     | "flowInspect"
     | "artifact"

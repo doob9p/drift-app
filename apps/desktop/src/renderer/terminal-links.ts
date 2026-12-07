@@ -52,7 +52,7 @@ function splitLineCol(pathWithLoc: string): {
   column?: number;
 } {
   // Windows drive `C:` must not be eaten as a line number.
-  const m = pathWithLoc.match(/^(.*):(\d+)(?::(\d+))?$/);
+  const m = pathWithLoc.match(/^(.*?):(\d+)(?::(\d+))?$/);
   if (!m || /^[A-Za-z]$/.test(m[1] || "")) {
     return { path: pathWithLoc.replace(/[.,;!?]+$/g, "") };
   }
@@ -133,7 +133,7 @@ export function parseTerminalLinkText(raw: string): ParsedTerminalLink | null {
     !isAbsolutePath(path) &&
     !path.startsWith("./") &&
     !path.startsWith("../") &&
-    !new RegExp(String.raw`\.${FILE_EXT}$`, "i").test(path.split("/").pop() || "")
+    !new RegExp(String.raw`\.(?:${FILE_EXT})$`, "i").test(path.split("/").pop() || "")
   ) {
     // Reject bare words that aren't clearly paths.
     if (!path.includes("/")) return null;
@@ -169,7 +169,7 @@ const COMPLETE_EXT_RE = new RegExp(
  * TUI hard wraps (Claude Code breaks a long path at its own width and indents
  * the rest on the next line).
  */
-class FilePathLinkProvider implements ILinkProvider {
+export class FilePathLinkProvider implements ILinkProvider {
   constructor(
     private readonly terminal: Terminal,
     private readonly activate: (event: MouseEvent, text: string) => void

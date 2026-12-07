@@ -43,26 +43,23 @@ import type {
   FlowCardStepState,
   FlowInspectCard,
   JournalCard,
-  PromptCard,
-  PromptRunStatus,
   TerminalCard,
 } from "./board-types.js";
 import type { WebCard } from "./board-types.js";
 import { basenamePath, renderArtifactHtml } from "./artifact-preview.js";
 import { renderMarkdown } from "./markdown.js";
-import { CURSOR_API_UI_ENABLED } from "./feature-flags.js";
 import {
   mountJournalEditor,
   type JournalEditorController,
 } from "./journal-editor.js";
 import { askFsText } from "./files-tree.js";
-import { createEditTracker } from "./claude-conflicts.js";
+import { createEditTracker, type EditHunk } from "./claude-conflicts.js";
+import { openConflictDiff } from "./claude-conflict-diff.js";
 
 /** Extensible overflow actions on each terminal card (⋯ menu). */
 export type TerminalOverflowAction =
   | "open-claude"
   | "open-cursor"
-  | "add-prompt"
   | "gather-cwd"
   | "fit-cwd";
 
@@ -82,7 +79,6 @@ export type BoardPaneHandlers = {
   onCloseCard: (cardId: string) => void;
   onLayoutChange: () => void;
   onCloseTerminal: (tabId: string) => void;
-  onClosePrompt: (cardId: string) => void;
   onCloseFlow: (cardId: string) => void;
   onCloseFlowInspect: (cardId: string) => void;
   onCloseArtifact: (cardId: string) => void;
@@ -103,9 +99,6 @@ export type BoardPaneHandlers = {
     input: { mime: string; dataBase64: string; name?: string }
   ) => Promise<{ ok: true; relativePath: string } | { error: string }>;
   onToggleMinimize: (cardId: string) => void;
-  onPromptSend: (cardId: string) => void;
-  onPromptInputKeydown: (cardId: string, e: KeyboardEvent) => void;
-  onAddSub: (parentCardId: string) => void;
   onToggleBroadcast: () => void;
   onToggleBroadcastMember: (tabId: string) => void;
   onTerminalOverflowAction: (
@@ -404,20 +397,11 @@ const TERMINAL_OVERFLOW_ITEMS: Array<{
     labelKey: "board.menu.gatherCwd",
     icon: icons.gatherPair,
   },
-  ...(CURSOR_API_UI_ENABLED
-    ? ([
-        {
-          id: "open-cursor",
-          labelKey: "board.menu.openCursor",
-          icon: icons.openCursor,
-        },
-        {
-          id: "add-prompt",
-          labelKey: "board.menu.addPrompt",
-          icon: icons.addPrompt,
-        },
-      ] as const)
-    : []),
+  {
+    id: "open-cursor",
+    labelKey: "board.menu.openCursor",
+    icon: icons.openCursor,
+  },
 ];
 
 export type BoardPane = {
@@ -478,11 +462,6 @@ export type BoardPane = {
   minimizeOtherTerminals: (exceptTabId: string) => void;
   expandTerminal: (tabId: string) => void;
   removeTab: (tabId: string) => void;
-  addPrompt: (
-    tabId: string,
-    title?: string,
-    opts?: { parentId?: string }
-  ) => PromptCard;
   addFlow: (input: {
     flowId: string;
     title: string;
@@ -562,23 +541,6 @@ export type BoardPane = {
   ) => void;
   /** Append live log text without rebuilding the whole flow card. */
   appendFlowStepOutput: (cardId: string, stepId: string, chunk: string) => void;
-  getPromptEls: (cardId: string) => {
-    thread: HTMLElement;
-    input: HTMLDivElement;
-    send: HTMLButtonElement;
-    context: HTMLElement;
-    composer: HTMLElement;
-    attachments: HTMLElement;
-    attachBtn: HTMLButtonElement;
-    fileInput: HTMLInputElement;
-  } | null;
-  updatePromptContext: (
-    cardId: string,
-    info: { kind: string; path: string; title: string }
-  ) => void;
-  setPromptSendBusy: (cardId: string, busy: boolean) => void;
-  setPromptRunStatus: (cardId: string, status: PromptRunStatus) => void;
-  countPromptChildren: (parentId: string) => number;
   applyPersisted: (state: BoardPersistedState, liveTabIds: Set<string>) => void;
   toPersisted: () => BoardPersistedState;
   refreshTitles: (tabId: string, title: string) => void;
@@ -598,8 +560,11 @@ export type BoardPane = {
    */
   noteClaudeEdit: (
     cardId: string,
-    file: string
+    file: string,
+    hunks?: EditHunk[]
   ) => { file: string; otherIds: string[]; otherTitles: string[] } | null;
+  /** Side-by-side changes each Claude card made to `file`. */
+  openClaudeConflictDiff: (file: string) => void;
   setMinimized: (cardId: string, minimized: boolean) => void;
   findCard: (cardId: string) => BoardCard | undefined;
   removeCard: (cardId: string) => void;
@@ -636,10 +601,6 @@ function uid(prefix: string): string {
 
 const TERM_W = 720;
 const TERM_H = 630;
-const PROMPT_W = 380;
-const PROMPT_H = 520;
-const SUB_PROMPT_W = 320;
-const SUB_PROMPT_H = 420;
 const FLOW_W = 520;
 const FLOW_H = 220;
 const FLOW_INSPECT_W = 360;
@@ -743,7 +704,6 @@ const WEB_W = 640;
 const WEB_H = 460;
 const CHIP_W = 200;
 const CHIP_H = 36;
-export const MAX_PROMPT_SUBS = 4;
 const ZOOM_ABS_MIN = 0.15;
 const ZOOM_MAX = 4;
 const ZOOM_BTN_STEP = 1.25;
@@ -825,8 +785,6 @@ function cardScrollSurface(target: Element): HTMLElement | null {
     const editor = journalBody.querySelector(".journal-editor");
     if (editor instanceof HTMLElement) return editor;
   }
-  const thread = target.closest(".board-prompt-thread");
-  if (thread instanceof HTMLElement) return thread;
   // 보드 위 게임 창: 포커스된 창의 본문만 스크롤 (카드와 같은 규칙)
   const gameScroll = target.closest(".pt-win.is-focused .pt-root");
   if (gameScroll instanceof HTMLElement) return gameScroll;
@@ -893,10 +851,7 @@ function cardTitle(card: BoardCard): string {
   ) {
     return card.title;
   }
-  if (card.kind === "flow" || card.kind === "flowInspect") {
-    return card.title || "Flow";
-  }
-  return card.title || "Prompt";
+  return card.title || "Flow";
 }
 
 function cardSize(card: BoardCard): { w: number; h: number } {
@@ -1091,10 +1046,6 @@ export function createBoardPane(
           if (action === "fit-cwd") gatherCwdPair(owner.id);
           else gatherCwdLinkedRow(owner.id);
         }
-        return;
-      }
-      if (action === "add-prompt") {
-        requestAddPrompt(tabId);
         return;
       }
       if (action === "open-claude" || action === "open-cursor") {
@@ -1585,32 +1536,6 @@ export function createBoardPane(
     linksSvg.setAttribute("viewBox", `${lx} ${ly} ${lw} ${lh}`);
 
     const parts: string[] = [];
-    for (const prompt of cards) {
-      if (prompt.kind !== "prompt") continue;
-      const term = cards.find(
-        (c): c is TerminalCard =>
-          c.kind === "terminal" && c.tabId === prompt.tabId
-      );
-      // Root prompts link to terminal; subs mainly link to parent (term link only for roots).
-      if (term && !prompt.parentId) {
-        const active =
-          focus?.cardId === prompt.id ||
-          focus?.cardId === term.id ||
-          (focus?.tabId === prompt.tabId && focus.kind === "prompt");
-        pushBezierLink(parts, term, prompt, active, "term");
-      }
-      if (prompt.parentId) {
-        const parent = cards.find(
-          (c): c is PromptCard =>
-            c.kind === "prompt" && c.id === prompt.parentId
-        );
-        if (parent) {
-          const active =
-            focus?.cardId === prompt.id || focus?.cardId === parent.id;
-          pushBezierLink(parts, parent, prompt, active, "sub");
-        }
-      }
-    }
     for (const inspect of cards) {
       if (inspect.kind !== "flowInspect") continue;
       const flow = cards.find(
@@ -1677,30 +1602,6 @@ export function createBoardPane(
       pushBezierLink(parts, source, web, active, "web");
     }
     linksSvg.innerHTML = parts.join("");
-  }
-
-  function resolvePromptTabId(): string | null {
-    if (focus?.tabId) return focus.tabId;
-    const openTerm = cards.find(
-      (c): c is TerminalCard => c.kind === "terminal" && !c.minimized
-    );
-    if (openTerm) return openTerm.tabId;
-    const anyTerm = cards.find(
-      (c): c is TerminalCard => c.kind === "terminal"
-    );
-    return anyTerm?.tabId ?? null;
-  }
-
-  function requestAddPrompt(tabId?: string | null): void {
-    const id = tabId || resolvePromptTabId();
-    if (!id) return;
-    root.dispatchEvent(
-      new CustomEvent("board:add-prompt", { detail: { tabId: id } })
-    );
-  }
-
-  function syncAddPromptEnabled(): void {
-    // Prompt is opened from the terminal ⋯ menu; no per-card header button.
   }
 
   function schedulePersist(): void {
@@ -2183,8 +2084,8 @@ export function createBoardPane(
   }
 
   /**
-   * Tidy every card on the board: session clusters (terminal/Claude + prompts
-   * + linked files/web) first, then flows with their inspect panels, then
+   * Tidy every card on the board: session clusters (terminal/Claude + linked
+   * files/web) first, then flows with their inspect panels, then
    * everything else (memos, unlinked files/web…) in linked groups.
    */
   function arrangeCards(): void {
@@ -2237,74 +2138,26 @@ export function createBoardPane(
       }
 
       type Unit = {
-        term?: PtyBoardCard;
+        term: PtyBoardCard;
         termSize: { w: number; h: number };
-        prompts: PromptCard[];
-        roots: PromptCard[];
         w: number;
         h: number;
       };
-      const placedPrompts = new Set<string>();
       /** Every card given a new position — leftovers are placed at the end. */
       const placed = new Set<string>();
       const boxOf = (c: BoardCard): { w: number; h: number } =>
         "minimized" in c && c.minimized ? { w: CHIP_W, h: CHIP_H } : { w: c.w, h: c.h };
-      const unitLayout = (
-        term: PtyBoardCard | undefined,
-        prompts: PromptCard[]
-      ): Unit => {
-        const termSize = term
-          ? term.minimized
-            ? { w: CHIP_W, h: CHIP_H }
-            : { w: term.w, h: term.h }
-          : { w: 0, h: 0 };
-        const roots = prompts.filter((p) => !p.parentId);
-        let stackH = 0;
-        let stackW = 0;
-        for (const root of roots) {
-          const kids = prompts.filter((p) => p.parentId === root.id);
-          const kidsH =
-            kids.length === 0
-              ? 0
-              : kids.reduce((sum, p, i) => sum + p.h + (i > 0 ? GAP_Y : 0), 0);
-          const kidsW = kids.reduce((m, p) => Math.max(m, p.w), 0);
-          const blockH = Math.max(root.h, kidsH || 0);
-          const blockW = root.w + (kids.length ? GAP_X + kidsW : 0);
-          stackH += (stackH > 0 ? GAP_Y : 0) + blockH;
-          stackW = Math.max(stackW, blockW);
-        }
-        const w = termSize.w + (term && roots.length ? GAP_X : 0) + stackW;
-        const h = Math.max(termSize.h, stackH, 1);
-        return { term, termSize, prompts, roots, w, h };
+      const unitLayout = (term: PtyBoardCard): Unit => {
+        const termSize = term.minimized
+          ? { w: CHIP_W, h: CHIP_H }
+          : { w: term.w, h: term.h };
+        return { term, termSize, w: termSize.w, h: Math.max(termSize.h, 1) };
       };
-      const placeUnit = (u: Unit, x0: number, y: number): void => {
-        let x = x0;
-        if (u.term) {
-          u.term.x = x;
-          u.term.y = y;
-          clampCardInWorld(u.term);
-          placed.add(u.term.id);
-          x += u.termSize.w + (u.roots.length ? GAP_X : 0);
-        }
-        let py = y;
-        for (const root of u.roots) {
-          root.x = x;
-          root.y = py;
-          clampCardInWorld(root);
-          placed.add(root.id);
-          const kids = u.prompts.filter((p) => p.parentId === root.id);
-          let cy = py;
-          const cx = x + root.w + GAP_X;
-          for (const child of kids) {
-            child.x = cx;
-            child.y = cy;
-            clampCardInWorld(child);
-            placed.add(child.id);
-            cy += child.h + GAP_Y;
-          }
-          const blockH = Math.max(root.h, kids.length ? cy - py - GAP_Y : root.h);
-          py += blockH + GAP_Y;
-        }
+      const placeUnit = (u: Unit, x: number, y: number): void => {
+        u.term.x = x;
+        u.term.y = y;
+        clampCardInWorld(u.term);
+        placed.add(u.term.id);
       };
 
       let colX = ORIGIN_X;
@@ -2350,12 +2203,6 @@ export function createBoardPane(
         y += groupH + GROUP_GAP_Y;
       };
 
-      const promptsFor = (tabId: string): PromptCard[] =>
-        cards.filter(
-          (c): c is PromptCard =>
-            c.kind === "prompt" && c.tabId === tabId && !placedPrompts.has(c.id)
-        );
-
       // Clusters in board order (first appearance of a member card).
       const clusterOrder: string[] = [];
       const clusterPtys = new Map<string, PtyBoardCard[]>();
@@ -2373,11 +2220,7 @@ export function createBoardPane(
           if (a.kind !== b.kind) return a.kind === "terminal" ? -1 : 1;
           return a.z - b.z;
         });
-        const units = ptys.map((pty) => {
-          const prompts = promptsFor(pty.tabId);
-          prompts.forEach((p) => placedPrompts.add(p.id));
-          return unitLayout(pty, prompts);
-        });
+        const units = ptys.map((pty) => unitLayout(pty));
         const extras = cards.filter(
           (c): c is ArtifactCard | WebCard =>
             (c.kind === "artifact" || c.kind === "web") &&
@@ -2385,17 +2228,6 @@ export function createBoardPane(
             find(c.id) === root
         );
         placeCluster(units, extras);
-      }
-
-      // Prompt groups whose terminal is gone.
-      const ptyTabs = new Set(cards.filter(isPtyCard).map((c) => c.tabId));
-      for (const card of cards) {
-        if (card.kind !== "prompt" || ptyTabs.has(card.tabId)) continue;
-        const prompts = promptsFor(card.tabId);
-        if (prompts.length === 0) continue;
-        prompts.forEach((p) => placedPrompts.add(p.id));
-        ptyTabs.add(card.tabId);
-        placeCluster([unitLayout(undefined, prompts)], []);
       }
 
       // Flows, each with its inspect panels stacked to the right.
@@ -2435,7 +2267,7 @@ export function createBoardPane(
       // non-file/web card anchors the group, the rest stack to its right.
       const leftoverGroups = new Map<string, BoardCard[]>();
       for (const card of cards) {
-        if (placed.has(card.id) || placedPrompts.has(card.id)) continue;
+        if (placed.has(card.id)) continue;
         const key = find(card.id);
         if (!leftoverGroups.has(key)) leftoverGroups.set(key, []);
         leftoverGroups.get(key)!.push(card);
@@ -2586,7 +2418,6 @@ export function createBoardPane(
       if (next?.cardId === id) clearUnseen(el);
     }
     if (broadcastActive) syncBroadcastUi(true, broadcastMembers);
-    syncAddPromptEnabled();
     syncCwdPairChrome();
     updateLinks();
     updateMinimap();
@@ -2650,8 +2481,6 @@ export function createBoardPane(
       setFocus({ kind: "terminal", cardId: card.id, tabId: card.tabId });
     } else if (card.kind === "claude") {
       setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
-    } else if (card.kind === "prompt") {
-      setFocus({ kind: "prompt", cardId: card.id, tabId: card.tabId });
     } else if (card.kind === "artifact") {
       setFocus({
         kind: "artifact",
@@ -2765,15 +2594,7 @@ export function createBoardPane(
       setFocus({ kind: best.kind, cardId: best.id, tabId: best.tabId });
     }
     ensureCardVisible(best);
-    const el = cardEls.get(best.id);
-    if (best.kind === "prompt") {
-      const input = el?.querySelector(
-        "[data-prompt-input]"
-      ) as HTMLElement | null;
-      input?.focus({ preventScroll: true });
-    } else {
-      el?.focus({ preventScroll: true });
-    }
+    cardEls.get(best.id)?.focus({ preventScroll: true });
     return true;
   }
 
@@ -2802,7 +2623,6 @@ export function createBoardPane(
         minBtn.title = label;
         minBtn.setAttribute("aria-label", label);
       }
-      if (isPtyCard(card)) syncAddPromptEnabled();
     }
     updateLinks();
   }
@@ -2861,8 +2681,6 @@ export function createBoardPane(
         setFocus({ kind: "terminal", cardId: card.id, tabId: card.tabId });
       } else if (card.kind === "claude") {
         setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
-      } else if (card.kind === "prompt") {
-        setFocus({ kind: "prompt", cardId: card.id, tabId: card.tabId });
       } else if (card.kind === "artifact") {
         setFocus({
           kind: "artifact",
@@ -2894,7 +2712,6 @@ export function createBoardPane(
   type ResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 
   function cardMinSize(card: BoardCard): { minW: number; minH: number } {
-    if (card.kind === "prompt") return { minW: 300, minH: 280 };
     if (card.kind === "flow") return { minW: 360, minH: 180 };
     if (card.kind === "flowInspect") return { minW: 280, minH: 220 };
     if (card.kind === "artifact") return { minW: 260, minH: 200 };
@@ -3315,7 +3132,7 @@ export function createBoardPane(
       .flatMap((c) =>
         c.others.map(
           (other) => `
-      <button type="button" class="board-overflow-item" role="menuitem" data-conflict-card="${esc(other)}" title="${esc(c.file)}">
+      <button type="button" class="board-overflow-item" role="menuitem" data-conflict-file="${esc(c.file)}" title="${esc(c.file)}">
         <span class="board-overflow-label">${esc(basenamePath(c.file))}</span>
         <span class="claude-conflict-peer">${esc(claudeTitleOf(other))}</span>
       </button>`
@@ -3327,15 +3144,25 @@ export function createBoardPane(
     placeClaudeChromeMenu(anchor, menu);
     menu.addEventListener("click", (e) => {
       const btn = (e.target as HTMLElement).closest(
-        "[data-conflict-card]"
+        "[data-conflict-file]"
       ) as HTMLElement | null;
-      const target = btn?.dataset.conflictCard;
-      if (!target) return;
+      const file = btn?.dataset.conflictFile;
+      if (!file) return;
       closeTerminalOverflowMenu();
-      focusCard(target);
+      showConflictDiff(file);
     });
     document.addEventListener("pointerdown", onOverflowOutside, true);
     document.addEventListener("keydown", onOverflowKeydown, true);
+  }
+
+  function showConflictDiff(file: string): void {
+    const live = new Set(cards.filter((c) => c.kind === "claude").map((c) => c.id));
+    openConflictDiff({
+      file,
+      entries: editTracker.editsFor(file).filter((e) => live.has(e.cardId)),
+      titleOf: claudeTitleOf,
+      onFocusCard: focusCard,
+    });
   }
 
   function formatTokens(n: number): string {
@@ -4030,133 +3857,6 @@ export function createBoardPane(
         badge.setAttribute("aria-hidden", member ? "false" : "true");
       }
     }
-  }
-
-  function syncPromptStatusBadge(card: PromptCard): void {
-    const el = cardEls.get(card.id);
-    if (!el) return;
-    const badge = el.querySelector(
-      "[data-prompt-status]"
-    ) as HTMLElement | null;
-    if (!badge) return;
-    const status = card.runStatus || "idle";
-    badge.dataset.status = status;
-    badge.classList.toggle("is-hidden", status === "idle");
-    const label =
-      status === "running"
-        ? t("board.subRunning")
-        : status === "waiting"
-          ? t("board.subWaiting")
-          : status === "done"
-            ? t("board.subDone")
-            : status === "error"
-              ? t("board.subError")
-              : "";
-    badge.textContent = label;
-  }
-
-  function buildPromptCard(card: PromptCard, sessionTitle: string): HTMLElement {
-    const el = document.createElement("article");
-    el.className = `board-card board-card-prompt${card.parentId ? " is-sub" : ""}`;
-    el.tabIndex = -1;
-    el.dataset.cardId = card.id;
-    el.dataset.tabId = card.tabId;
-    if (card.parentId) el.dataset.parentId = card.parentId;
-    const canAddSub = !card.parentId;
-    el.innerHTML = `
-      <header class="board-card-head">
-        <span class="board-card-ico" aria-hidden="true">${card.parentId ? icons.addSub(13) : icons.message(13)}</span>
-        <span class="board-card-title"></span>
-        <span class="board-card-status is-hidden" data-prompt-status data-status="idle"></span>
-        <span class="board-card-bind"></span>
-        <div class="board-card-actions">
-          ${
-            canAddSub
-              ? `<button type="button" class="icon ghost board-card-add-sub" data-i18n-title="board.addSub" title="${t("board.addSub")}" aria-label="${t("board.addSub")}">${icons.addSub(13)}</button>`
-              : ""
-          }
-          <button type="button" class="icon ghost board-card-close" data-i18n-title="board.close" title="Close">×</button>
-        </div>
-      </header>
-      <div class="board-card-body board-prompt-body">
-        <div class="chat-thread board-prompt-thread" data-prompt-thread></div>
-        <div class="agent-compose board-prompt-compose">
-          <div class="composer" data-prompt-composer>
-            <button type="button" class="composer-context is-empty" data-prompt-context title="">
-              <span class="composer-context-ico" aria-hidden="true">${icons.terminal(12)}</span>
-              <span class="composer-context-kind" data-prompt-kind></span>
-              <span class="composer-context-sep" aria-hidden="true">·</span>
-              <span class="composer-context-path" data-prompt-path></span>
-            </button>
-            <div class="composer-attachments hidden" data-prompt-attachments aria-live="polite"></div>
-            <div class="composer-input-wrap is-empty" data-prompt-wrap>
-              <div class="composer-placeholder" data-i18n="chat.placeholder" aria-hidden="true">${t("chat.placeholder")}</div>
-              <div class="composer-editor" contenteditable="true" role="textbox" aria-multiline="true" data-prompt-input></div>
-            </div>
-            <div class="composer-drop-hint" data-prompt-drop-hint data-i18n="chat.attach.dropHint" aria-hidden="true">${t("chat.attach.dropHint")}</div>
-            <div class="composer-foot">
-              <div class="composer-left">
-                <div class="mode-wrap">
-                  <button type="button" class="mode-chip" data-prompt-mode aria-haspopup="listbox" aria-expanded="false">
-                    <span class="mode-icon" data-mode-icon aria-hidden="true"></span>
-                    <span data-mode-label>Agent</span>
-                    <span class="mode-caret" aria-hidden="true">${icons.chevronDown(12)}</span>
-                  </button>
-                </div>
-                <div class="model-wrap">
-                  <button type="button" class="model-chip" data-prompt-model aria-haspopup="listbox" aria-expanded="false">
-                    <span data-model-label>Auto</span>
-                    <span class="mode-caret" aria-hidden="true">${icons.chevronDown(12)}</span>
-                  </button>
-                </div>
-              </div>
-              <div class="composer-right">
-                <input type="file" class="composer-file-input" data-prompt-file-input multiple hidden />
-                <button type="button" class="icon ghost composer-attach-btn" data-prompt-attach data-i18n-title="chat.attach" title="${t("chat.attach")}" aria-label="${t("chat.attach")}">${icons.attach(15)}</button>
-                <button class="send-btn" data-prompt-send data-i18n-title="chat.send" title="${t("chat.send")}" aria-label="${t("chat.send")}">${icons.send(16)}</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-      ${CARD_RESIZE_EDGES_HTML}
-    `;
-    (el.querySelector(".board-card-title") as HTMLElement).textContent =
-      card.title || (card.parentId ? t("board.subPrompt") : t("board.prompt"));
-    (el.querySelector(".board-card-bind") as HTMLElement).textContent =
-      card.parentId ? t("board.subOf", { title: sessionTitle }) : sessionTitle;
-
-    const input = el.querySelector("[data-prompt-input]") as HTMLDivElement;
-    const wrap = el.querySelector("[data-prompt-wrap]") as HTMLElement;
-    const placeholder = el.querySelector(".composer-placeholder") as HTMLElement;
-    const syncComposerEmpty = () => {
-      const empty = !(input.textContent || "").trim();
-      wrap.classList.toggle("is-empty", empty);
-      placeholder.classList.toggle("hidden", !empty);
-    };
-    input.addEventListener("input", syncComposerEmpty);
-    input.addEventListener("keydown", (e) =>
-      handlers.onPromptInputKeydown(card.id, e)
-    );
-    el.querySelector("[data-prompt-send]")!.addEventListener("click", () => {
-      handlers.onPromptSend(card.id);
-    });
-    el.addEventListener("mousedown", () => {
-      if (spaceHeld) return;
-      bringToFront(card.id);
-      setFocus({ kind: "prompt", cardId: card.id, tabId: card.tabId });
-    });
-    el.querySelector(".board-card-add-sub")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      handlers.onAddSub(card.id);
-    });
-    el.querySelector(".board-card-close")!.addEventListener("click", (e) => {
-      e.stopPropagation();
-      handlers.onClosePrompt(card.id);
-    });
-    wireDrag(el, card.id);
-    wireResize(el, card.id);
-    return el;
   }
 
   function flowStepCommandText(step: FlowCardStepState): string {
@@ -5457,36 +5157,23 @@ export function createBoardPane(
   }
 
   function mountCard(card: BoardCard): void {
-    const sessionTitle =
-      card.kind === "terminal" ||
-      card.kind === "claude" ||
-      card.kind === "prompt"
-        ? cards.find(
-            (c) =>
-              (c.kind === "terminal" || c.kind === "claude") &&
-              c.tabId === card.tabId
-          )?.title ?? card.tabId
-        : card.title;
     const el =
       card.kind === "terminal"
         ? buildTerminalCard(card)
         : card.kind === "claude"
           ? buildClaudeCard(card)
-          : card.kind === "prompt"
-            ? buildPromptCard(card, sessionTitle)
-            : card.kind === "flowInspect"
-              ? buildFlowInspectCard(card)
-              : card.kind === "artifact"
-                ? buildArtifactCard(card)
-                : card.kind === "journal"
-                  ? buildJournalCard(card)
-                  : card.kind === "web"
-                    ? buildWebCard(card)
-                    : buildFlowCard(card);
+          : card.kind === "flowInspect"
+            ? buildFlowInspectCard(card)
+            : card.kind === "artifact"
+              ? buildArtifactCard(card)
+              : card.kind === "journal"
+                ? buildJournalCard(card)
+                : card.kind === "web"
+                  ? buildWebCard(card)
+                  : buildFlowCard(card);
     cardEls.set(card.id, el);
     surface.append(el);
     layoutCard(card);
-    if (card.kind === "prompt") syncPromptStatusBadge(card);
     if (card.kind === "claude") {
       syncClaudeStatusBadge(card);
       syncClaudeUsageUi(card);
@@ -6159,9 +5846,7 @@ export function createBoardPane(
       const removeIds = cards
         .filter(
           (c) =>
-            (c.kind === "terminal" ||
-              c.kind === "claude" ||
-              c.kind === "prompt") &&
+            (c.kind === "terminal" || c.kind === "claude") &&
             c.tabId === tabId
         )
         .map((c) => c.id);
@@ -6175,9 +5860,7 @@ export function createBoardPane(
       cards = cards.filter(
         (c) =>
           !(
-            (c.kind === "terminal" ||
-              c.kind === "claude" ||
-              c.kind === "prompt") &&
+            (c.kind === "terminal" || c.kind === "claude") &&
             c.tabId === tabId
           )
       );
@@ -6190,57 +5873,6 @@ export function createBoardPane(
       syncEmpty();
       markMinimapDirty();
       schedulePersist();
-    },
-    addPrompt(tabId, title, opts) {
-      const parentId = opts?.parentId;
-      const parent =
-        parentId &&
-        cards.find(
-          (c): c is PromptCard => c.kind === "prompt" && c.id === parentId
-        );
-      const siblings = parentId
-        ? cards.filter(
-            (c): c is PromptCard =>
-              c.kind === "prompt" && c.parentId === parentId
-          )
-        : [];
-      const origin = cascadeOrigin(PROMPT_W, PROMPT_H);
-      let x = origin.x;
-      let y = origin.y;
-      let w = PROMPT_W;
-      let h = PROMPT_H;
-      if (parent) {
-        w = SUB_PROMPT_W;
-        h = SUB_PROMPT_H;
-        x = parent.x + parent.w + 56;
-        y =
-          parent.y +
-          siblings.reduce((sum, s) => sum + s.h + 40, 0);
-      }
-      const card: PromptCard = {
-        id: uid("prompt"),
-        kind: "prompt",
-        tabId,
-        title:
-          title ||
-          (parentId ? t("board.subPrompt") : t("board.prompt")),
-        parentId,
-        runStatus: "idle",
-        x,
-        y,
-        w,
-        h,
-        z: nextZ(),
-      };
-      clampCardInWorld(card);
-      cards = [...cards, card];
-      mountCard(card);
-      syncPromptStatusBadge(card);
-      setFocus({ kind: "prompt", cardId: card.id, tabId });
-      syncEmpty();
-      updateLinks();
-      schedulePersist();
-      return card;
     },
     addFlow({ flowId, title, steps }) {
       const origin = cascadeOrigin(FLOW_W, FLOW_H);
@@ -6585,79 +6217,9 @@ export function createBoardPane(
       out.textContent = step.output;
       out.scrollTop = out.scrollHeight;
     },
-    setPromptRunStatus(cardId, status) {
-      const card = cards.find(
-        (c): c is PromptCard => c.kind === "prompt" && c.id === cardId
-      );
-      if (!card) return;
-      card.runStatus = status;
-      syncPromptStatusBadge(card);
-      markMinimapDirty();
-    },
-    countPromptChildren(parentId) {
-      return cards.filter(
-        (c) => c.kind === "prompt" && c.parentId === parentId
-      ).length;
-    },
-    getPromptEls(cardId) {
-      const el = cardEls.get(cardId);
-      if (!el) return null;
-      return {
-        thread: el.querySelector("[data-prompt-thread]") as HTMLElement,
-        input: el.querySelector("[data-prompt-input]") as HTMLDivElement,
-        send: el.querySelector("[data-prompt-send]") as HTMLButtonElement,
-        context: el.querySelector("[data-prompt-context]") as HTMLElement,
-        composer: el.querySelector("[data-prompt-composer]") as HTMLElement,
-        attachments: el.querySelector(
-          "[data-prompt-attachments]"
-        ) as HTMLElement,
-        attachBtn: el.querySelector(
-          "[data-prompt-attach]"
-        ) as HTMLButtonElement,
-        fileInput: el.querySelector(
-          "[data-prompt-file-input]"
-        ) as HTMLInputElement,
-      };
-    },
-    updatePromptContext(cardId, info) {
-      const el = cardEls.get(cardId);
-      if (!el) return;
-      const kind = el.querySelector("[data-prompt-kind]") as HTMLElement | null;
-      const path = el.querySelector("[data-prompt-path]") as HTMLElement | null;
-      const ctx = el.querySelector(
-        "[data-prompt-context]"
-      ) as HTMLElement | null;
-      if (kind) kind.textContent = info.kind;
-      if (path) path.textContent = info.path;
-      if (ctx) {
-        ctx.title = info.title;
-        ctx.classList.toggle("is-empty", !info.path && !info.kind);
-      }
-      const bind = el.querySelector(".board-card-bind");
-      if (bind) bind.textContent = info.kind || info.title;
-    },
-    setPromptSendBusy(cardId, busy) {
-      const els = api.getPromptEls(cardId);
-      if (!els) return;
-      const ph = els.composer.querySelector(
-        ".composer-placeholder"
-      ) as HTMLElement | null;
-      const phKey = busy ? "chat.followUp" : "chat.placeholder";
-      const sendKey = busy ? "chat.queue" : "chat.send";
-      if (ph) {
-        ph.setAttribute("data-i18n", phKey);
-        ph.textContent = t(phKey);
-      }
-      els.input.setAttribute("aria-label", t(phKey));
-      els.send.innerHTML = icons.send(16);
-      els.send.classList.remove("is-stop");
-      els.send.title = t(sendKey);
-      els.send.setAttribute("aria-label", t(sendKey));
-      els.composer.classList.toggle("is-follow-up", busy);
-    },
     applyPersisted(state, liveTabIds) {
       // Keep live terminal/claude cards (openLocal/openClaude may already have mounted them).
-      // Only replace prompt/flow cards from disk — never wipe active PTYs.
+      // Only replace flow/artifact/journal/web cards from disk — never wipe active PTYs.
       const keptPty = cards.filter(
         (c): c is PtyBoardCard => isPtyCard(c) && liveTabIds.has(c.tabId)
       );
@@ -6680,23 +6242,6 @@ export function createBoardPane(
         if (raw.kind === "claude") {
           // Claude PTYs are reopened by the renderer after applyPersisted.
           // Skip here so we don't mount empty shells with stale tabIds.
-          continue;
-        }
-        if (raw.kind === "prompt") {
-          if (!liveTabIds.has(raw.tabId)) continue;
-          const savedStatus = raw.runStatus || "idle";
-          const card: PromptCard = {
-            ...raw,
-            kind: "prompt",
-            parentId: raw.parentId,
-            // Mid-run status cannot resume after restart — settle to idle/done/error.
-            runStatus:
-              savedStatus === "running" || savedStatus === "waiting"
-                ? "idle"
-                : savedStatus,
-            z: nextZ(),
-          };
-          cards.push(card);
           continue;
         }
         if (raw.kind === "flowInspect") {
@@ -6768,18 +6313,11 @@ export function createBoardPane(
           };
           cards.push(card);
         }
-      }
-      // Drop parentId when parent was not restored.
-      const ids = new Set(cards.map((c) => c.id));
-      for (const card of cards) {
-        if (card.kind !== "prompt" || !card.parentId) continue;
-        if (!ids.has(card.parentId)) delete card.parentId;
+        // Anything else (e.g. legacy "prompt" cards from the removed Cursor
+        // agent) is dropped.
       }
       for (const card of cards) {
-        if (card.kind === "prompt") {
-          mountCard(card);
-          syncPromptStatusBadge(card);
-        } else if (card.kind === "flow") {
+        if (card.kind === "flow") {
           mountCard(card);
           syncFlowCardUi(card);
         } else if (card.kind === "artifact") {
@@ -6857,11 +6395,6 @@ export function createBoardPane(
           const titleEl = el?.querySelector(".board-card-title");
           if (titleEl) titleEl.textContent = title;
         }
-        if (c.kind === "prompt" && c.tabId === tabId) {
-          const el = cardEls.get(c.id);
-          const bind = el?.querySelector(".board-card-bind");
-          if (bind) bind.textContent = title;
-        }
       }
       markMinimapDirty();
     },
@@ -6877,7 +6410,10 @@ export function createBoardPane(
       el.style.zIndex = String(nextZ());
     },
     focusCard,
-    noteClaudeEdit(cardId, file) {
+    openClaudeConflictDiff(file) {
+      showConflictDiff(file);
+    },
+    noteClaudeEdit(cardId, file, hunks) {
       const card = cards.find(
         (c): c is ClaudeCard => c.kind === "claude" && c.id === cardId
       );
@@ -6889,7 +6425,7 @@ export function createBoardPane(
       mine.set(fileKey, file);
       // Only live Claude cards count as peers.
       const others = editTracker
-        .record(cardId, file)
+        .record(cardId, file, Date.now(), hunks)
         .filter((id) => cards.some((c) => c.kind === "claude" && c.id === id));
       syncClaudeConflictUi(card);
       for (const id of others) {
@@ -7004,9 +6540,6 @@ export function createBoardPane(
       if (!target) return;
       const removeIds = [
         cardId,
-        ...cards
-          .filter((c) => c.kind === "prompt" && c.parentId === cardId)
-          .map((c) => c.id),
         ...(target.kind === "flow"
           ? cards
               .filter(
@@ -7054,7 +6587,6 @@ export function createBoardPane(
         }
       }
       syncEmpty();
-      syncAddPromptEnabled();
       updateLinks();
       schedulePersist();
     },
@@ -7069,7 +6601,6 @@ export function createBoardPane(
   };
 
   syncEmpty();
-  syncAddPromptEnabled();
   syncViewLockUi();
   applyCamera();
   return api;

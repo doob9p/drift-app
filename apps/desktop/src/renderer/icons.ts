@@ -1,6 +1,5 @@
 import type { IconNode } from "lucide";
 import {
-  ArrowUp,
   Bot,
   Gamepad2,
   Check,
@@ -21,7 +20,6 @@ import {
   FoldVertical,
   HardDrive,
   Import,
-  List,
   LoaderCircle,
   MemoryStick,
   MessageCircle,
@@ -49,7 +47,6 @@ import {
   ZoomOut,
   Maximize2,
   Plus,
-  BotMessageSquare,
   Grid2x2,
   GitBranch,
   Expand,
@@ -139,16 +136,12 @@ export const icons = {
   chevronRight: (size = 12) => lucideSvg(ChevronRight, { size, strokeWidth: 2 }),
   sparkles: (size = 14) => lucideSvg(Sparkles, { size }),
   bot: (size = 14) => lucideSvg(Bot, { size }),
-  list: (size = 14) => lucideSvg(List, { size }),
   message: (size = 14) => lucideSvg(MessageCircle, { size }),
   brand: (size = 16) => lucideSvg(Terminal, { size, strokeWidth: 2 }),
-  send: (size = 16) => lucideSvg(ArrowUp, { size, strokeWidth: 2.25 }),
   loading: (size = 16) => lucideSvg(LoaderCircle, { size, strokeWidth: 2 }),
   cpu: (size = 13) => lucideSvg(Cpu, { size }),
   memory: (size = 13) => lucideSvg(MemoryStick, { size }),
   disk: (size = 13) => lucideSvg(HardDrive, { size }),
-  stop: (size = 16) =>
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg>`,
   restartChat: (size = 16) => lucideSvg(RotateCcw, { size }),
   panelLeft: (size = 16) => lucideSvg(PanelLeft, { size }),
   panelRight: (size = 16) => lucideSvg(PanelRight, { size }),
@@ -166,9 +159,7 @@ export const icons = {
   zoomIn: (size = 14) => lucideSvg(ZoomIn, { size }),
   zoomOut: (size = 14) => lucideSvg(ZoomOut, { size }),
   zoomFit: (size = 14) => lucideSvg(Maximize2, { size }),
-  /** Open / attach an AI prompt card. */
-  addPrompt: (size = 14) => lucideSvg(BotMessageSquare, { size }),
-  /** Tidy cards by session (terminal + linked prompts). */
+  /** Tidy cards by session (terminal/Claude + linked files). */
   arrange: (size = 14) => lucideSvg(Grid2x2, { size }),
   /** Pack open terminals edge-to-edge in the viewport. */
   tileFill: (size = 14) => lucideSvg(Expand, { size }),
@@ -182,7 +173,6 @@ export const icons = {
   broadcast: (size = 14) => lucideSvg(Megaphone, { size }),
   /** Per-card broadcast membership chip. */
   broadcastMember: (size = 12) => lucideSvg(Radio, { size, strokeWidth: 2 }),
-  addSub: (size = 14) => lucideSvg(GitBranch, { size }),
   gitBranch: (size = 14) => lucideSvg(GitBranch, { size }),
   attach: (size = 14) => lucideSvg(Paperclip, { size }),
   more: (size = 14) => lucideSvg(Ellipsis, { size }),

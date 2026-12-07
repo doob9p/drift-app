@@ -9,7 +9,7 @@ export type ClaudePrintResult =
 
 /**
  * One-shot Claude Code CLI call (`claude -p`) for ask-style work like
- * journal/meeting summaries. Does not use the Cursor agent SDK.
+ * journal/meeting summaries.
  */
 export async function runClaudePrint(opts: {
   prompt: string;

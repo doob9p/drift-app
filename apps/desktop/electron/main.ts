@@ -7,7 +7,6 @@ import {
   nativeImage,
   net,
   protocol,
-  safeStorage,
   dialog,
   session,
   shell,
@@ -30,12 +29,9 @@ import {
 import { pipeline } from "node:stream/promises";
 import os from "node:os";
 import {
-  ApprovalPolicy,
   SessionStore,
   newId,
   parseSshConfig,
-  type ApprovalDecision,
-  type ProposedAction,
   type SavedSession,
 } from "@drift/core";
 import {
@@ -50,17 +46,12 @@ import {
   uploadFilesViaScp,
   type SshPtyBackend,
 } from "@drift/host-ssh";
-import { listModels, sendAgent } from "@drift/agent-cursor";
 import type {
   AppLocale,
   AppSettings,
   BoardSizeId,
-  ChatMode,
   LocalShellId,
-  TokenUsageSnapshot,
-  UsageCostSnapshot,
 } from "@drift/core";
-import { fetchCursorAccountUsage } from "./cursor-usage";
 import {
   createMeeting,
   deleteMeeting,
@@ -72,33 +63,15 @@ import {
   type MeetingStatus,
 } from "./meetings";
 import {
-  createJournalFolder,
-  createJournalNote,
-  deleteJournalFolder,
-  deleteJournalNote,
-  getJournalNote,
-  listJournalFolders,
-  listJournalMemosInRange,
-  listJournalNotes,
-  listJournalNotesByIds,
-  localDateKey,
-  localWeekRange,
-  renameJournalFolder,
   resolveJournalMediaPath,
-  saveJournalAsset,
-  saveJournalNote,
-  upsertJournalSummary,
   watchJournal,
 } from "./journal";
 import {
   createJournalBackup,
-  detectJournalBackupCandidates,
-  listJournalBackups,
-  restoreJournalBackup,
-  deleteJournalBackup,
   shouldRunScheduledJournalBackup,
 } from "./journal-backup";
 import { runClaudePrint } from "./claude-print";
+import { registerJournalIpc } from "./journal-ipc";
 import { initAutoUpdater } from "./updater";
 import {
   defaultSshIdentity,
@@ -126,6 +99,7 @@ import {
   type ClaudeSessionRecord,
 } from "./claude-host";
 import { checkMcpHealth, listMcpConfig } from "./claude-mcp";
+import { notifyClaudeStatus } from "./claude-notify";
 import {
   createRun as createPipelineRun,
   deleteRun as deletePipelineRun,
@@ -158,8 +132,6 @@ type Tab = {
   backend: Backend | null;
   ready: boolean;
   buffer: string[];
-  /** Rolling raw PTY output for agent context (ANSI stripped on read). */
-  scrollback: string;
   lastCwd?: string;
   lastCols?: number;
   lastRows?: number;
@@ -167,9 +139,6 @@ type Tab = {
   unsub?: () => void;
   unsubExit?: () => void;
 };
-
-const SCROLLBACK_MAX_CHARS = 48_000;
-const AGENT_TAIL_MAX_CHARS = 8_000;
 
 function stripAnsi(s: string): string {
   return s
@@ -179,29 +148,7 @@ function stripAnsi(s: string): string {
     .replace(/\x1b./g, "");
 }
 
-function appendScrollback(tab: Tab, data: string): void {
-  tab.scrollback += data;
-  if (tab.scrollback.length > SCROLLBACK_MAX_CHARS) {
-    tab.scrollback = tab.scrollback.slice(-SCROLLBACK_MAX_CHARS);
-  }
-}
-
-function terminalTailForAgent(tab: Tab): string {
-  const plain = stripAnsi(tab.scrollback).replace(/\r/g, "");
-  if (plain.length <= AGENT_TAIL_MAX_CHARS) return plain.trimEnd();
-  return plain
-    .slice(-AGENT_TAIL_MAX_CHARS)
-    .replace(/^[^\n]*\n/, "")
-    .trimEnd();
-}
-
 let cwdPollTimer: NodeJS.Timeout | null = null;
-
-type SessionUsage = {
-  turns: number;
-  usage: TokenUsageSnapshot;
-  cost: UsageCostSnapshot;
-};
 
 let mainWindow: BrowserWindow | null = null;
 let sessionStore: SessionStore;
@@ -214,7 +161,6 @@ const claudeSessions = new Map<string, ClaudeSessionRecord>();
 const claudeTabToCard = new Map<string, string>();
 let claudeHost: ClaudeHost | null = null;
 let inboxService: InboxService | null = null;
-const policy = new ApprovalPolicy("ask");
 
 /** Pending renderer replies for Claude web control (`web:ai-request`). */
 const webAiPending = new Map<string, (value: unknown) => void>();
@@ -263,8 +209,18 @@ function ensureClaudeHost(): ClaudeHost {
       process.platform === "win32" ? appSettings.localShell : undefined,
     onHook: (payload) => {
       const rec = claudeSessions.get(payload.cardId);
+      const prev = rec?.status;
       if (rec) rec.status = payload.status;
       mainWindow?.webContents.send("claude:hook", payload);
+      notifyClaudeStatus({
+        win: mainWindow,
+        locale: appSettings.locale,
+        cardId: payload.cardId,
+        title: rec?.title ?? "Claude",
+        prev,
+        status: payload.status,
+        raw: payload.raw,
+      });
     },
     onUsage: (payload) => {
       if (payload.fiveHour || payload.sevenDay) {
@@ -305,16 +261,6 @@ function unregisterClaudeByTab(tabId: string): void {
   claudeTabToCard.delete(tabId);
   claudeSessions.delete(cardId);
 }
-const pendingApprovals = new Map<
-  string,
-  {
-    resolve: (d: ApprovalDecision) => void;
-    action: ProposedAction;
-    tabId: string;
-  }
->();
-/** In-flight agent turns keyed by Drift runId. */
-const activeAgentRuns = new Map<string, AbortController>();
 function clampUnit(value: unknown, fallback: number): number {
   const n = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(n)) return fallback;
@@ -322,8 +268,6 @@ function clampUnit(value: unknown, fallback: number): number {
 }
 
 let appSettings: AppSettings = {
-  modelId: "composer-2.5",
-  chatMode: "agent",
   locale: "ko",
   localShell: "powershell",
   boardSize: "auto",
@@ -380,22 +324,6 @@ function localPtyOpts(size?: { cols?: number; rows?: number; cwd?: string }) {
     shellKind:
       process.platform === "win32" ? appSettings.localShell : undefined,
   };
-}
-
-function stopAgentRuns(runId?: string): { stopped: string[] } {
-  const stopped: string[] = [];
-  for (const [id, pending] of [...pendingApprovals.entries()]) {
-    if (runId && id !== runId) continue;
-    pendingApprovals.delete(id);
-    pending.resolve({ type: "deny", feedback: "Stopped by user" });
-    if (!stopped.includes(id)) stopped.push(id);
-  }
-  for (const [id, controller] of [...activeAgentRuns.entries()]) {
-    if (runId && id !== runId) continue;
-    if (!controller.signal.aborted) controller.abort();
-    if (!stopped.includes(id)) stopped.push(id);
-  }
-  return { stopped };
 }
 
 /**
@@ -469,28 +397,6 @@ function openPathInCursorApp(
   })();
 }
 
-function applyChatModeToPolicy(mode: ChatMode): void {
-  policy.mode = mode === "ask" ? "read-only" : "ask";
-  if (mode !== "agent") {
-    policy.sessionRules = [];
-  }
-}
-let sessionUsage: SessionUsage = emptySessionUsage();
-
-function emptySessionUsage(): SessionUsage {
-  return {
-    turns: 0,
-    usage: {
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      totalTokens: 0,
-    },
-    cost: { rawCostCents: 0, chargedCents: 0 },
-  };
-}
-
 function dataDir(): string {
   return path.join(app.getPath("userData"), "drift");
 }
@@ -510,10 +416,6 @@ function loadAppIcon(): NativeImage | undefined {
     if (!image.isEmpty()) return image;
   }
   return undefined;
-}
-
-function apiKeyPath(): string {
-  return path.join(dataDir(), "api-key.bin");
 }
 
 function settingsPath(): string {
@@ -584,44 +486,6 @@ async function saveClaudeUsageCache(next: ClaudeUsageCache): Promise<void> {
   );
 }
 
-async function loadApiKey(): Promise<string> {
-  try {
-    const { readFile: rf } = await import("node:fs/promises");
-    const buf = await rf(apiKeyPath());
-    if (safeStorage.isEncryptionAvailable()) {
-      return safeStorage.decryptString(buf);
-    }
-    return buf.toString("utf8");
-  } catch {
-    return "";
-  }
-}
-
-async function saveApiKey(key: string): Promise<void> {
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  await mkdir(dataDir(), { recursive: true });
-  if (safeStorage.isEncryptionAvailable()) {
-    await writeFile(apiKeyPath(), safeStorage.encryptString(key));
-  } else {
-    await writeFile(apiKeyPath(), key, "utf8");
-  }
-}
-
-async function clearApiKey(): Promise<void> {
-  const { unlink } = await import("node:fs/promises");
-  try {
-    await unlink(apiKeyPath());
-  } catch {
-    /* ignore */
-  }
-}
-
-function normalizeChatMode(value: unknown): ChatMode {
-  return value === "ask" || value === "plan" || value === "agent"
-    ? value
-    : "agent";
-}
-
 function normalizeLocale(value: unknown): AppLocale {
   return value === "en" ? "en" : "ko";
 }
@@ -631,8 +495,6 @@ async function loadSettings(): Promise<AppSettings> {
     const raw = await readFile(settingsPath(), "utf8");
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
     return {
-      modelId: parsed.modelId?.trim() || "composer-2.5",
-      chatMode: normalizeChatMode(parsed.chatMode),
       locale: normalizeLocale(parsed.locale),
       localShell: normalizeLocalShell(parsed.localShell),
       boardSize: normalizeBoardSize(parsed.boardSize),
@@ -666,8 +528,6 @@ async function loadSettings(): Promise<AppSettings> {
     };
   } catch {
     return {
-      modelId: "composer-2.5",
-      chatMode: "agent",
       locale: "ko",
       localShell: "powershell",
       boardSize: "auto",
@@ -744,34 +604,6 @@ async function maybeRunScheduledJournalBackup(): Promise<void> {
   if ("error" in result) {
     console.warn("[journal-backup] scheduled backup failed:", result.error);
   }
-}
-
-function addUsage(
-  usage: TokenUsageSnapshot,
-  cost?: UsageCostSnapshot
-): SessionUsage {
-  sessionUsage = {
-    turns: sessionUsage.turns + 1,
-    usage: {
-      inputTokens: sessionUsage.usage.inputTokens + usage.inputTokens,
-      outputTokens: sessionUsage.usage.outputTokens + usage.outputTokens,
-      cacheReadTokens:
-        sessionUsage.usage.cacheReadTokens + usage.cacheReadTokens,
-      cacheWriteTokens:
-        sessionUsage.usage.cacheWriteTokens + usage.cacheWriteTokens,
-      totalTokens: sessionUsage.usage.totalTokens + usage.totalTokens,
-      reasoningTokens:
-        (sessionUsage.usage.reasoningTokens ?? 0) +
-        (usage.reasoningTokens ?? 0),
-    },
-    cost: {
-      rawCostCents:
-        sessionUsage.cost.rawCostCents + (cost?.rawCostCents ?? 0),
-      chargedCents:
-        sessionUsage.cost.chargedCents + (cost?.chargedCents ?? 0),
-    },
-  };
-  return sessionUsage;
 }
 
 function sendShortcut(
@@ -1304,7 +1136,6 @@ function attachBackend(tabId: string, backend: Backend): void {
 
   const unsub = backend.onData((data) => {
     consumeOsc7(tab, data);
-    appendScrollback(tab, data);
     // Renderer mounts xterm after open returns; buffer early banner/password prompts.
     if (!tab.ready) {
       tab.buffer.push(data);
@@ -1320,7 +1151,6 @@ function attachBackend(tabId: string, backend: Backend): void {
       `\r\n\x1b[90m[session ended: exit ${exitCode}` +
       (signal != null ? `, signal ${signal}` : "") +
       `]\x1b[0m\r\n`;
-    appendScrollback(tab, msg);
     if (!tab.ready) {
       tab.buffer.push(msg);
       return;
@@ -2134,7 +1964,6 @@ function registerIpc(): void {
       backend: null,
       ready: false,
       buffer: [],
-      scrollback: "",
     });
     return { tabId, title };
   });
@@ -2186,7 +2015,6 @@ function registerIpc(): void {
           backend,
           ready: false,
           buffer: [],
-          scrollback: "",
           lastCols: cols,
           lastRows: rows,
         });
@@ -2228,7 +2056,6 @@ function registerIpc(): void {
           backend,
           ready: false,
           buffer: [],
-          scrollback: "",
           lastCols: cols,
           lastRows: rows,
         });
@@ -2306,7 +2133,6 @@ function registerIpc(): void {
         backend: opened.backend,
         ready: false,
         buffer: [],
-        scrollback: "",
         lastCols: cols,
         lastRows: rows,
         lastCwd: path.resolve(payload.cwd),
@@ -2590,21 +2416,6 @@ function registerIpc(): void {
     }
   );
 
-  ipcMain.handle("settings:api-key-status", async () => {
-    const key = await loadApiKey();
-    return { hasKey: Boolean(key.trim()) };
-  });
-
-  ipcMain.handle("settings:set-api-key", async (_e, key: string) => {
-    await saveApiKey(key.trim());
-    return { ok: true as const };
-  });
-
-  ipcMain.handle("settings:clear-api-key", async () => {
-    await clearApiKey();
-    return { ok: true as const };
-  });
-
   ipcMain.handle("settings:get", async () => appSettings);
 
   ipcMain.handle("board:get", async () => {
@@ -2658,24 +2469,6 @@ function registerIpc(): void {
     async (_e, input: { runId: string; data: string }) =>
       flowRunner.writeStdin(input.runId, input.data ?? "")
   );
-
-  ipcMain.handle(
-    "settings:set-model",
-    async (_e, modelId: string) => {
-      await saveSettings({
-        ...appSettings,
-        modelId: modelId.trim() || "composer-2.5",
-      });
-      return appSettings;
-    }
-  );
-
-  ipcMain.handle("settings:set-chat-mode", async (_e, chatMode: ChatMode) => {
-    const mode = normalizeChatMode(chatMode);
-    await saveSettings({ ...appSettings, chatMode: mode });
-    applyChatModeToPolicy(mode);
-    return appSettings;
-  });
 
   ipcMain.handle("settings:set-locale", async (_e, locale: AppLocale) => {
     await saveSettings({
@@ -2930,24 +2723,6 @@ function registerIpc(): void {
         path: string | null;
       }>,
     };
-  });
-
-  ipcMain.handle("settings:list-models", async () => {
-    const apiKey = await loadApiKey();
-    return listModels(apiKey);
-  });
-
-  ipcMain.handle("usage:get-session", async () => sessionUsage);
-
-  ipcMain.handle("usage:reset-session", async () => {
-    sessionUsage = emptySessionUsage();
-    return sessionUsage;
-  });
-
-  ipcMain.handle("usage:get-account", async () => {
-    const apiKey = await loadApiKey();
-    const usage = await fetchCursorAccountUsage(apiKey);
-    return usage ? { ok: true as const, usage } : { ok: false as const };
   });
 
   ipcMain.handle("shell:open-external", async (_e, url: string) => {
@@ -3407,221 +3182,6 @@ function registerIpc(): void {
     }
   );
 
-  ipcMain.handle(
-    "agent:send",
-    async (
-      _e,
-      input: {
-        tabId: string;
-        message: string;
-        images?: Array<{ data: string; mimeType: string }>;
-        agentId?: string;
-        agentStoreCwd?: string;
-      }
-    ) => {
-      const tab = tabs.get(input.tabId);
-      if (!tab?.backend) return { error: "No active terminal tab" };
-      const backend = tab.backend;
-      const apiKey = await loadApiKey();
-      const runId = newId();
-      const abort = new AbortController();
-      activeAgentRuns.set(runId, abort);
-      let countedUsage = false;
-      let sawTerminalStatus = false;
-      const images = Array.isArray(input.images)
-        ? input.images
-            .filter(
-              (img) =>
-                img &&
-                typeof img.data === "string" &&
-                img.data.trim() &&
-                typeof img.mimeType === "string" &&
-                img.mimeType.trim()
-            )
-            .slice(0, 5)
-            .map((img) => ({
-              data: img.data.trim(),
-              mimeType: img.mimeType.trim(),
-            }))
-        : [];
-
-      void (async () => {
-        try {
-          // Refresh cwd so the agent sees the path the user is actually in.
-          if (backend.target.kind === "local") {
-            await pollTabCwd(input.tabId);
-          } else if (
-            tab.lastCwd &&
-            backend.target.kind === "ssh" &&
-            "setCwd" in backend
-          ) {
-            backend.setCwd(tab.lastCwd);
-          }
-          const target = backend.target;
-          const terminalTail = terminalTailForAgent(tab);
-          const notes =
-            target.kind === "ssh"
-              ? `Active session is SSH (${target.hostLabel}). Remote working directory: ${target.cwd}. Shell proposes run on that remote host.`
-              : `Active session is local. Working directory: ${target.cwd}.`;
-
-          for await (const event of sendAgent({
-            message: input.message,
-            target,
-            apiKey,
-            modelId: appSettings.modelId,
-            chatMode: appSettings.chatMode,
-            locale: appSettings.locale,
-            signal: abort.signal,
-            images: images.length ? images : undefined,
-            agentId: input.agentId?.trim() || undefined,
-            agentStoreCwd: input.agentStoreCwd?.trim() || undefined,
-            context: {
-              notes,
-              ...(terminalTail ? { terminalTail } : {}),
-            },
-          })) {
-            if (abort.signal.aborted) break;
-
-            if (
-              event.type === "status" &&
-              (event.status === "done" ||
-                event.status === "error" ||
-                event.status === "cancelled")
-            ) {
-              sawTerminalStatus = true;
-            }
-
-            if (event.type === "usage" && !countedUsage) {
-              countedUsage = true;
-              const totals = addUsage(event.usage, event.cost);
-              mainWindow?.webContents.send("usage:updated", {
-                last: event,
-                session: totals,
-              });
-            }
-
-            mainWindow?.webContents.send("agent:event", {
-              runId,
-              tabId: input.tabId,
-              event,
-            });
-
-            if (event.type === "propose") {
-              // Ask / Plan never execute shell proposes.
-              if (appSettings.chatMode !== "agent") {
-                continue;
-              }
-              if (abort.signal.aborted) break;
-
-              const decision = await requestApproval(
-                runId,
-                input.tabId,
-                event.action
-              );
-              if (abort.signal.aborted) break;
-              policy.remember(event.action, decision);
-
-              if (decision.type === "deny") {
-                mainWindow?.webContents.send("agent:event", {
-                  runId,
-                  tabId: input.tabId,
-                  event: {
-                    type: "text",
-                    text: `\nDenied.${decision.feedback ? ` Feedback: ${decision.feedback}` : ""}\n`,
-                  },
-                });
-                continue;
-              }
-
-              if (!event.action.command) continue;
-              if (policy.mode === "read-only" && event.action.effect !== "read") {
-                continue;
-              }
-              if (abort.signal.aborted) break;
-
-              // Echo into the visible terminal then also capture via exec for result card.
-              backend.write(`\n# agent: ${event.action.command}\n`);
-              const result = await backend.exec(event.action.command);
-              if (abort.signal.aborted) break;
-              const out = [
-                result.stdout,
-                result.stderr,
-                result.timedOut
-                  ? "[timed out]"
-                  : `[exit ${result.exitCode}]`,
-              ]
-                .filter(Boolean)
-                .join("");
-              mainWindow?.webContents.send("agent:event", {
-                runId,
-                tabId: input.tabId,
-                event: { type: "text", text: `\n${out}\n` },
-              });
-            }
-          }
-
-          if (abort.signal.aborted && !sawTerminalStatus) {
-            mainWindow?.webContents.send("agent:event", {
-              runId,
-              tabId: input.tabId,
-              event: {
-                type: "status",
-                status: "cancelled",
-                detail: "Stopped",
-              },
-            });
-          }
-        } catch (err) {
-          const cancelled =
-            abort.signal.aborted ||
-            (err instanceof Error && err.name === "AbortError");
-          mainWindow?.webContents.send("agent:event", {
-            runId,
-            tabId: input.tabId,
-            event: cancelled
-              ? {
-                  type: "status",
-                  status: "cancelled",
-                  detail: "Stopped",
-                }
-              : {
-                  type: "status",
-                  status: "error",
-                  detail: err instanceof Error ? err.message : String(err),
-                },
-          });
-        } finally {
-          activeAgentRuns.delete(runId);
-        }
-      })();
-
-      return { runId };
-    }
-  );
-
-  ipcMain.handle(
-    "agent:stop",
-    async (_e, input?: { runId?: string; tabId?: string }) => {
-      // Agent shell work uses detached exec, not the interactive PTY.
-      // Do not write Ctrl+C here — on an idle prompt it only prints ^C / a new line.
-      const result = stopAgentRuns(input?.runId);
-      return { ok: true as const, ...result };
-    }
-  );
-
-  ipcMain.handle(
-    "agent:resolve-approval",
-    async (
-      _e,
-      input: { runId: string; decision: ApprovalDecision }
-    ) => {
-      const pending = pendingApprovals.get(input.runId);
-      if (!pending) return;
-      pendingApprovals.delete(input.runId);
-      pending.resolve(input.decision);
-    }
-  );
-
   ipcMain.handle("meeting:list", async () => listMeetings());
 
   ipcMain.handle("meeting:create", async (_e, title?: string) =>
@@ -3722,392 +3282,10 @@ function registerIpc(): void {
     return { ok: true as const, summary, meeting: saved };
   });
 
-  ipcMain.handle("journal:backup-candidates", async () =>
-    detectJournalBackupCandidates()
-  );
-
-  ipcMain.handle("journal:backup-list", async () => {
-    const root = appSettings.journalBackupPath?.trim();
-    if (!root) return [] as Awaited<ReturnType<typeof listJournalBackups>>;
-    return listJournalBackups(root);
-  });
-
-  ipcMain.handle(
-    "journal:backup-set",
-    async (
-      _e,
-      input?: {
-        enabled?: boolean;
-        path?: string | null;
-      }
-    ) => {
-      let enabled =
-        typeof input?.enabled === "boolean"
-          ? input.enabled
-          : appSettings.journalBackupEnabled;
-      let nextPath =
-        input && "path" in input
-          ? typeof input.path === "string" && input.path.trim()
-            ? input.path.trim()
-            : null
-          : appSettings.journalBackupPath;
-
-      if (enabled && !nextPath) {
-        const first = detectJournalBackupCandidates()[0];
-        nextPath = first?.path ?? null;
-      }
-      if (enabled && !nextPath) {
-        enabled = false;
-      }
-
-      await saveSettings({
-        ...appSettings,
-        journalBackupEnabled: enabled,
-        journalBackupPath: nextPath,
-      });
-      return appSettings;
-    }
-  );
-
-  ipcMain.handle("journal:backup-now", async () => {
-    if (!appSettings.journalBackupPath?.trim()) {
-      return { error: "no_path" as const };
-    }
-    // Manual backup should work even if auto toggle is off, once a path is set.
-    return runJournalBackupNow({ force: true });
-  });
-
-  ipcMain.handle(
-    "journal:backup-restore",
-    async (_e, input?: { path?: string }) => {
-      const snap =
-        typeof input?.path === "string" ? input.path.trim() : "";
-      if (!snap) return { error: "not_found" as const };
-      return restoreJournalBackup({
-        snapshotPath: snap,
-        backupRoot: appSettings.journalBackupPath,
-      });
-    }
-  );
-
-  ipcMain.handle(
-    "journal:backup-delete",
-    async (_e, input?: { path?: string }) =>
-      deleteJournalBackup({
-        snapshotPath: typeof input?.path === "string" ? input.path : "",
-        backupRoot: appSettings.journalBackupPath,
-      })
-  );
-
-  ipcMain.handle("journal:list", async () => listJournalNotes());
-  ipcMain.handle("journal:folders-list", async () => listJournalFolders());
-  ipcMain.handle("journal:folder-create", async (_e, name: string) =>
-    createJournalFolder(name)
-  );
-  ipcMain.handle(
-    "journal:folder-rename",
-    async (_e, input: { id: string; name: string }) =>
-      renameJournalFolder(input.id, input.name)
-  );
-  ipcMain.handle("journal:folder-delete", async (_e, id: string) =>
-    deleteJournalFolder(id)
-  );
-
-  ipcMain.handle(
-    "journal:create",
-    async (
-      _e,
-      input?: {
-        title?: string;
-        date?: string;
-        kind?: "memo" | "summary";
-        range?: "day" | "week" | "selected";
-        folderId?: string | null;
-        body?: string;
-      }
-    ) => createJournalNote(input)
-  );
-
-  ipcMain.handle("journal:get", async (_e, id: string) => getJournalNote(id));
-
-  ipcMain.handle(
-    "journal:save",
-    async (
-      _e,
-      input: {
-        id: string;
-        title?: string;
-        date?: string;
-        body?: string;
-        folderId?: string | null;
-      }
-    ) => {
-      const { id, ...patch } = input;
-      return saveJournalNote(id, patch);
-    }
-  );
-
-  ipcMain.handle("journal:delete", async (_e, id: string) =>
-    deleteJournalNote(id)
-  );
-
-  ipcMain.handle(
-    "journal:save-asset",
-    async (
-      _e,
-      input: {
-        noteId: string;
-        mime: string;
-        dataBase64: string;
-        name?: string;
-      }
-    ) =>
-      saveJournalAsset(input.noteId, {
-        mime: input.mime,
-        dataBase64: input.dataBase64,
-        name: input.name,
-      })
-  );
-
-  ipcMain.handle(
-    "journal:summarize",
-    async (
-      _e,
-      input:
-        | { mode: "note"; id: string }
-        | { mode: "selected"; ids: string[] }
-        | { mode: "day"; date?: string }
-        | { mode: "week"; date?: string }
-    ) => {
-      const locale = appSettings.locale;
-      let prompt = "";
-      let summaryDate = localDateKey();
-      let summaryRange: "day" | "week" | "selected" = "day";
-      let summaryTitle = "";
-      let summaryFolderId: string | null | undefined;
-
-      if (input.mode === "note") {
-        const note = await getJournalNote(input.id);
-        if (!note) return { error: "not_found" };
-        const body = note.body.trim();
-        if (!body) return { error: "no_content" };
-        summaryDate = note.meta.date;
-        summaryRange = "day";
-        summaryFolderId = note.meta.folderId ?? null;
-        summaryTitle =
-          locale === "ko"
-            ? `요약 · ${note.meta.title}`
-            : `Summary · ${note.meta.title}`;
-        prompt =
-          locale === "ko"
-            ? [
-                "아래 업무 메모(마크다운)를 한국어로 요약하세요.",
-                "마크다운만 출력하세요. 도구를 쓰지 마세요.",
-                "",
-                `# ${note.meta.title}`,
-                `날짜: ${note.meta.date}`,
-                "",
-                body,
-                "",
-                "포함할 내용:",
-                "- 한 줄 개요",
-                "- 핵심 포인트",
-                "- 할 일 / 후속",
-                "- 미결 사항",
-              ].join("\n")
-            : [
-                "Summarize the work memo (markdown) below.",
-                "Reply with markdown only. Do not use tools.",
-                "",
-                `# ${note.meta.title}`,
-                `Date: ${note.meta.date}`,
-                "",
-                body,
-                "",
-                "Include:",
-                "- One-line overview",
-                "- Key points",
-                "- Follow-ups / todos",
-                "- Open questions",
-              ].join("\n");
-      } else if (input.mode === "selected") {
-        const ids = Array.isArray(input.ids) ? input.ids : [];
-        const notes = await listJournalNotesByIds(ids);
-        const withBody = notes.filter((n) => n.body.trim());
-        if (!withBody.length) return { error: "no_content" };
-        summaryDate = localDateKey();
-        summaryRange = "selected";
-        const folderIds = new Set(
-          withBody.map((n) => n.meta.folderId || "").filter(Boolean)
-        );
-        summaryFolderId =
-          folderIds.size === 1 ? [...folderIds][0] || null : null;
-        const n = withBody.length;
-        summaryTitle =
-          locale === "ko"
-            ? `선택 요약 · ${n}개`
-            : `Selection summary · ${n}`;
-        const bundle = withBody
-          .map(
-            (note) =>
-              `## ${note.meta.date} · ${note.meta.title}\n\n${note.body.trim()}`
-          )
-          .join("\n\n---\n\n");
-        prompt =
-          locale === "ko"
-            ? [
-                "선택한 업무 메모들을 한국어로 요약하세요.",
-                "마크다운만 출력하세요. 도구를 쓰지 마세요.",
-                "",
-                bundle,
-                "",
-                "포함할 내용:",
-                "- 한 줄 개요",
-                "- 메모별/테마별 핵심",
-                "- 할 일 / 후속",
-                "- 미결 사항",
-              ].join("\n")
-            : [
-                "Summarize the selected work memos.",
-                "Reply with markdown only. Do not use tools.",
-                "",
-                bundle,
-                "",
-                "Include:",
-                "- One-line overview",
-                "- Key points by memo/theme",
-                "- Follow-ups / todos",
-                "- Open questions",
-              ].join("\n");
-      } else if (input.mode === "day") {
-        summaryDate = (input.date || localDateKey()).trim() || localDateKey();
-        summaryRange = "day";
-        const memos = await listJournalMemosInRange(summaryDate, summaryDate);
-        const withBody = memos.filter((n) => n.body.trim());
-        if (!withBody.length) return { error: "no_content" };
-        summaryTitle =
-          locale === "ko"
-            ? `일일 요약 · ${summaryDate}`
-            : `Daily summary · ${summaryDate}`;
-        const bundle = withBody
-          .map((n) => `## ${n.meta.title}\n\n${n.body.trim()}`)
-          .join("\n\n---\n\n");
-        prompt =
-          locale === "ko"
-            ? [
-                `${summaryDate} 하루치 업무 메모들을 한국어로 요약하세요.`,
-                "마크다운만 출력하세요. 도구를 쓰지 마세요.",
-                "",
-                bundle,
-                "",
-                "포함할 내용:",
-                "- 하루 한 줄 개요",
-                "- 한 일 / 진행",
-                "- 결정·블로커",
-                "- 내일로 넘길 일",
-              ].join("\n")
-            : [
-                `Summarize the work memos for ${summaryDate}.`,
-                "Reply with markdown only. Do not use tools.",
-                "",
-                bundle,
-                "",
-                "Include:",
-                "- One-line day overview",
-                "- Done / in progress",
-                "- Decisions & blockers",
-                "- Carry-over for tomorrow",
-              ].join("\n");
-      } else {
-        const anchor = (input.date || localDateKey()).trim() || localDateKey();
-        const parts = anchor.split("-").map(Number);
-        const y = parts[0] || new Date().getFullYear();
-        const m = (parts[1] || 1) - 1;
-        const d = parts[2] || 1;
-        const { from, to } = localWeekRange(new Date(y, m, d));
-        summaryDate = from;
-        summaryRange = "week";
-        const memos = await listJournalMemosInRange(from, to);
-        const withBody = memos.filter((n) => n.body.trim());
-        if (!withBody.length) return { error: "no_content" };
-        summaryTitle =
-          locale === "ko"
-            ? `주간 요약 · ${from} ~ ${to}`
-            : `Weekly summary · ${from} ~ ${to}`;
-        const bundle = withBody
-          .map(
-            (n) => `## ${n.meta.date} · ${n.meta.title}\n\n${n.body.trim()}`
-          )
-          .join("\n\n---\n\n");
-        prompt =
-          locale === "ko"
-            ? [
-                `${from} ~ ${to} 주간 업무 메모들을 한국어로 요약하세요.`,
-                "마크다운만 출력하세요. 도구를 쓰지 마세요.",
-                "",
-                bundle,
-                "",
-                "포함할 내용:",
-                "- 주간 한 줄 개요",
-                "- 요일/테마별 하이라이트",
-                "- 완료·진행·블로커",
-                "- 다음 주 우선순위",
-              ].join("\n")
-            : [
-                `Summarize the work memos for the week ${from} ~ ${to}.`,
-                "Reply with markdown only. Do not use tools.",
-                "",
-                bundle,
-                "",
-                "Include:",
-                "- One-line week overview",
-                "- Highlights by day/theme",
-                "- Done / in progress / blockers",
-                "- Next-week priorities",
-              ].join("\n");
-      }
-
-      const printed = await runClaudePrint({ prompt });
-      if (!printed.ok) {
-        return { error: printed.error };
-      }
-      const summary = printed.text.trim();
-      if (!summary) return { error: "empty" };
-
-      if (input.mode === "note" || input.mode === "selected") {
-        const saved = await createJournalNote({
-          title: summaryTitle,
-          date: summaryDate,
-          kind: "summary",
-          range: summaryRange,
-          folderId: summaryFolderId ?? null,
-          body: summary,
-        });
-        return { ok: true as const, note: saved };
-      }
-
-      const saved = await upsertJournalSummary({
-        date: summaryDate,
-        range: summaryRange as "day" | "week",
-        title: summaryTitle,
-        body: summary,
-      });
-      return { ok: true as const, note: saved };
-    }
-  );
-}
-
-function requestApproval(
-  runId: string,
-  tabId: string,
-  action: ProposedAction
-): Promise<ApprovalDecision> {
-  if (!policy.needsApproval(action)) {
-    return Promise.resolve({ type: "allow-once" });
-  }
-  return new Promise((resolve) => {
-    pendingApprovals.set(runId, { resolve, action, tabId });
-    mainWindow?.webContents.send("agent:approval", { runId, tabId, action });
+  registerJournalIpc({
+    getSettings: () => appSettings,
+    saveSettings,
+    runJournalBackupNow,
   });
 }
 
@@ -4172,7 +3350,6 @@ app.whenReady().then(async () => {
   sessionStore = new SessionStore(dataDir());
   await sessionStore.load();
   appSettings = await loadSettings();
-  applyChatModeToPolicy(appSettings.chatMode);
   flowsStore = createFlowsStore(dataDir);
   flowRunner = createFlowRunner({
     getFlow: (id) => flowsStore.get(id),

@@ -1,28 +1,15 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { PipelineRun, PipelineStageKey } from "./pipelines";
 import type {
-  AgentEvent,
-  ApprovalDecision,
   AppLocale,
   AppSettings,
   BoardSizeId,
-  ChatMode,
   FlowDef,
   FlowEvent,
   FlowStep,
   LocalShellId,
-  ModelOption,
-  ProposedAction,
   SavedSession,
-  TokenUsageSnapshot,
-  UsageCostSnapshot,
 } from "@drift/core";
-
-export type SessionUsageView = {
-  turns: number;
-  usage: TokenUsageSnapshot;
-  cost: UsageCostSnapshot;
-};
 
 export type DesktopApi = {
   /** Node process.platform from the preload (darwin | win32 | linux | …). */
@@ -184,6 +171,8 @@ export type DesktopApi = {
     sevenDay?: { usedPercent: number; resetsAt?: number };
     updatedAt: number;
   } | null>;
+  /** OS notification clicked → focus that Claude card. */
+  onClaudeFocusCard: (cb: (cardId: string) => void) => () => void;
   onClaudeUsage: (
     cb: (payload: {
       cardId: string;
@@ -222,12 +211,7 @@ export type DesktopApi = {
     cb: (payload: { tabId: string; cwd: string }) => void
   ) => () => void;
 
-  getApiKeyStatus: () => Promise<{ hasKey: boolean }>;
-  setApiKey: (key: string) => Promise<{ ok: true }>;
-  clearApiKey: () => Promise<{ ok: true }>;
   getSettings: () => Promise<AppSettings>;
-  setModel: (modelId: string) => Promise<AppSettings>;
-  setChatMode: (mode: ChatMode) => Promise<AppSettings>;
   setLocale: (locale: AppLocale) => Promise<AppSettings>;
   setLocalShell: (shell: LocalShellId) => Promise<AppSettings>;
   setBoardSize: (size: BoardSizeId) => Promise<AppSettings>;
@@ -266,7 +250,6 @@ export type DesktopApi = {
       path: string | null;
     }>;
   }>;
-  listModels: () => Promise<ModelOption[]>;
   getBoard: () => Promise<unknown>;
   saveBoard: (state: unknown) => Promise<{ ok: true }>;
   listFlows: () => Promise<FlowDef[]>;
@@ -293,60 +276,6 @@ export type DesktopApi = {
   }) => Promise<{ ok: true } | { error: string }>;
   onFlowEvent: (cb: (event: FlowEvent) => void) => () => void;
 
-  getSessionUsage: () => Promise<SessionUsageView>;
-  resetSessionUsage: () => Promise<SessionUsageView>;
-  getAccountUsage: () => Promise<
-    | {
-        ok: true;
-        usage: {
-          usedPercent: number;
-          remainingPercent: number;
-          apiPercentUsed: number | null;
-          totalPercentUsed: number | null;
-          membershipType: string | null;
-          resetAt: string | null;
-          displayMessage: string | null;
-        };
-      }
-    | { ok: false }
-  >;
-  onUsageUpdated: (
-    cb: (payload: {
-      last: Extract<AgentEvent, { type: "usage" }>;
-      session: SessionUsageView;
-    }) => void
-  ) => () => void;
-
-  sendAgent: (input: {
-    tabId: string;
-    message: string;
-    images?: Array<{ data: string; mimeType: string }>;
-    /** Resume Cursor SDK agent for multi-turn history on this prompt card. */
-    agentId?: string;
-    agentStoreCwd?: string;
-  }) => Promise<{ runId: string } | { error: string }>;
-  stopAgent: (input?: {
-    runId?: string;
-    tabId?: string;
-  }) => Promise<{ ok: true; stopped: string[] }>;
-  onAgentEvent: (
-    cb: (payload: {
-      runId: string;
-      tabId: string;
-      event: AgentEvent;
-    }) => void
-  ) => () => void;
-  onApprovalRequest: (
-    cb: (payload: {
-      runId: string;
-      tabId: string;
-      action: ProposedAction;
-    }) => void
-  ) => () => void;
-  resolveApproval: (input: {
-    runId: string;
-    decision: ApprovalDecision;
-  }) => Promise<void>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
   openPath: (
     targetPath: string
@@ -729,6 +658,7 @@ export type DesktopApi = {
     | { error: string; runId?: string }
   >;
   onJournalChanged: (cb: () => void) => () => void;
+  searchJournalNotes: (query: string) => Promise<Array<{ id: string; snippet: string }>>;
   listJournalNotes: () => Promise<
     Array<{
       id: string;
@@ -965,6 +895,11 @@ const api: DesktopApi = {
     return () => ipcRenderer.removeListener("claude:hook", listener);
   },
   getClaudeUsageCache: () => ipcRenderer.invoke("claude:get-usage-cache"),
+  onClaudeFocusCard: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, cardId: string) => cb(cardId);
+    ipcRenderer.on("claude:focus-card", listener);
+    return () => ipcRenderer.removeListener("claude:focus-card", listener);
+  },
   onClaudeUsage: (cb) => {
     const listener = (
       _e: Electron.IpcRendererEvent,
@@ -1015,12 +950,7 @@ const api: DesktopApi = {
     return () => ipcRenderer.removeListener("term:cwd", listener);
   },
 
-  getApiKeyStatus: () => ipcRenderer.invoke("settings:api-key-status"),
-  setApiKey: (key) => ipcRenderer.invoke("settings:set-api-key", key),
-  clearApiKey: () => ipcRenderer.invoke("settings:clear-api-key"),
   getSettings: () => ipcRenderer.invoke("settings:get"),
-  setModel: (modelId) => ipcRenderer.invoke("settings:set-model", modelId),
-  setChatMode: (mode) => ipcRenderer.invoke("settings:set-chat-mode", mode),
   setLocale: (locale) => ipcRenderer.invoke("settings:set-locale", locale),
   setLocalShell: (shell) =>
     ipcRenderer.invoke("settings:set-local-shell", shell),
@@ -1044,7 +974,6 @@ const api: DesktopApi = {
     ipcRenderer.invoke("settings:set-fireflies-theme", enabled),
   setFireflies: (patch) => ipcRenderer.invoke("settings:set-fireflies", patch),
   listLocalShells: () => ipcRenderer.invoke("settings:list-local-shells"),
-  listModels: () => ipcRenderer.invoke("settings:list-models"),
   getBoard: () => ipcRenderer.invoke("board:get"),
   saveBoard: (state) => ipcRenderer.invoke("board:save", state),
   listFlows: () => ipcRenderer.invoke("flows:list"),
@@ -1062,49 +991,6 @@ const api: DesktopApi = {
     return () => ipcRenderer.removeListener("flows:event", listener);
   },
 
-  getSessionUsage: () => ipcRenderer.invoke("usage:get-session"),
-  resetSessionUsage: () => ipcRenderer.invoke("usage:reset-session"),
-  getAccountUsage: () => ipcRenderer.invoke("usage:get-account"),
-  onUsageUpdated: (cb) => {
-    const listener = (
-      _e: Electron.IpcRendererEvent,
-      payload: {
-        last: Extract<AgentEvent, { type: "usage" }>;
-        session: SessionUsageView;
-      }
-    ) => cb(payload);
-    ipcRenderer.on("usage:updated", listener);
-    return () => ipcRenderer.removeListener("usage:updated", listener);
-  },
-
-  sendAgent: (input) => ipcRenderer.invoke("agent:send", input),
-  stopAgent: (input) => ipcRenderer.invoke("agent:stop", input),
-  onAgentEvent: (cb) => {
-    const listener = (
-      _e: Electron.IpcRendererEvent,
-      payload: {
-        runId: string;
-        tabId: string;
-        event: AgentEvent;
-      }
-    ) => cb(payload);
-    ipcRenderer.on("agent:event", listener);
-    return () => ipcRenderer.removeListener("agent:event", listener);
-  },
-  onApprovalRequest: (cb) => {
-    const listener = (
-      _e: Electron.IpcRendererEvent,
-      payload: {
-        runId: string;
-        tabId: string;
-        action: ProposedAction;
-      }
-    ) => cb(payload);
-    ipcRenderer.on("agent:approval", listener);
-    return () => ipcRenderer.removeListener("agent:approval", listener);
-  },
-  resolveApproval: (input) =>
-    ipcRenderer.invoke("agent:resolve-approval", input),
   openExternal: (url) => ipcRenderer.invoke("shell:open-external", url),
   openPath: (targetPath) => ipcRenderer.invoke("shell:open-path", targetPath),
   openInCursor: (targetPath) =>
@@ -1292,6 +1178,7 @@ const api: DesktopApi = {
     return () => ipcRenderer.removeListener("journal:changed", listener);
   },
   listJournalNotes: () => ipcRenderer.invoke("journal:list"),
+  searchJournalNotes: (query) => ipcRenderer.invoke("journal:search", query),
   createJournalNote: (input) => ipcRenderer.invoke("journal:create", input),
   getJournalNote: (id) => ipcRenderer.invoke("journal:get", id),
   saveJournalNote: (input) => ipcRenderer.invoke("journal:save", input),

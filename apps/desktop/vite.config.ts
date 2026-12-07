@@ -17,10 +17,6 @@ export default defineConfig({
         __dirname,
         "../../packages/host-ssh/src"
       ),
-      "@drift/agent-cursor": path.resolve(
-        __dirname,
-        "../../packages/agent-cursor/src"
-      ),
     },
   },
   plugins: [
@@ -38,8 +34,6 @@ export default defineConfig({
                 "utf-8-validate",
                 "electron-updater",
                 "node-pty",
-                "@cursor/sdk",
-                "node:sqlite",
                 /^node:/,
               ],
             },
@@ -57,10 +51,6 @@ export default defineConfig({
               "@drift/host-ssh": path.resolve(
                 __dirname,
                 "../../packages/host-ssh/src"
-              ),
-              "@drift/agent-cursor": path.resolve(
-                __dirname,
-                "../../packages/agent-cursor/src"
               ),
             },
           },

@@ -1,4 +1,5 @@
 import "./styles.css";
+import { extractEditHunks } from "./claude-conflicts.js";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
@@ -9,17 +10,8 @@ import {
   joinFsPath,
   parseTerminalLinkText,
 } from "./terminal-links.js";
-import type { DesktopApi, SessionUsageView } from "../../electron/preload";
-import type {
-  BoardSizeId,
-  ChatMode,
-  LocalShellId,
-  ModelOption,
-  ProposedAction,
-  SavedSession,
-  TokenUsageSnapshot,
-} from "@drift/core";
-import { createChatController, type ChatController } from "./chat.js";
+import type { DesktopApi } from "../../electron/preload";
+import type { BoardSizeId, LocalShellId, SavedSession } from "@drift/core";
 import {
   applyDomI18n,
   getLocale,
@@ -35,12 +27,9 @@ import {
   createMeetingPane,
   type MeetingPaneController,
 } from "./meeting-pane.js";
-import {
-  isApiKeyError,
-  openCursorApiKeysPage,
-} from "./cursor-api-key.js";
-import { CURSOR_API_UI_ENABLED } from "./feature-flags.js";
 import { showToast } from "./toast.js";
+import { escapeHtml } from "./html.js";
+import { createJournalSidebar } from "./journal-sidebar.js";
 import {
   SHORTCUT_CATEGORIES,
   SHORTCUTS,
@@ -53,7 +42,6 @@ import { copyText } from "./clipboard.js";
 import {
   BOARD_SIZE_PRESETS,
   createBoardPane,
-  MAX_PROMPT_SUBS,
   normalizeBoardSizeId,
   type BoardPane,
   type ClaudeOverflowAction,
@@ -76,7 +64,6 @@ import type {
   ClaudePermissionMode,
   FlowCard,
   FlowCardStepState,
-  PromptCard,
   TerminalCard,
 } from "./board-types.js";
 import { createFlowEditor } from "./flow-editor.js";
@@ -84,15 +71,6 @@ import { createMcpPane } from "./claude-mcp-pane.js";
 import { createPipelinePanel } from "./pipeline-panel.js";
 import { installXtermImeFixes } from "./xterm-ime.js";
 import type { FlowDef, FlowEvent } from "@drift/core";
-import {
-  attachmentsToSdkImages,
-  buildAttachmentPromptSuffix,
-  fileToPromptAttachment,
-  filesFromDataTransfer,
-  formatAttachmentSize,
-  MAX_PROMPT_ATTACHMENTS,
-  type PromptAttachment,
-} from "./prompt-attachments.js";
 
 declare global {
   interface Window {
@@ -236,8 +214,7 @@ const SPLASH_AT = {
   start: 4,
   fonts: 14,
   settings: 32,
-  models: 52,
-  sessions: 68,
+  sessions: 60,
   files: 84,
   terminal: 96,
   ready: 100,
@@ -276,9 +253,6 @@ const state = {
   sessions: [] as SavedSession[],
   tabs: new Map<string, TabView>(),
   activeTabId: null as string | null,
-  hasKey: false,
-  modelId: "composer-2.5",
-  chatMode: "agent" as ChatMode,
   locale: "ko" as AppLocale,
   localShell: "powershell" as LocalShellId,
   boardSize: "auto" as BoardSizeId,
@@ -303,16 +277,6 @@ const state = {
   journalBackupLastAt: null as string | null,
   appVersion: "" as string,
   appPackaged: false,
-  models: [] as ModelOption[],
-  lastUsage: null as TokenUsageSnapshot | null,
-  lastCostCents: null as number | null,
-  sessionUsage: null as SessionUsageView | null,
-  generating: false,
-  activeRunId: null as string | null,
-  turnTokens: null as number | null,
-  turnModel: null as string | null,
-  turnCost: null as string | null,
-  startedAssistant: false,
 };
 
 type NavId =
@@ -370,12 +334,6 @@ app.innerHTML = `
           <span class="strip-metric-label" data-i18n="strip.gpu">GPU</span>
           <span class="strip-bar"><span id="strip-gpu-bar"></span></span>
           <span class="strip-metric-val" id="strip-gpu-val">—</span>
-        </div>
-        <div class="strip-metric hidden" id="strip-api" data-i18n-title="strip.apiTitle" title="Cursor usage remaining">
-          <span class="strip-metric-ico">${icons.sparkles(13)}</span>
-          <span class="strip-metric-label" data-i18n="strip.api">Cursor</span>
-          <span class="strip-bar"><span id="strip-api-bar"></span></span>
-          <span class="strip-metric-val" id="strip-api-val">—</span>
         </div>
         <button type="button" class="strip-metric strip-claude-btn hidden" id="strip-claude-5h" data-i18n-aria-label="strip.claude5hTitle" aria-label="Claude 5-hour remaining" aria-expanded="false" aria-controls="strip-claude-pop">
           <span class="strip-metric-ico">${icons.bot(13)}</span>
@@ -580,6 +538,10 @@ app.innerHTML = `
               ${icons.notebook(14)}
               <span data-i18n="sidebar.journalNew">New memo</span>
             </button>
+            <label class="files-filter-wrap">
+              <span class="files-filter-ico">${icons.search(12)}</span>
+              <input class="files-filter" id="journal-search" type="search" data-i18n-placeholder="journal.search" placeholder="Search memos" />
+            </label>
           </div>
           <div class="section-label section-label-hosts">
             <span data-i18n="journal.list">Memos</span>
@@ -706,8 +668,6 @@ app.innerHTML = `
       </section>
     </div>
   </div>
-  <div class="mention-menu hidden" id="mention-menu" role="listbox"></div>
-
   <div class="toast-host" id="toast-host" aria-live="polite"></div>
   <div class="potomon-invite-toast" id="potomon-invite-toast" hidden role="alertdialog" aria-live="assertive">
     <div class="potomon-invite-toast-title" data-invite-title></div>
@@ -732,11 +692,7 @@ app.innerHTML = `
       <aside class="settings-side">
         <h2 id="settings-title" data-i18n="settings.title">Settings</h2>
         <nav class="settings-side-nav" aria-label="Settings">
-          <button type="button" class="settings-side-item${CURSOR_API_UI_ENABLED ? " is-active" : " hidden"}" data-settings-cat="api"${CURSOR_API_UI_ENABLED ? "" : ' hidden aria-hidden="true"'}>
-            <span class="settings-side-ico" aria-hidden="true">${icons.sparkles(15)}</span>
-            <span data-i18n="settings.cat.api">API</span>
-          </button>
-          <button type="button" class="settings-side-item${CURSOR_API_UI_ENABLED ? "" : " is-active"}" data-settings-cat="general">
+          <button type="button" class="settings-side-item is-active" data-settings-cat="general">
             <span class="settings-side-ico" aria-hidden="true">${icons.settings(15)}</span>
             <span data-i18n="settings.cat.general">General</span>
           </button>
@@ -764,36 +720,7 @@ app.innerHTML = `
           aria-label="Close"
         >${icons.close(14)}</button>
 
-        <div class="settings-pane${CURSOR_API_UI_ENABLED ? "" : " hidden"}" data-settings-pane="api">
-          <div class="form-grid settings-form">
-            <div class="settings-api-key">
-              <span data-i18n="settings.apiKey">Cursor API key</span>
-              <div class="settings-key-help" id="api-key-help">
-                <ol class="settings-key-steps">
-                  <li data-i18n="settings.keyStep1">Open API Keys in the Cursor dashboard</li>
-                  <li data-i18n="settings.keyStep2">Create a key and copy it once</li>
-                  <li data-i18n="settings.keyStep3">Paste it below and save</li>
-                </ol>
-                <button type="button" class="settings-key-open" id="btn-open-api-keys" data-i18n="settings.openKeyPage">Open key page</button>
-              </div>
-              <div class="settings-key-row" id="api-key-unset">
-                <input id="api-key-input" type="password" autocomplete="off" placeholder="cursor_…" />
-                <button type="button" class="primary settings-key-save" id="btn-save-key" data-i18n="settings.save">Save</button>
-              </div>
-              <div class="settings-key-row hidden" id="api-key-set">
-                <button type="button" class="settings-key-clear" id="btn-clear-key" data-i18n-title="settings.clearKey" title="Delete">
-                  <span class="settings-key-clear-idle" data-i18n="settings.keyConfigured">Configured</span>
-                  <span class="settings-key-clear-hover" data-i18n="settings.clearKey">Delete</span>
-                </button>
-              </div>
-              <span class="settings-hint" data-i18n="settings.lead"
-                >API key is encrypted in the OS keychain. Sessions never store secrets.</span
-              >
-            </div>
-          </div>
-        </div>
-
-        <div class="settings-pane${CURSOR_API_UI_ENABLED ? " hidden" : ""}" data-settings-pane="general">
+        <div class="settings-pane" data-settings-pane="general">
           <div class="form-grid settings-form">
             <label>
               <span data-i18n="settings.language">Language</span>
@@ -1172,34 +1099,6 @@ app.innerHTML = `
     </div>
   </div>
 
-  <div id="composer-popovers" class="composer-popovers-host" aria-hidden="true">
-    <div class="mode-popover hidden" id="mode-popover" role="listbox">
-      <button type="button" role="option" data-mode="agent" data-desc-key="mode.agent.desc">
-        <span class="mode-ico" data-ico="agent"></span>
-        <span class="mode-copy"><strong data-i18n="mode.agent">Agent</strong></span>
-        <span class="mode-check" data-check="agent"></span>
-      </button>
-      <button type="button" role="option" data-mode="plan" data-desc-key="mode.plan.desc">
-        <span class="mode-ico" data-ico="plan"></span>
-        <span class="mode-copy"><strong data-i18n="mode.plan">Plan</strong></span>
-        <span class="mode-check" data-check="plan"></span>
-      </button>
-      <button type="button" role="option" data-mode="ask" data-desc-key="mode.ask.desc">
-        <span class="mode-ico" data-ico="ask"></span>
-        <span class="mode-copy"><strong data-i18n="mode.ask">Ask</strong></span>
-        <span class="mode-check" data-check="ask"></span>
-      </button>
-      <div class="mode-tip hidden" id="mode-tip" role="tooltip"></div>
-    </div>
-    <div class="model-popover hidden" id="model-popover">
-      <div class="model-search">
-        ${icons.search(14)}
-        <input id="model-search" type="search" data-i18n-placeholder="model.search" placeholder="Search models" autocomplete="off" />
-      </div>
-      <div class="model-list" id="model-list" role="listbox"></div>
-    </div>
-  </div>
-
 `;
 
 const els = {
@@ -1213,10 +1112,10 @@ const els = {
   meetingList: document.getElementById("meeting-list")!,
   meetingListEmpty: document.getElementById("meeting-list-empty")!,
   journalList: document.getElementById("journal-list")!,
+  journalSearch: document.getElementById("journal-search") as HTMLInputElement,
   journalListEmpty: document.getElementById("journal-list-empty")!,
   flowList: document.getElementById("flow-list")!,
   flowListEmpty: document.getElementById("flow-list-empty")!,
-  mentionMenu: document.getElementById("mention-menu")!,
   stripPath: document.getElementById("strip-path") as HTMLButtonElement,
   stripPathText: document.getElementById("strip-path-text")!,
   stripCpu: document.getElementById("strip-cpu")!,
@@ -1231,9 +1130,6 @@ const els = {
   stripGpu: document.getElementById("strip-gpu")!,
   stripGpuBar: document.getElementById("strip-gpu-bar")!,
   stripGpuVal: document.getElementById("strip-gpu-val")!,
-  stripApi: document.getElementById("strip-api")!,
-  stripApiBar: document.getElementById("strip-api-bar")!,
-  stripApiVal: document.getElementById("strip-api-val")!,
   stripClaude5h: document.getElementById("strip-claude-5h")!,
   stripClaude5hBar: document.getElementById("strip-claude-5h-bar")!,
   stripClaude5hVal: document.getElementById("strip-claude-5h-val")!,
@@ -1253,18 +1149,6 @@ const els = {
   btnShortcutsClose: document.getElementById(
     "btn-shortcuts-close"
   ) as HTMLButtonElement,
-  apiKeyInput: document.getElementById("api-key-input") as HTMLInputElement,
-  apiKeyUnset: document.getElementById("api-key-unset")!,
-  apiKeySet: document.getElementById("api-key-set")!,
-  apiKeyHelp: document.getElementById("api-key-help")!,
-  btnSaveKey: document.getElementById("btn-save-key") as HTMLButtonElement,
-  btnClearKey: document.getElementById("btn-clear-key") as HTMLButtonElement,
-  btnOpenApiKeys: document.getElementById(
-    "btn-open-api-keys"
-  ) as HTMLButtonElement,
-  modelPopover: document.getElementById("model-popover")!,
-  modelSearch: document.getElementById("model-search") as HTMLInputElement,
-  modelList: document.getElementById("model-list")!,
   settingsLocale: document.getElementById("settings-locale") as HTMLSelectElement,
   settingsShellRow: document.getElementById("settings-shell-row") as HTMLElement,
   settingsLocalShell: document.getElementById(
@@ -1331,277 +1215,26 @@ const els = {
     "btn-check-update"
   ) as HTMLButtonElement,
   btnGoUpdate: document.getElementById("btn-go-update") as HTMLButtonElement,
-  modePopover: document.getElementById("mode-popover")!,
-  modeTip: document.getElementById("mode-tip")!,
-  composerPopovers: document.getElementById("composer-popovers")!,
 };
 
-const promptChats = new Map<string, ChatController>();
-const promptAttachments = new Map<string, PromptAttachment[]>();
-let activePromptCardId: string | null = null;
-const runToPrompt = new Map<string, string>();
-const generatingCards = new Set<string>();
-/** Cursor SDK agent id per prompt card — follow-ups resume the same conversation. */
-const promptAgentSessions = new Map<
-  string,
-  { agentId: string; storeCwd: string }
->();
-/** Session events may arrive before runToPrompt is wired; hold by runId briefly. */
-const pendingRunSessions = new Map<
-  string,
-  { agentId: string; storeCwd: string }
->();
-
-function bindRunToPrompt(runId: string, cardId: string): void {
-  runToPrompt.set(runId, cardId);
-  const pending = pendingRunSessions.get(runId);
-  if (pending) {
-    promptAgentSessions.set(cardId, pending);
-    pendingRunSessions.delete(runId);
-    scheduleBoardSave();
-  }
-}
-
-type QueuedPrompt = {
-  id: string;
-  message: string;
-  payload: string;
-  images?: Array<{ data: string; mimeType: string }>;
-  refsForBubble: { name: string; kind: "file" | "dir" }[];
-  attsForBubble: {
-    name: string;
-    kind: "image" | "text" | "binary";
-    previewUrl?: string;
-  }[];
-};
-
-const promptQueues = new Map<string, QueuedPrompt[]>();
-
-function newQueueId(): string {
-  return `q_${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function getPromptQueue(cardId: string): QueuedPrompt[] {
-  let q = promptQueues.get(cardId);
-  if (!q) {
-    q = [];
-    promptQueues.set(cardId, q);
-  }
-  return q;
-}
-
-function clearPromptQueue(cardId: string): void {
-  const chat = promptChats.get(cardId);
-  for (const item of promptQueues.get(cardId) || []) {
-    chat?.removeQueuedUser(item.id);
-  }
-  promptQueues.delete(cardId);
-}
-type RunTurnState = {
-  startedAssistant: boolean;
-  turnTokens: number | null;
-  turnModel: string | null;
-  turnCost: string | null;
-};
-const runTurns = new Map<string, RunTurnState>();
+/** Memo sidebar; created before the board so restored journal cards can load. */
+const journal = createJournalSidebar({
+  api,
+  els,
+  getBoard: () => board,
+  getLocale: () => state.locale,
+  getActiveNav: () => activeNav,
+  setNav: (id) => setNav(id),
+});
 let boardSaveTimer: number | undefined;
 let board!: BoardPane;
-let mentionCardId: string | null = null;
-
-function isCardGenerating(cardId: string): boolean {
-  return generatingCards.has(cardId);
-}
-
-function runIdForCard(cardId: string): string | null {
-  for (const [runId, cid] of runToPrompt) {
-    if (cid === cardId) return runId;
-  }
-  return null;
-}
-
-function ensureRunTurn(runId: string): RunTurnState {
-  let turn = runTurns.get(runId);
-  if (!turn) {
-    turn = {
-      startedAssistant: false,
-      turnTokens: null,
-      turnModel: state.modelId,
-      turnCost: null,
-    };
-    runTurns.set(runId, turn);
-  }
-  return turn;
-}
-
-const pendingApprovalsByRun = new Map<
-  string,
-  { runId: string; tabId: string; action: ProposedAction }
->();
-
-function clearRun(runId: string | null | undefined): void {
-  if (!runId) return;
-  runToPrompt.delete(runId);
-  runTurns.delete(runId);
-  pendingApprovalsByRun.delete(runId);
-  pendingRunSessions.delete(runId);
-  if (state.activeRunId === runId) state.activeRunId = null;
-}
-
-const noopChat: ChatController = {
-  clear: () => {},
-  showEmpty: () => {},
-  addUser: () => null,
-  setRunningUser: () => {},
-  clearRunningUser: () => {},
-  promoteQueuedUser: () => {},
-  removeQueuedUser: () => {},
-  beginAssistant: () => {},
-  appendAssistant: () => {},
-  finishAssistant: () => {},
-  setThinking: () => {},
-  setActivity: () => {},
-  addSystem: () => {},
-  addError: (text, opts) => {
-    showToast(text, "error");
-    opts?.action?.onClick();
-  },
-  addPlan: () => {},
-  addApproval: () => {},
-  resolveApprovalCard: () => {},
-  scrollToBottom: () => {},
-  getMessages: () => [],
-  restoreMessages: () => {},
-};
-
-function getPromptTabId(cardId: string): string {
-  const card = board.findCard(cardId);
-  if (
-    !card ||
-    card.kind === "flow" ||
-    card.kind === "flowInspect" ||
-    card.kind === "artifact" ||
-    card.kind === "journal" ||
-    card.kind === "web"
-  ) {
-    return "";
-  }
-  return card.tabId;
-}
-
-function activeChat(): ChatController | null {
-  if (!activePromptCardId) return null;
-  return promptChats.get(activePromptCardId) ?? null;
-}
-
-function activePromptInput(): HTMLDivElement | null {
-  if (!activePromptCardId) return null;
-  return board.getPromptEls(activePromptCardId)?.input ?? null;
-}
-
-function promptEls(cardId: string) {
-  return board.getPromptEls(cardId);
-}
-
-function chatForRun(runId?: string | null): ChatController {
-  const cardId = runId ? runToPrompt.get(runId) : undefined;
-  if (cardId && promptChats.has(cardId)) return promptChats.get(cardId)!;
-  return activeChat() ?? noopChat;
-}
-
-function flushPromptPersistIntoBoard(): void {
-  for (const card of board.getCards()) {
-    if (card.kind !== "prompt") continue;
-    const ctrl = promptChats.get(card.id);
-    if (ctrl) card.messages = ctrl.getMessages();
-    const session = promptAgentSessions.get(card.id);
-    if (session?.agentId && session.storeCwd) {
-      card.agentId = session.agentId;
-      card.agentStoreCwd = session.storeCwd;
-    } else {
-      delete card.agentId;
-      delete card.agentStoreCwd;
-    }
-  }
-}
 
 function scheduleBoardSave(): void {
   if (boardSaveTimer != null) window.clearTimeout(boardSaveTimer);
   boardSaveTimer = window.setTimeout(() => {
     boardSaveTimer = undefined;
-    flushPromptPersistIntoBoard();
     void api.saveBoard(board.toPersisted());
   }, 400);
-}
-
-const chat: ChatController = {
-  clear: () => activeChat()?.clear(),
-  showEmpty: (suggestions) => activeChat()?.showEmpty(suggestions),
-  addUser: (text, refs, attachments, opts) =>
-    activeChat()?.addUser(text, refs, attachments, opts) ?? null,
-  setRunningUser: (onStop) => activeChat()?.setRunningUser(onStop),
-  clearRunningUser: () => activeChat()?.clearRunningUser(),
-  promoteQueuedUser: (queueId, onStop) =>
-    activeChat()?.promoteQueuedUser(queueId, onStop),
-  removeQueuedUser: (queueId) => activeChat()?.removeQueuedUser(queueId),
-  beginAssistant: () => activeChat()?.beginAssistant(),
-  appendAssistant: (chunk) => activeChat()?.appendAssistant(chunk),
-  finishAssistant: (meta) => activeChat()?.finishAssistant(meta),
-  setThinking: (on, label) => activeChat()?.setThinking(on, label),
-  setActivity: (activity) => activeChat()?.setActivity(activity),
-  addSystem: (text) => {
-    const c = activeChat();
-    if (c) c.addSystem(text);
-  },
-  addError: (text, opts) => {
-    const c = activeChat();
-    if (c) c.addError(text, opts);
-    else showToast(text, "error");
-  },
-  addPlan: (steps) => activeChat()?.addPlan(steps),
-  addApproval: (payload, onDecision) =>
-    activeChat()?.addApproval(payload, onDecision),
-  resolveApprovalCard: (decision) =>
-    activeChat()?.resolveApprovalCard(decision),
-  scrollToBottom: () => activeChat()?.scrollToBottom(),
-  getMessages: () => activeChat()?.getMessages() ?? [],
-  restoreMessages: (messages) => activeChat()?.restoreMessages(messages),
-};
-
-const MODE_ICONS: Record<ChatMode, string> = {
-  agent: icons.bot(14),
-  plan: icons.list(14),
-  ask: icons.message(14),
-};
-
-const CHECK_ICON = icons.check(12);
-
-let modeAnchorBtn: HTMLButtonElement | null = null;
-let modelAnchorBtn: HTMLButtonElement | null = null;
-
-function renderModeChip(): void {
-  const label = t(`mode.${state.chatMode}`);
-  document.querySelectorAll("[data-mode-label]").forEach((el) => {
-    el.textContent = label;
-  });
-  document.querySelectorAll("[data-mode-icon]").forEach((el) => {
-    el.innerHTML = MODE_ICONS[state.chatMode];
-  });
-  els.modePopover.querySelectorAll<HTMLElement>("[data-ico]").forEach((el) => {
-    const key = el.dataset.ico as ChatMode;
-    el.innerHTML = MODE_ICONS[key] ?? "";
-  });
-  els.modePopover.querySelectorAll<HTMLElement>("[data-check]").forEach((el) => {
-    const on = el.dataset.check === state.chatMode;
-    el.classList.toggle("on", on);
-    el.innerHTML = on ? CHECK_ICON : "";
-  });
-}
-
-function syncModelChipLabels(): void {
-  const label = currentModelLabel();
-  document.querySelectorAll("[data-model-label]").forEach((el) => {
-    el.textContent = label;
-  });
 }
 
 async function syncLocalShellSettingsVisibility(): Promise<void> {
@@ -1769,8 +1402,6 @@ async function checkSettingsUpdate(): Promise<void> {
 
 function applyUiLocale(): void {
   applyDomI18n(document);
-  renderModeChip();
-  setKeyBadge(state.hasKey);
   refreshStatusStrip();
   els.settingsLocale.value = state.locale;
   if (!els.settingsShellRow.hidden) {
@@ -1785,18 +1416,8 @@ function applyUiLocale(): void {
   }
   if (board) {
     applyDomI18n(board.root);
-    for (const card of board.getCards()) {
-      if (card.kind !== "prompt") continue;
-      const pe = board.getPromptEls(card.id);
-      pe?.input.setAttribute("aria-label", t("chat.placeholder"));
-    }
-    for (const id of generatingCards) {
-      board.setPromptSendBusy(id, true);
-    }
     if (broadcastOn) syncBroadcastChrome();
   }
-  hideMentionMenu();
-  refreshChatEmptyIfNeeded();
   updateSessionEmpty();
   board?.syncEmpty();
 }
@@ -1806,34 +1427,6 @@ async function applyLocale(next: AppLocale): Promise<void> {
   setLocale(next);
   await api.setLocale(next);
   applyUiLocale();
-  chat.addSystem(
-    t("lang.changed", { lang: next === "ko" ? "한국어" : "English" })
-  );
-}
-
-async function applyChatMode(mode: ChatMode): Promise<void> {
-  const prev = state.chatMode;
-  state.chatMode = mode;
-  await api.setChatMode(mode);
-  renderModeChip();
-  closeModePopover();
-  // Cursor: each mode uses its own context — switching starts a fresh window.
-  if (prev !== mode) {
-    resetAgentSessionsForModeChange();
-  }
-  chat.addSystem(t("mode.changed", { mode: t(`mode.${mode}`) }));
-}
-
-/** Drop Cursor agent ids so the next send is Agent.create (new context), not resume. */
-function resetAgentSessionsForModeChange(): void {
-  promptAgentSessions.clear();
-  pendingRunSessions.clear();
-  for (const card of board.getCards()) {
-    if (card.kind !== "prompt") continue;
-    delete card.agentId;
-    delete card.agentStoreCwd;
-  }
-  scheduleBoardSave();
 }
 
 const SSH_FOLDERS_KEY = "drift.sshFolders";
@@ -2017,27 +1610,6 @@ function updateSessionEmpty(): void {
   els.sessionEmpty.classList.toggle("hidden", hasContent);
 }
 
-function setGenerating(on: boolean, cardId?: string | null): void {
-  const id = cardId ?? activePromptCardId;
-  if (id) {
-    if (on) generatingCards.add(id);
-    else generatingCards.delete(id);
-    board.setPromptSendBusy(id, on);
-    const input = board.getPromptEls(id)?.input;
-    if (input) {
-      input.contentEditable = "true";
-      input.classList.remove("is-disabled");
-    }
-    const chat = promptChats.get(id);
-    if (on) {
-      chat?.setRunningUser(() => stopPromptAgent(id));
-    } else {
-      chat?.clearRunningUser();
-    }
-  }
-  state.generating = generatingCards.size > 0;
-}
-
 let homeDirCache = "";
 
 function formatStripPath(cwd: string): string {
@@ -2054,19 +1626,6 @@ function formatBytesShort(n: number): string {
   return `${(n / 1024 ** 3).toFixed(1)} GB`;
 }
 
-function syncApiKeySettingsUi(): void {
-  const hasKey = state.hasKey;
-  els.apiKeyUnset.classList.toggle("hidden", hasKey);
-  els.apiKeySet.classList.toggle("hidden", !hasKey);
-  els.apiKeyHelp.classList.toggle("hidden", hasKey);
-  if (hasKey) els.apiKeyInput.value = "";
-}
-
-function setKeyBadge(hasKey: boolean): void {
-  state.hasKey = hasKey;
-  syncApiKeySettingsUi();
-}
-
 function updateStripPath(): void {
   if (activeNav === "meetings") {
     const title =
@@ -2075,7 +1634,6 @@ function updateStripPath(): void {
       t("nav.meetings");
     els.stripPathText.textContent = title;
     els.stripPath.title = title;
-    syncPromptContexts();
     return;
   }
   const active = state.activeTabId
@@ -2085,585 +1643,6 @@ function updateStripPath(): void {
   const label = cwd ? formatStripPath(cwd) : active ? active.title : "—";
   els.stripPathText.textContent = label;
   els.stripPath.title = cwd || active?.title || "";
-  syncPromptContexts();
-}
-
-function promptContextForTab(
-  tabId: string
-): { kind: string; path: string; title: string } {
-  if (activeNav === "meetings") {
-    const title =
-      meetingState.pane?.title ||
-      meetingState.list.find((m) => m.id === meetingState.activeId)?.title ||
-      "";
-    const sessionLabel = t("chat.context.meeting");
-    return {
-      kind: title ? sessionLabel : t("chat.context.none"),
-      path: title,
-      title: title
-        ? `${sessionLabel} · ${title}`
-        : t("chat.context.none"),
-    };
-  }
-  const active = state.tabs.get(tabId);
-  if (!active) {
-    return {
-      kind: t("chat.context.none"),
-      path: "",
-      title: t("chat.context.none"),
-    };
-  }
-  const cwd = tabCwds.get(active.id);
-  const pathLabel = cwd ? formatStripPath(cwd) : "";
-  const sessionLabel =
-    active.kind === "ssh"
-      ? t("chat.context.sshSession", { name: active.title })
-      : t("chat.context.localSession");
-  const title = cwd ? `${sessionLabel} · ${cwd}` : sessionLabel;
-  return { kind: sessionLabel, path: pathLabel, title };
-}
-
-function syncPromptContextForCard(cardId: string): void {
-  const tabId = getPromptTabId(cardId);
-  board.updatePromptContext(cardId, promptContextForTab(tabId));
-}
-
-function syncPromptContexts(): void {
-  for (const card of board.getCards()) {
-    if (card.kind === "prompt") syncPromptContextForCard(card.id);
-  }
-  refreshChatEmptyIfNeeded();
-}
-
-function pathBasename(p: string): string {
-  const cleaned = p.replace(/\\/g, "/").replace(/\/+$/, "");
-  const i = cleaned.lastIndexOf("/");
-  return i >= 0 ? cleaned.slice(i + 1) : cleaned;
-}
-
-type MentionItem = { path: string; name: string; kind: "file" | "dir" };
-
-let mentionItems: MentionItem[] = [];
-let mentionIndex = 0;
-let mentionLoadToken = 0;
-let cwdMentionCache: { key: string; items: MentionItem[] } | null = null;
-
-type AtMentionState = {
-  textNode: Text;
-  atOffset: number;
-  caretOffset: number;
-  query: string;
-};
-
-function getAtMention(input: HTMLDivElement): AtMentionState | null {
-  const sel = window.getSelection();
-  if (!sel || !sel.rangeCount || !sel.isCollapsed) return null;
-  const range = sel.getRangeAt(0);
-  if (!input.contains(range.startContainer)) return null;
-  let textNode: Text | null = null;
-  let caretOffset = 0;
-  if (range.startContainer.nodeType === Node.TEXT_NODE) {
-    textNode = range.startContainer as Text;
-    caretOffset = range.startOffset;
-  } else {
-    return null;
-  }
-  const before = textNode.data.slice(0, caretOffset);
-  const match = before.match(/(^|[\s\n\u200b])@([^\s@]*)$/);
-  if (!match) return null;
-  const query = match[2] ?? "";
-  const atOffset = before.length - query.length - 1;
-  return { textNode, atOffset, caretOffset, query };
-}
-
-function invalidateMentionCache(): void {
-  cwdMentionCache = null;
-}
-
-async function loadCwdMentions(forTabId?: string | null): Promise<MentionItem[]> {
-  const tabId = forTabId ?? state.activeTabId;
-  const active = tabId ? state.tabs.get(tabId) : undefined;
-  if (!active) return [];
-  const cwd = tabCwds.get(active.id);
-  if (!cwd) return [];
-  const key = `${active.id}:${cwd}`;
-  if (cwdMentionCache?.key === key) return cwdMentionCache.items;
-  const res =
-    active.kind === "ssh"
-      ? await api.listTabDir(active.id, cwd)
-      : await api.listDir(cwd);
-  if (res.error) {
-    cwdMentionCache = { key, items: [] };
-    return [];
-  }
-  const items = res.entries
-    .map((e) => ({
-      path: e.path,
-      name: e.kind === "dir" ? `${e.name}/` : e.name,
-      kind: e.kind,
-    }))
-    .sort((a, b) => {
-      if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    });
-  cwdMentionCache = { key, items };
-  return items;
-}
-
-function filterMentions(
-  items: MentionItem[],
-  query: string
-): MentionItem[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return items.slice(0, 40);
-  return items
-    .filter(
-      (f) =>
-        f.name.toLowerCase().includes(q) ||
-        f.path.toLowerCase().includes(q)
-    )
-    .slice(0, 40);
-}
-
-let activeAtMention: AtMentionState | null = null;
-
-function hideMentionMenu(): void {
-  activeAtMention = null;
-  mentionCardId = null;
-  mentionItems = [];
-  mentionIndex = 0;
-  mentionLoadToken += 1;
-  els.mentionMenu.classList.add("hidden");
-  els.mentionMenu.innerHTML = "";
-}
-
-function renderMentionMenu(loading = false): void {
-  els.mentionMenu.innerHTML = "";
-  if (!activeAtMention) {
-    els.mentionMenu.classList.add("hidden");
-    return;
-  }
-  if (loading) {
-    const empty = document.createElement("div");
-    empty.className = "mention-empty";
-    empty.textContent = t("chat.mention.loading");
-    els.mentionMenu.append(empty);
-    els.mentionMenu.classList.remove("hidden");
-    return;
-  }
-  if (!mentionItems.length) {
-    const empty = document.createElement("div");
-    empty.className = "mention-empty";
-    empty.textContent = t("chat.mention.empty");
-    els.mentionMenu.append(empty);
-    els.mentionMenu.classList.remove("hidden");
-    return;
-  }
-  mentionItems.forEach((item, i) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.role = "option";
-    btn.className = `mention-item${i === mentionIndex ? " active" : ""}`;
-    btn.innerHTML = `<span class="mention-name">${escapeHtml(item.name)}</span><span class="mention-path">${escapeHtml(formatStripPath(item.path))}</span>`;
-    btn.onmousedown = (e) => {
-      e.preventDefault();
-      applyMention(item);
-    };
-    els.mentionMenu.append(btn);
-  });
-  els.mentionMenu.classList.remove("hidden");
-}
-
-async function refreshMentionMenu(cardId: string): Promise<void> {
-  const pe = promptEls(cardId);
-  const input = pe?.input;
-  if (!input) {
-    hideMentionMenu();
-    return;
-  }
-  mentionCardId = cardId;
-  const at = getAtMention(input);
-  if (!at) {
-    hideMentionMenu();
-    return;
-  }
-  activeAtMention = at;
-  const token = ++mentionLoadToken;
-  const cached =
-    cwdMentionCache &&
-    state.activeTabId &&
-    cwdMentionCache.key.startsWith(`${state.activeTabId}:`);
-  if (!cached) renderMentionMenu(true);
-  const items = await loadCwdMentions(getPromptTabId(cardId));
-  if (token !== mentionLoadToken) return;
-  mentionItems = filterMentions(items, at.query);
-  mentionIndex = Math.min(
-    mentionIndex,
-    Math.max(0, mentionItems.length - 1)
-  );
-  renderMentionMenu(false);
-}
-
-type AttachedRef = {
-  path: string;
-  name: string;
-  kind: "file" | "dir";
-};
-
-function normalizeEmptyComposer(input: HTMLDivElement): boolean {
-  // Browsers often insert <br> / ZWSP into an empty contenteditable.
-  if (input.querySelector(".composer-inline-chip")) return false;
-  const text = (input.textContent || "")
-    .replace(/\u200b/g, "")
-    .replace(/\u00a0/g, " ")
-    .trim();
-  if (text) return false;
-  if (input.innerHTML !== "") {
-    input.innerHTML = "";
-  }
-  return true;
-}
-
-function syncComposerEmpty(cardId: string): void {
-  const pe = promptEls(cardId);
-  if (!pe) return;
-  const empty = normalizeEmptyComposer(pe.input);
-  pe.input
-    .closest("[data-prompt-wrap]")
-    ?.classList.toggle("is-empty", empty);
-  const wrap = pe.input.parentElement;
-  if (wrap?.matches("[data-prompt-wrap]")) {
-    wrap.classList.toggle("is-empty", empty);
-  }
-}
-
-function getPromptAttachments(cardId: string): PromptAttachment[] {
-  return promptAttachments.get(cardId) ?? [];
-}
-
-function clearPromptAttachments(cardId: string): void {
-  const list = promptAttachments.get(cardId) || [];
-  for (const att of list) {
-    if (att.previewUrl?.startsWith("blob:")) {
-      try {
-        URL.revokeObjectURL(att.previewUrl);
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-  promptAttachments.delete(cardId);
-  renderPromptAttachments(cardId);
-}
-
-function renderPromptAttachments(cardId: string): void {
-  const pe = promptEls(cardId);
-  if (!pe?.attachments) return;
-  const list = getPromptAttachments(cardId);
-  pe.attachments.classList.toggle("hidden", list.length === 0);
-  pe.attachments.innerHTML = list
-    .map((att) => {
-      const thumb =
-        att.kind === "image" && att.previewUrl
-          ? `<img class="composer-att-thumb" src="${escapeHtml(att.previewUrl)}" alt="" />`
-          : `<span class="composer-att-file" aria-hidden="true">${icons.file(14)}</span>`;
-      return `<div class="composer-att" data-att-id="${escapeHtml(att.id)}">
-        ${thumb}
-        <div class="composer-att-meta">
-          <span class="composer-att-name" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</span>
-          <span class="composer-att-size">${escapeHtml(formatAttachmentSize(att.size))}</span>
-        </div>
-        <button type="button" class="composer-att-remove" data-att-remove="${escapeHtml(att.id)}" title="${escapeHtml(t("chat.attach.remove"))}" aria-label="${escapeHtml(t("chat.attach.remove"))}">${icons.close(10)}</button>
-      </div>`;
-    })
-    .join("");
-}
-
-async function addPromptAttachmentFiles(
-  cardId: string,
-  files: File[]
-): Promise<void> {
-  if (!files.length) return;
-  const next = [...getPromptAttachments(cardId)];
-  for (const file of files) {
-    const result = await fileToPromptAttachment(file, next.length);
-    if (!result.ok) {
-      if (result.reason === "too_many") {
-        showToast(t("chat.attach.tooMany"), "info");
-        break;
-      }
-      if (result.reason === "too_large") {
-        showToast(t("chat.attach.tooLarge", { name: result.name }), "info");
-        continue;
-      }
-      showToast(t("chat.attach.readFail", { name: result.name }), "error");
-      continue;
-    }
-    next.push(result.attachment);
-  }
-  promptAttachments.set(cardId, next.slice(0, MAX_PROMPT_ATTACHMENTS));
-  renderPromptAttachments(cardId);
-}
-
-function removePromptAttachment(cardId: string, attId: string): void {
-  const list = getPromptAttachments(cardId);
-  const next: PromptAttachment[] = [];
-  for (const att of list) {
-    if (att.id === attId) {
-      if (att.previewUrl?.startsWith("blob:")) {
-        try {
-          URL.revokeObjectURL(att.previewUrl);
-        } catch {
-          /* ignore */
-        }
-      }
-      continue;
-    }
-    next.push(att);
-  }
-  if (next.length) promptAttachments.set(cardId, next);
-  else promptAttachments.delete(cardId);
-  renderPromptAttachments(cardId);
-}
-
-/** Blocks accidental re-send / IME leftovers right after Enter submit. */
-const composerSendGuardUntil = new Map<string, number>();
-
-function armComposerSendGuard(cardId: string): void {
-  composerSendGuardUntil.set(cardId, Date.now() + 400);
-  const pe = promptEls(cardId);
-  if (!pe) return;
-  const sweep = () => {
-    if (Date.now() > (composerSendGuardUntil.get(cardId) ?? 0)) return;
-    // Hangul IME often re-inserts the last jamo into the emptied editor.
-    if ((pe.input.textContent || "").replace(/\u200b/g, "").trim()) {
-      pe.input.innerHTML = "";
-      syncComposerEmpty(cardId);
-      autoGrowInput(pe.input);
-    }
-  };
-  requestAnimationFrame(sweep);
-  window.setTimeout(sweep, 0);
-  window.setTimeout(sweep, 40);
-  window.setTimeout(sweep, 120);
-}
-
-function isComposerSendGuarded(cardId: string): boolean {
-  return Date.now() < (composerSendGuardUntil.get(cardId) ?? 0);
-}
-
-function isImeComposingKey(e: KeyboardEvent): boolean {
-  // keyCode 229 = IME processing (Chromium/Windows); isComposing covers macOS Hangul.
-  return e.isComposing || e.keyCode === 229;
-}
-
-function clearComposer(cardId: string, opts?: { guardIme?: boolean }): void {
-  const pe = promptEls(cardId);
-  if (!pe) return;
-  pe.input.innerHTML = "";
-  clearPromptAttachments(cardId);
-  syncComposerEmpty(cardId);
-  autoGrowInput(pe.input);
-  if (opts?.guardIme) armComposerSendGuard(cardId);
-}
-
-function readComposerChips(input: HTMLDivElement): AttachedRef[] {
-  return [...input.querySelectorAll(".composer-inline-chip")].map(
-    (el) => {
-      const node = el as HTMLElement;
-      return {
-        path: node.dataset.path || "",
-        name: node.dataset.name || node.textContent?.trim() || "",
-        kind: node.dataset.kind === "dir" ? "dir" : "file",
-      };
-    }
-  );
-}
-
-function readComposerFrom(
-  input: HTMLDivElement
-): { text: string; refs: AttachedRef[] } {
-  const refs = readComposerChips(input);
-  let text = "";
-  const walk = (node: Node) => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      text += (node.textContent || "").replace(/\u200b/g, "");
-      return;
-    }
-    if (node.nodeType !== Node.ELEMENT_NODE) return;
-    const el = node as HTMLElement;
-    if (el.classList.contains("composer-inline-chip")) return;
-    if (el.tagName === "BR") {
-      text += "\n";
-      return;
-    }
-    if (el.tagName === "DIV" || el.tagName === "P") {
-      if (text && !text.endsWith("\n")) text += "\n";
-    }
-    for (const child of el.childNodes) walk(child);
-  };
-  for (const child of input.childNodes) walk(child);
-  return { text: text.replace(/\n{3,}/g, "\n\n").trim(), refs };
-}
-
-function enrichPromptWithRefs(message: string, refs: AttachedRef[]): string {
-  if (!refs.length) return message;
-  const lines = refs.map((r) => `- ${r.kind}: ${r.path}`);
-  const block = `[Attached]\n${lines.join("\n")}`;
-  return message.trim() ? `${message}\n\n${block}` : block;
-}
-
-function createInlineChip(
-  item: MentionItem,
-  input: HTMLDivElement,
-  cardId: string
-): HTMLSpanElement {
-  const chip = document.createElement("span");
-  chip.className = "composer-inline-chip";
-  chip.contentEditable = "false";
-  chip.dataset.path = item.path;
-  chip.dataset.kind = item.kind;
-  chip.dataset.name = item.name.replace(/\/$/, "");
-  chip.title = item.path;
-  chip.innerHTML = `
-    <span class="composer-chip-ico" aria-hidden="true">${
-      item.kind === "dir" ? icons.folder(11) : icons.file(11)
-    }</span>
-    <span class="composer-chip-label">${escapeHtml(item.name.replace(/\/$/, ""))}</span>
-    <button type="button" class="composer-chip-remove" aria-label="${escapeHtml(t("chat.ref.remove"))}">${icons.close(10)}</button>
-  `;
-  chip.querySelector(".composer-chip-remove")?.addEventListener("mousedown", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-  });
-  chip.querySelector(".composer-chip-remove")?.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const after = chip.nextSibling;
-    chip.remove();
-    input.focus();
-    if (after?.nodeType === Node.TEXT_NODE) {
-      const sel = window.getSelection();
-      if (sel) {
-        const range = document.createRange();
-        range.setStart(after, 0);
-        range.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-    } else {
-      placeCaretAtEnd(input);
-    }
-    syncComposerEmpty(cardId);
-    autoGrowInput(input);
-  });
-  return chip;
-}
-
-function placeCaretAtEnd(el: HTMLElement): void {
-  const sel = window.getSelection();
-  if (!sel) return;
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  range.collapse(false);
-  sel.removeAllRanges();
-  sel.addRange(range);
-}
-
-function applyMention(item: MentionItem): void {
-  const cardId = mentionCardId;
-  const input = cardId ? promptEls(cardId)?.input : null;
-  if (!cardId || !input) return;
-  const at = activeAtMention || getAtMention(input);
-  if (!at) return;
-  const { textNode, atOffset, caretOffset } = at;
-  const before = textNode.data.slice(0, atOffset);
-  const after = textNode.data.slice(caretOffset);
-  const parent = textNode.parentNode;
-  if (!parent) return;
-
-  const beforeNode = document.createTextNode(before || "\u200b");
-  const afterNode = document.createTextNode(after || "\u200b");
-  const chip = createInlineChip(item, input, cardId);
-  parent.insertBefore(beforeNode, textNode);
-  parent.insertBefore(chip, textNode);
-  parent.insertBefore(afterNode, textNode);
-  parent.removeChild(textNode);
-
-  hideMentionMenu();
-  input.focus();
-  const sel = window.getSelection();
-  if (sel) {
-    const range = document.createRange();
-    range.setStart(afterNode, after ? 0 : afterNode.data.length);
-    range.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }
-  syncComposerEmpty(cardId);
-  autoGrowInput(input);
-}
-
-function buildChatSuggestions(
-  tabId?: string | null
-): { label: string; prompt: string }[] {
-  const effectiveTabId = tabId ?? state.activeTabId;
-  const active = effectiveTabId
-    ? state.tabs.get(effectiveTabId)
-    : undefined;
-  if (!active) {
-    return [
-      {
-        label: t("chat.suggest.openTab"),
-        prompt: t("chat.suggest.openTab.prompt"),
-      },
-    ];
-  }
-  const cwd = tabCwds.get(active.id) || "";
-  const short = cwd ? formatStripPath(cwd) : active.title;
-  const folder = cwd ? pathBasename(cwd) : active.title;
-  if (active.kind === "ssh") {
-    return [
-      {
-        label: t("chat.suggest.remoteStatus"),
-        prompt: t("chat.suggest.remoteStatus.prompt", {
-          host: active.title,
-          path: short,
-        }),
-      },
-      {
-        label: t("chat.suggest.termTail"),
-        prompt: t("chat.suggest.termTail.prompt"),
-      },
-      {
-        label: t("chat.suggest.folder", { name: folder }),
-        prompt: t("chat.suggest.folder.prompt", { path: short }),
-      },
-    ];
-  }
-  return [
-    {
-      label: t("chat.suggest.git"),
-      prompt: t("chat.suggest.git.prompt", { path: short }),
-    },
-    {
-      label: t("chat.suggest.termTail"),
-      prompt: t("chat.suggest.termTail.prompt"),
-    },
-    {
-      label: t("chat.suggest.folder", { name: folder }),
-      prompt: t("chat.suggest.folder.prompt", { path: short }),
-    },
-  ];
-}
-
-function refreshChatEmptyIfNeeded(): void {
-  const id = activePromptCardId;
-  if (!id) return;
-  const ctrl = promptChats.get(id);
-  const pe = board.getPromptEls(id);
-  if (!ctrl || !pe?.thread.querySelector(".chat-empty")) return;
-  ctrl.showEmpty(buildChatSuggestions(getPromptTabId(id)));
 }
 
 let metricsInFlight = false;
@@ -2671,8 +1650,6 @@ let metricsInFlight = false;
 function setMetricWarn(el: HTMLElement, hot: boolean): void {
   el.classList.toggle("hot", hot);
 }
-
-let accountUsageInFlight = false;
 
 type ClaudeStripUsage = {
   fiveHour?: { usedPercent: number; resetsAt?: number };
@@ -2908,43 +1885,6 @@ async function loadClaudeUsageCache(): Promise<void> {
   }
 }
 
-async function refreshAccountUsage(): Promise<void> {
-  if (!CURSOR_API_UI_ENABLED) {
-    els.stripApi.classList.add("hidden");
-    return;
-  }
-  if (accountUsageInFlight) return;
-  accountUsageInFlight = true;
-  try {
-    const res = await api.getAccountUsage();
-    if (!res.ok) {
-      els.stripApi.classList.add("hidden");
-      return;
-    }
-    const { usage } = res;
-    const left = usage.remainingPercent;
-    const used = Math.max(0, Math.min(100, Math.round(usage.usedPercent)));
-    els.stripApi.classList.remove("hidden");
-    els.stripApiVal.textContent = `${left}%`;
-    els.stripApiBar.style.width = `${Math.max(4, used)}%`;
-    const reset = usage.resetAt
-      ? new Date(usage.resetAt).toLocaleDateString()
-      : "";
-    const bits = [
-      t("strip.apiTitle"),
-      t("strip.apiLeft", { n: String(left) }),
-      usage.membershipType || "",
-      reset ? t("strip.apiReset", { date: reset }) : "",
-    ].filter(Boolean);
-    els.stripApi.title = bits.join(" · ");
-    setMetricWarn(els.stripApi, used >= 85);
-  } catch {
-    els.stripApi.classList.add("hidden");
-  } finally {
-    accountUsageInFlight = false;
-  }
-}
-
 async function refreshStripMetrics(): Promise<void> {
   if (metricsInFlight) return;
   metricsInFlight = true;
@@ -3014,217 +1954,6 @@ async function refreshStripMetrics(): Promise<void> {
 function refreshStatusStrip(): void {
   updateStripPath();
   refreshClaudeStripUsage();
-}
-
-function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
-}
-
-function formatCents(cents: number): string {
-  if (!cents) return "$0";
-  return `$${(cents / 100).toFixed(cents >= 100 ? 2 : 4)}`;
-}
-
-function renderUsage(): void {
-  /* usage mini UI removed from titlebar */
-}
-
-function modelOptions(): ModelOption[] {
-  return state.models.length
-    ? state.models
-    : [{ id: state.modelId, displayName: state.modelId }];
-}
-
-function currentModelLabel(): string {
-  const hit = modelOptions().find((m) => m.id === state.modelId);
-  return hit?.displayName || state.modelId;
-}
-
-function modelBadge(m: ModelOption): string {
-  const d = m.description?.trim();
-  if (!d) return "";
-  return d.length <= 18 ? d : "";
-}
-
-function renderModelPicker(filter = ""): void {
-  syncModelChipLabels();
-  const q = filter.trim().toLowerCase();
-  const options = modelOptions().filter((m) => {
-    if (!q) return true;
-    return (
-      m.id.toLowerCase().includes(q) ||
-      m.displayName.toLowerCase().includes(q) ||
-      (m.description ?? "").toLowerCase().includes(q)
-    );
-  });
-  els.modelList.innerHTML = "";
-  if (!options.length) {
-    const empty = document.createElement("div");
-    empty.className = "model-empty";
-    empty.textContent = t("model.empty");
-    els.modelList.append(empty);
-    return;
-  }
-  for (const m of options) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.role = "option";
-    btn.dataset.modelId = m.id;
-    const selected = m.id === state.modelId;
-    btn.className = selected ? "selected" : "";
-    btn.setAttribute("aria-selected", selected ? "true" : "false");
-    const badge = modelBadge(m);
-    btn.innerHTML = `
-      <span class="model-row-name">${escapeHtml(m.displayName || m.id)}</span>
-      <span class="model-row-meta">
-        ${badge ? `<span class="model-badge">${escapeHtml(badge)}</span>` : ""}
-        <span class="model-check">${selected ? CHECK_ICON : ""}</span>
-      </span>
-    `;
-    if (m.description) btn.title = m.description;
-    els.modelList.append(btn);
-  }
-}
-
-const popoverHome = els.composerPopovers;
-
-function positionAboveChip(
-  pop: HTMLElement,
-  chip: DOMRect,
-  width: number,
-  maxHeight: number
-): void {
-  const gap = 8;
-  const margin = 8;
-  const w = Math.min(width, window.innerWidth - margin * 2);
-  let left = chip.left;
-  left = Math.max(margin, Math.min(left, window.innerWidth - w - margin));
-  const bottom = Math.max(margin, window.innerHeight - chip.top + gap);
-  const availableUp = window.innerHeight - bottom - margin;
-  pop.style.left = `${Math.round(left)}px`;
-  pop.style.right = "auto";
-  pop.style.bottom = `${Math.round(bottom)}px`;
-  pop.style.top = "auto";
-  pop.style.width = `${Math.round(w)}px`;
-  pop.style.maxHeight = `${Math.round(Math.min(maxHeight, availableUp))}px`;
-}
-
-function positionModelPopover(): void {
-  if (els.modelPopover.classList.contains("hidden") || !modelAnchorBtn) return;
-  positionAboveChip(
-    els.modelPopover,
-    modelAnchorBtn.getBoundingClientRect(),
-    320,
-    420
-  );
-}
-
-function positionModePopover(): void {
-  if (els.modePopover.classList.contains("hidden") || !modeAnchorBtn) return;
-  positionAboveChip(
-    els.modePopover,
-    modeAnchorBtn.getBoundingClientRect(),
-    176,
-    280
-  );
-}
-
-function closeModePopover(): void {
-  els.modePopover.classList.add("hidden");
-  modeAnchorBtn?.setAttribute("aria-expanded", "false");
-  modeAnchorBtn = null;
-  hideModeTip();
-  els.modePopover.style.left = "";
-  els.modePopover.style.bottom = "";
-  els.modePopover.style.width = "";
-  els.modePopover.style.maxHeight = "";
-  if (popoverHome && els.modePopover.parentElement !== popoverHome) {
-    popoverHome.appendChild(els.modePopover);
-  }
-}
-
-function closeModelPopover(): void {
-  els.modelPopover.classList.add("hidden");
-  modelAnchorBtn?.setAttribute("aria-expanded", "false");
-  modelAnchorBtn = null;
-  els.modelSearch.value = "";
-  els.modelPopover.style.left = "";
-  els.modelPopover.style.bottom = "";
-  els.modelPopover.style.width = "";
-  els.modelPopover.style.maxHeight = "";
-  if (popoverHome && els.modelPopover.parentElement !== popoverHome) {
-    popoverHome.appendChild(els.modelPopover);
-  }
-}
-
-function openModePopover(btn: HTMLButtonElement): void {
-  closeModelPopover();
-  hideModeTip();
-  if (modeAnchorBtn === btn && !els.modePopover.classList.contains("hidden")) {
-    closeModePopover();
-    return;
-  }
-  modeAnchorBtn?.setAttribute("aria-expanded", "false");
-  modeAnchorBtn = btn;
-  if (els.modePopover.parentElement !== document.body) {
-    document.body.appendChild(els.modePopover);
-  }
-  els.modePopover.classList.remove("hidden");
-  btn.setAttribute("aria-expanded", "true");
-  renderModeChip();
-  positionModePopover();
-  requestAnimationFrame(() => positionModePopover());
-}
-
-function openModelPopover(btn: HTMLButtonElement): void {
-  closeModePopover();
-  if (modelAnchorBtn === btn && !els.modelPopover.classList.contains("hidden")) {
-    closeModelPopover();
-    return;
-  }
-  modelAnchorBtn?.setAttribute("aria-expanded", "false");
-  modelAnchorBtn = btn;
-  renderModelPicker();
-  if (els.modelPopover.parentElement !== document.body) {
-    document.body.appendChild(els.modelPopover);
-  }
-  els.modelPopover.classList.remove("hidden");
-  btn.setAttribute("aria-expanded", "true");
-  positionModelPopover();
-  requestAnimationFrame(() => {
-    positionModelPopover();
-    els.modelSearch.focus({ preventScroll: true });
-  });
-}
-
-window.addEventListener(
-  "resize",
-  () => {
-    if (!els.modelPopover.classList.contains("hidden")) positionModelPopover();
-    if (!els.modePopover.classList.contains("hidden")) positionModePopover();
-  },
-  { passive: true }
-);
-
-async function refreshModels(): Promise<void> {
-  state.models = await api.listModels();
-  if (!state.models.some((m) => m.id === state.modelId) && state.models[0]) {
-    state.modelId = state.models[0].id;
-    await api.setModel(state.modelId);
-  }
-  renderModelPicker(els.modelSearch.value);
-}
-
-async function applyModel(modelId: string): Promise<void> {
-  state.modelId = modelId;
-  await api.setModel(modelId);
-  renderModelPicker();
-  closeModelPopover();
-  const label = currentModelLabel();
-  chat.addSystem(`${t("settings.model")} → ${label}`);
-  renderUsage();
 }
 
 function sshFormEls() {
@@ -3694,179 +2423,6 @@ async function refreshSessions(): Promise<void> {
   }
 }
 
-function escapeHtml(s: string): string {
-  return s
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
-function deleteChipBeforeCaret(input: HTMLDivElement, cardId: string): boolean {
-  const sel = window.getSelection();
-  if (!sel || !sel.rangeCount || !sel.isCollapsed) return false;
-  const range = sel.getRangeAt(0);
-  const node = range.startContainer;
-  if (node.nodeType === Node.TEXT_NODE && range.startOffset === 0) {
-    const prev = node.previousSibling as HTMLElement | null;
-    if (prev?.classList?.contains("composer-inline-chip")) {
-      prev.remove();
-      syncComposerEmpty(cardId);
-      autoGrowInput(input);
-      return true;
-    }
-  }
-  if (node === input && range.startOffset > 0) {
-    const prev = input.childNodes[range.startOffset - 1] as
-      | HTMLElement
-      | undefined;
-    if (prev?.classList?.contains("composer-inline-chip")) {
-      prev.remove();
-      syncComposerEmpty(cardId);
-      autoGrowInput(input);
-      return true;
-    }
-  }
-  return false;
-}
-
-function wirePromptComposer(cardId: string): void {
-  const pe = promptEls(cardId);
-  if (!pe) return;
-  const { input, thread, composer, attachments, attachBtn, fileInput } = pe;
-  const cardEl = input.closest(".board-card-prompt");
-  const modeBtn = cardEl?.querySelector(
-    "[data-prompt-mode]"
-  ) as HTMLButtonElement | null;
-  const modelBtn = cardEl?.querySelector(
-    "[data-prompt-model]"
-  ) as HTMLButtonElement | null;
-  modeBtn?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    openModePopover(modeBtn);
-  });
-  modelBtn?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    openModelPopover(modelBtn);
-  });
-  renderModeChip();
-  syncModelChipLabels();
-  renderPromptAttachments(cardId);
-
-  attachBtn.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    fileInput.click();
-  });
-  fileInput.addEventListener("change", () => {
-    const files = [...(fileInput.files || [])];
-    fileInput.value = "";
-    void addPromptAttachmentFiles(cardId, files);
-  });
-  attachments.addEventListener("click", (e) => {
-    const btn = (e.target as HTMLElement).closest(
-      "[data-att-remove]"
-    ) as HTMLElement | null;
-    const id = btn?.dataset.attRemove;
-    if (!id) return;
-    e.preventDefault();
-    removePromptAttachment(cardId, id);
-  });
-
-  let dragDepth = 0;
-  const onDragEnter = (e: DragEvent) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
-    e.preventDefault();
-    dragDepth += 1;
-    composer.classList.add("is-dragover");
-  };
-  const onDragOver = (e: DragEvent) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "copy";
-  };
-  const onDragLeave = (e: DragEvent) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
-    dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) composer.classList.remove("is-dragover");
-  };
-  const onDrop = (e: DragEvent) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
-    e.preventDefault();
-    e.stopPropagation();
-    dragDepth = 0;
-    composer.classList.remove("is-dragover");
-    void addPromptAttachmentFiles(cardId, filesFromDataTransfer(e.dataTransfer));
-  };
-  composer.addEventListener("dragenter", onDragEnter);
-  composer.addEventListener("dragover", onDragOver);
-  composer.addEventListener("dragleave", onDragLeave);
-  composer.addEventListener("drop", onDrop);
-
-  input.addEventListener("paste", (e) => {
-    const files = filesFromDataTransfer(e.clipboardData);
-    if (!files.length) return;
-    // Prefer attaching clipboard files/images; keep plain-text paste otherwise.
-    e.preventDefault();
-    void addPromptAttachmentFiles(cardId, files);
-    const text = e.clipboardData?.getData("text/plain")?.trim();
-    if (text) {
-      document.execCommand("insertText", false, text);
-      syncComposerEmpty(cardId);
-      autoGrowInput(input);
-    }
-  });
-  input.addEventListener("compositionend", () => {
-    if (!isComposerSendGuarded(cardId)) return;
-    // Drop IME commit that landed after we already cleared+sent.
-    if ((input.textContent || "").replace(/\u200b/g, "").trim()) {
-      input.innerHTML = "";
-      syncComposerEmpty(cardId);
-      autoGrowInput(input);
-    }
-  });
-
-  thread.addEventListener("click", (e) => {
-    const btn = (e.target as HTMLElement).closest(
-      "[data-suggest]"
-    ) as HTMLElement | null;
-    if (!btn?.dataset.suggest) return;
-    clearComposer(cardId);
-    input.textContent = btn.dataset.suggest;
-    syncComposerEmpty(cardId);
-    autoGrowInput(input);
-    input.focus();
-    placeCaretAtEnd(input);
-  });
-  input.addEventListener("focus", () => {
-    activePromptCardId = cardId;
-    if (normalizeEmptyComposer(input)) {
-      input.parentElement?.classList.add("is-empty");
-      placeCaretAtEnd(input);
-    }
-  });
-  input.addEventListener("input", () => {
-    syncComposerEmpty(cardId);
-    autoGrowInput(input);
-    void refreshMentionMenu(cardId);
-  });
-  input.addEventListener("keyup", () => {
-    void refreshMentionMenu(cardId);
-  });
-  input.addEventListener("click", () => {
-    void refreshMentionMenu(cardId);
-  });
-  input.addEventListener("blur", () => {
-    syncComposerEmpty(cardId);
-    window.setTimeout(() => hideMentionMenu(), 120);
-  });
-  const ctx = pe.context;
-  ctx.onclick = () => {
-    if (ctx.classList.contains("is-empty")) return;
-    setNav("files");
-  };
-}
-
 function remapPersistedTabIds(
   saved: BoardPersistedState,
   tabIdMap: Map<string, string>
@@ -3875,10 +2431,6 @@ function remapPersistedTabIds(
   return {
     ...saved,
     cards: saved.cards.map((c) => {
-      if (c.kind === "prompt") {
-        const next = tabIdMap.get(c.tabId);
-        return next ? { ...c, tabId: next } : c;
-      }
       if (c.kind === "artifact" && c.sourceTabId) {
         const next = tabIdMap.get(c.sourceTabId);
         return next ? { ...c, sourceTabId: next } : c;
@@ -3888,7 +2440,7 @@ function remapPersistedTabIds(
   };
 }
 
-function restoreSavedPrompts(
+function restoreSavedBoardCards(
   saved: BoardPersistedState,
   tabIdMap: Map<string, string> = new Map()
 ): void {
@@ -3897,23 +2449,19 @@ function restoreSavedPrompts(
     new Set(state.tabs.keys())
   );
   for (const card of board.getCards()) {
-    if (card.kind !== "prompt") continue;
-    attachPromptCard(card);
-  }
-  for (const card of board.getCards()) {
     if (card.kind !== "artifact") continue;
     void refreshArtifactCard(card.id);
   }
   for (const card of board.getCards()) {
     if (card.kind !== "journal") continue;
-    void hydrateJournalCard(card.id);
+    void journal.hydrateJournalCard(card.id);
   }
 }
 
 /**
  * Reopen terminal cards after quit. Processes die with the app — we spawn
  * fresh shells (same cwd / SSH session) in the saved layout.
- * Returns oldTabId → newTabId for remapping prompts/artifacts.
+ * Returns oldTabId → newTabId for remapping artifacts.
  */
 async function restoreSavedTerminals(
   saved: BoardPersistedState
@@ -3953,34 +2501,6 @@ async function restoreSavedTerminals(
   return tabIdMap;
 }
 
-function attachPromptCard(card: PromptCard): void {
-  const pe = board.getPromptEls(card.id);
-  if (!pe) return;
-  const ctrl = createChatController(pe.thread);
-  promptChats.set(card.id, ctrl);
-  if (card.agentId?.trim() && card.agentStoreCwd?.trim()) {
-    promptAgentSessions.set(card.id, {
-      agentId: card.agentId.trim(),
-      storeCwd: card.agentStoreCwd.trim(),
-    });
-  }
-  if (card.messages?.length) {
-    ctrl.restoreMessages(card.messages);
-  } else {
-    ctrl.showEmpty(buildChatSuggestions(card.tabId));
-  }
-  wirePromptComposer(card.id);
-  syncPromptContextForCard(card.id);
-}
-
-function terminalCardForTab(tabId: string): TerminalCard | undefined {
-  return board
-    .getCards()
-    .find(
-      (c): c is TerminalCard => c.kind === "terminal" && c.tabId === tabId
-    );
-}
-
 /** Terminal or Claude board card that owns this PTY tab. */
 function ptyCardForTab(
   tabId: string
@@ -3998,17 +2518,6 @@ function isTabTerminalExpanded(tabId: string): boolean {
   return Boolean(card && !card.minimized);
 }
 
-function promptCardIsBusy(cardId: string): boolean {
-  const ids = [
-    cardId,
-    ...board
-      .getCards()
-      .filter((c) => c.kind === "prompt" && c.parentId === cardId)
-      .map((c) => c.id),
-  ];
-  return ids.some((id) => isCardGenerating(id));
-}
-
 function flowCardIsBusy(cardId: string): boolean {
   const card = board.findCard(cardId);
   if (!card || card.kind !== "flow") return false;
@@ -4020,43 +2529,11 @@ function flowCardIsBusy(cardId: string): boolean {
 }
 
 async function terminalTabIsBusy(tabId: string): Promise<boolean> {
-  const promptsBusy = board
-    .getCards()
-    .some(
-      (c) =>
-        c.kind === "prompt" &&
-        c.tabId === tabId &&
-        isCardGenerating(c.id)
-    );
-  if (promptsBusy) return true;
   try {
     return Boolean(await api.isTabBusy(tabId));
   } catch {
     return false;
   }
-}
-
-function closePromptCard(cardId: string): void {
-  if (promptCardIsBusy(cardId) && !window.confirm(t("close.confirmPrompt"))) {
-    return;
-  }
-  const childIds = board
-    .getCards()
-    .filter((c) => c.kind === "prompt" && c.parentId === cardId)
-    .map((c) => c.id);
-  for (const id of [cardId, ...childIds]) {
-    if (isCardGenerating(id)) stopPromptAgent(id);
-    promptChats.delete(id);
-    clearPromptAttachments(id);
-    clearPromptQueue(id);
-    promptAgentSessions.delete(id);
-    for (const [runId, cid] of [...runToPrompt]) {
-      if (cid === id) clearRun(runId);
-    }
-    generatingCards.delete(id);
-    if (activePromptCardId === id) activePromptCardId = null;
-  }
-  board.removeCard(cardId);
 }
 
 function closeFlowCard(cardId: string): void {
@@ -4099,12 +2576,6 @@ board = createBoardPane(els.boardStage, {
       return;
     }
     if (focus.tabId) state.activeTabId = focus.tabId;
-    if (focus.kind === "prompt") {
-      activePromptCardId = focus.cardId;
-      // Prompt focus is not a terminal selection — clear the files tree.
-      filesFollowTabId = null;
-      void syncFilesPanel();
-    }
     if (
       focus.kind === "flow" ||
       focus.kind === "artifact" ||
@@ -4114,7 +2585,6 @@ board = createBoardPane(els.boardStage, {
       filesFollowTabId = null;
       void syncFilesPanel();
     }
-    syncPromptContexts();
     refreshStatusStrip();
     void refreshStripMetrics();
     // Files panel follows board terminal / Claude selection.
@@ -4165,9 +2635,6 @@ board = createBoardPane(els.boardStage, {
   onCloseTerminal(tabId) {
     void closeTab(tabId);
   },
-  onClosePrompt(cardId) {
-    closePromptCard(cardId);
-  },
   onCloseFlow(cardId) {
     closeFlowCard(cardId);
   },
@@ -4187,13 +2654,10 @@ board = createBoardPane(els.boardStage, {
     board.removeCard(cardId);
   },
   onJournalChange(cardId, patch, noteId) {
-    return persistJournalCard(cardId, patch, noteId);
+    return journal.persistJournalCard(cardId, patch, noteId);
   },
   onJournalSaveAsset(noteId, input) {
     return api.saveJournalAsset({ noteId, ...input });
-  },
-  onAddSub(parentCardId) {
-    void addManualSubPrompt(parentCardId);
   },
   onTerminalOverflowAction(tabId, action) {
     void handleTerminalOverflowAction(tabId, action);
@@ -4278,77 +2742,6 @@ board = createBoardPane(els.boardStage, {
     const card = board.findCard(cardId);
     if (!card || card.kind !== "flow" || !card.runId) return;
     void api.writeFlowStdin({ runId: card.runId, data });
-  },
-  onPromptSend(cardId) {
-    void sendPrompt(cardId);
-  },
-  onPromptInputKeydown(cardId, e) {
-    const pe = promptEls(cardId);
-    const input = pe?.input;
-    if (!input) return;
-    if (
-      isCardGenerating(cardId) &&
-      (e.ctrlKey || e.metaKey) &&
-      e.key.toLowerCase() === "c"
-    ) {
-      const sel = window.getSelection();
-      const copying =
-        sel &&
-        !sel.isCollapsed &&
-        sel.anchorNode &&
-        input.contains(sel.anchorNode);
-      if (!copying) {
-        e.preventDefault();
-        stopPromptAgent(cardId);
-        return;
-      }
-    }
-    const mentionOpen = !els.mentionMenu.classList.contains("hidden");
-    if (mentionOpen && mentionCardId === cardId) {
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        if (mentionItems.length) {
-          mentionIndex = (mentionIndex + 1) % mentionItems.length;
-          renderMentionMenu();
-        }
-        return;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        if (mentionItems.length) {
-          mentionIndex =
-            (mentionIndex - 1 + mentionItems.length) % mentionItems.length;
-          renderMentionMenu();
-        }
-        return;
-      }
-      if (e.key === "Enter" || e.key === "Tab") {
-        e.preventDefault();
-        const item = mentionItems[mentionIndex];
-        if (item) applyMention(item);
-        else hideMentionMenu();
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        hideMentionMenu();
-        return;
-      }
-    }
-    if (e.key === "Backspace" && deleteChipBeforeCaret(input, cardId)) {
-      e.preventDefault();
-      return;
-    }
-    if (e.key === "Enter" && !e.shiftKey) {
-      // Don't submit while Hangul/IME is composing — Enter commits the jamo first.
-      // A second Enter from the same keypress would otherwise queue the leftover.
-      if (isImeComposingKey(e) || isComposerSendGuarded(cardId)) {
-        e.preventDefault();
-        return;
-      }
-      e.preventDefault();
-      void sendPrompt(cardId);
-    }
   },
   onLayoutChange: () => scheduleBoardSave(),
 });
@@ -5208,15 +3601,8 @@ function applyFlowEvent(event: FlowEvent): void {
 api.onFlowEvent((event) => applyFlowEvent(event));
 // 메모가 앱 밖(/daily·/weekly 스킬 등)에서 추가·변경되면 목록을 다시 읽는다.
 api.onJournalChanged(() => {
-  if (activeNav === "journal") void refreshJournalList();
+  if (activeNav === "journal") void journal.refreshJournalList();
 });
-
-board.root.addEventListener("board:add-prompt", ((e: CustomEvent<{ tabId: string }>) => {
-  if (!CURSOR_API_UI_ENABLED) return;
-  const tabId = e.detail?.tabId;
-  if (!tabId) return;
-  attachPromptCard(board.addPrompt(tabId));
-}) as EventListener);
 
 board.root.addEventListener("board:refit-terminals", () => {
   // Card width/height animate ~280ms; fit once early and again after settle.
@@ -5457,10 +3843,8 @@ function activateTab(tabId: string): void {
       active.term.focus();
     });
   }
-  invalidateMentionCache();
   void syncFilesPanel();
   refreshStatusStrip();
-  syncPromptContexts();
   void refreshStripMetrics();
 }
 
@@ -5497,17 +3881,14 @@ function refitTerminals(opts?: { force?: boolean }): void {
   }
 }
 
-type SettingsCategory = "api" | "general" | "board" | "inbox" | "updates";
+type SettingsCategory = "general" | "board" | "inbox" | "updates";
 
 let activeNav: NavId = "sessions";
 let settingsModalOpen = false;
 let navBeforeSettings: Exclude<NavId, "settings"> = "sessions";
-let settingsCategory: SettingsCategory = CURSOR_API_UI_ENABLED
-  ? "api"
-  : "general";
+let settingsCategory: SettingsCategory = "general";
 
 function setSettingsCategory(cat: SettingsCategory): void {
-  if (!CURSOR_API_UI_ENABLED && cat === "api") cat = "general";
   settingsCategory = cat;
   document
     .querySelectorAll<HTMLButtonElement>("[data-settings-cat]")
@@ -5881,7 +4262,7 @@ function setNav(id: NavId): void {
   if (id === "files") void syncFilesPanel(true);
   if (id === "flows") void refreshFlowList();
   if (id === "projects") void projectsRail?.refresh();
-  if (id === "journal") void refreshJournalList();
+  if (id === "journal") void journal.refreshJournalList();
   if (meetings) {
     void refreshMeetingList();
     syncMeetingStageEmpty();
@@ -5892,7 +4273,7 @@ function setNav(id: NavId): void {
 }
 
 function openSettings(): void {
-  openSettingsModal(CURSOR_API_UI_ENABLED ? "api" : "general");
+  openSettingsModal("general");
 }
 
 function splitChordTokens(chord: string): string[] {
@@ -6054,10 +4435,6 @@ function handleShortcut(payload: {
         }
         if (focus?.kind === "flowInspect") {
           board.removeCard(focus.cardId);
-          break;
-        }
-        if (focus?.kind === "prompt") {
-          closePromptCard(focus.cardId);
           break;
         }
       }
@@ -6638,611 +5015,6 @@ function mountTabView(
   return view;
 }
 
-type JournalMetaItem = {
-  id: string;
-  title: string;
-  date: string;
-  kind: "memo" | "summary";
-  range?: "day" | "week" | "selected";
-  folderId?: string | null;
-  createdAt: string;
-  updatedAt: string;
-};
-
-type JournalFolderItem = {
-  id: string;
-  name: string;
-  createdAt: string;
-  updatedAt: string;
-};
-
-const journalState = {
-  list: [] as JournalMetaItem[],
-  folders: [] as JournalFolderItem[],
-  activeId: null as string | null,
-  activeFolderId: null as string | null,
-  selectedIds: new Set<string>(),
-  collapsedFolders: new Set<string>(),
-  selectMode: false,
-  summarizing: false,
-};
-
-function clearJournalSelection(): void {
-  journalState.selectedIds.clear();
-  journalState.selectMode = false;
-}
-
-function enterJournalSelectMode(): void {
-  journalState.selectMode = true;
-}
-
-function journalIsSelecting(): boolean {
-  return journalState.selectMode || journalState.selectedIds.size > 0;
-}
-
-function pruneJournalSelection(): void {
-  const valid = new Set(journalState.list.map((n) => n.id));
-  for (const id of [...journalState.selectedIds]) {
-    if (!valid.has(id)) journalState.selectedIds.delete(id);
-  }
-}
-
-function selectedJournalIds(): string[] {
-  pruneJournalSelection();
-  return [...journalState.selectedIds];
-}
-
-function journalNoteIdsInFolder(folderId: string | null): string[] {
-  return journalState.list
-    .filter((n) => {
-      if (folderId == null) {
-        return (
-          !n.folderId ||
-          !journalState.folders.some((f) => f.id === n.folderId)
-        );
-      }
-      return n.folderId === folderId;
-    })
-    .map((n) => n.id);
-}
-
-function toggleJournalFolderSelection(folderId: string | null): void {
-  const ids = journalNoteIdsInFolder(folderId);
-  if (!ids.length) return;
-  const allSelected = ids.every((id) => journalState.selectedIds.has(id));
-  if (allSelected) {
-    for (const id of ids) journalState.selectedIds.delete(id);
-    if (journalState.selectedIds.size === 0) journalState.selectMode = false;
-  } else {
-    for (const id of ids) journalState.selectedIds.add(id);
-    enterJournalSelectMode();
-  }
-  renderJournalList();
-}
-
-function folderSelectState(ids: string[]): {
-  checked: boolean;
-  indeterminate: boolean;
-} {
-  if (!ids.length) return { checked: false, indeterminate: false };
-  const selected = ids.filter((id) => journalState.selectedIds.has(id)).length;
-  return {
-    checked: selected === ids.length,
-    indeterminate: selected > 0 && selected < ids.length,
-  };
-}
-
-function localJournalDateKey(d = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-function formatJournalDateLabel(date: string): string {
-  const parts = date.split("-").map(Number);
-  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return date;
-  const d = new Date(parts[0]!, parts[1]! - 1, parts[2]!);
-  try {
-    return d.toLocaleDateString(state.locale === "ko" ? "ko-KR" : "en-US", {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-    });
-  } catch {
-    return date;
-  }
-}
-
-async function hydrateJournalCard(cardId: string): Promise<void> {
-  const card = board.findCard(cardId);
-  if (!card || card.kind !== "journal") return;
-  const note = await api.getJournalNote(card.noteId);
-  if (!note) {
-    board.setJournalContent(cardId, {
-      body: "",
-      title: card.title,
-    });
-    return;
-  }
-  board.setJournalContent(cardId, {
-    title: note.meta.title,
-    date: note.meta.date,
-    noteKind: note.meta.kind,
-    body: note.body,
-  });
-}
-
-async function persistJournalCard(
-  cardId: string,
-  patch: { title?: string; body?: string },
-  noteIdHint?: string
-): Promise<boolean> {
-  // The card may already be gone (closed before the debounce fired) — still
-  // save by noteId so the last edits aren't dropped.
-  const found = board.findCard(cardId);
-  const card = found && found.kind === "journal" ? found : undefined;
-  const noteId = card?.noteId ?? noteIdHint;
-  if (!noteId) return false;
-  if (card && patch.title != null) card.title = patch.title;
-  let saved: Awaited<ReturnType<typeof api.saveJournalNote>>;
-  try {
-    saved = await api.saveJournalNote({
-      id: noteId,
-      title: patch.title,
-      body: patch.body,
-    });
-  } catch (err) {
-    console.warn("[journal] save failed:", err);
-    return false;
-  }
-  if (saved) {
-    const hit = journalState.list.find((n) => n.id === saved.meta.id);
-    if (hit) {
-      hit.title = saved.meta.title;
-      hit.updatedAt = saved.meta.updatedAt;
-      hit.date = saved.meta.date;
-    }
-    if (activeNav === "journal") renderJournalList();
-  }
-  return Boolean(saved);
-}
-
-async function openJournalOnBoard(noteId: string): Promise<void> {
-  const note = await api.getJournalNote(noteId);
-  if (!note) {
-    showToast(t("journal.notFound"), "error");
-    await refreshJournalList();
-    return;
-  }
-  journalState.activeId = note.meta.id;
-  board.addJournal({
-    noteId: note.meta.id,
-    title: note.meta.title,
-    date: note.meta.date,
-    noteKind: note.meta.kind,
-    body: note.body,
-  });
-  renderJournalList();
-}
-
-async function createAndOpenJournalMemo(): Promise<void> {
-  try {
-    const note = await api.createJournalNote({
-      date: localJournalDateKey(),
-      title: t("journal.newTitle", { date: localJournalDateKey() }),
-      folderId: journalState.activeFolderId,
-    });
-    await refreshJournalList();
-    await openJournalOnBoard(note.meta.id);
-  } catch (err) {
-    showToast(t("journal.createFail"), "error", {
-      detail: err instanceof Error ? err.message : String(err),
-    });
-  }
-}
-
-function syncJournalSumSelectedBtn(): void {
-  const selectIcon = document.getElementById(
-    "btn-journal-select"
-  ) as HTMLButtonElement | null;
-  pruneJournalSelection();
-  const n = journalState.selectedIds.size;
-  const selecting = journalIsSelecting();
-  // Accent only when there is something to summarize — empty pick mode stays calm.
-  selectIcon?.classList.toggle("is-active", n > 0);
-  selectIcon?.classList.toggle("is-picking", selecting && n === 0);
-  selectIcon?.classList.toggle("is-busy", journalState.summarizing);
-  if (selectIcon) {
-    selectIcon.disabled = journalState.summarizing;
-    const title =
-      n > 0
-        ? t("journal.summarizeSelectedCount", { n: String(n) })
-        : selecting
-          ? t("journal.selectCancel")
-          : t("journal.selectMemos");
-    selectIcon.title = title;
-    selectIcon.setAttribute("aria-label", title);
-    selectIcon.setAttribute("aria-pressed", selecting ? "true" : "false");
-  }
-  els.journalList.classList.toggle("is-selecting", selecting);
-}
-
-function appendJournalNoteRow(
-  ul: HTMLElement,
-  item: JournalMetaItem
-): void {
-  const li = document.createElement("li");
-  const selected = journalState.selectedIds.has(item.id);
-  li.className = `journal-list-item${item.id === journalState.activeId ? " active" : ""}${selected ? " is-selected" : ""}`;
-  li.dataset.noteId = item.id;
-  li.draggable = true;
-  const kind =
-    item.kind === "summary"
-      ? `<span class="journal-list-badge">${escapeHtml(t("journal.kindSummary"))}</span>`
-      : "";
-  li.innerHTML = `
-    <label class="journal-list-check">
-      <input type="checkbox" data-select="${escapeHtml(item.id)}"${selected ? " checked" : ""} />
-    </label>
-    <button type="button" class="journal-list-main" data-id="${escapeHtml(item.id)}">
-      <span class="journal-list-title">${escapeHtml(item.title)}</span>
-      ${kind}
-    </button>
-    <button type="button" class="journal-list-sum icon"${journalState.summarizing ? " disabled" : ""} data-sum="${escapeHtml(item.id)}" title="${escapeHtml(t("journal.summarizeNote"))}" aria-label="${escapeHtml(t("journal.summarizeNote"))}">${icons.sparkles(13)}</button>
-    <button type="button" class="journal-list-move icon" data-move="${escapeHtml(item.id)}" title="${escapeHtml(t("journal.moveToFolder"))}" aria-label="${escapeHtml(t("journal.moveToFolder"))}">${icons.folder(13)}</button>
-    <button type="button" class="journal-list-del icon" data-del="${escapeHtml(item.id)}" title="${escapeHtml(t("journal.delete"))}" aria-label="${escapeHtml(t("journal.delete"))}">${icons.trash(13)}</button>
-  `;
-  ul.append(li);
-}
-
-function appendJournalDateGroups(
-  parent: HTMLElement,
-  items: JournalMetaItem[]
-): void {
-  const groups = new Map<string, JournalMetaItem[]>();
-  for (const item of items) {
-    const list = groups.get(item.date) || [];
-    list.push(item);
-    groups.set(item.date, list);
-  }
-  const dates = [...groups.keys()].sort((a, b) => b.localeCompare(a));
-  for (const date of dates) {
-    const section = document.createElement("section");
-    section.className = "journal-day";
-    section.innerHTML = `
-      <header class="journal-day-head">
-        <span class="journal-day-label">${escapeHtml(formatJournalDateLabel(date))}</span>
-        <span class="journal-day-key">${escapeHtml(date)}</span>
-      </header>
-      <ul class="journal-day-list"></ul>
-    `;
-    const ul = section.querySelector(".journal-day-list") as HTMLElement;
-    for (const item of groups.get(date) || []) appendJournalNoteRow(ul, item);
-    parent.append(section);
-  }
-}
-
-function renderJournalList(): void {
-  els.journalList.innerHTML = "";
-  const empty =
-    journalState.list.length === 0 && journalState.folders.length === 0;
-  els.journalListEmpty.classList.toggle("hidden", !empty);
-  if (empty) {
-    syncJournalSumSelectedBtn();
-    return;
-  }
-
-  const byFolder = new Map<string | null, JournalMetaItem[]>();
-  byFolder.set(null, []);
-  for (const folder of journalState.folders) byFolder.set(folder.id, []);
-  for (const item of journalState.list) {
-    const key =
-      item.folderId && byFolder.has(item.folderId) ? item.folderId : null;
-    const list = byFolder.get(key) || [];
-    list.push(item);
-    byFolder.set(key, list);
-  }
-
-  for (const folder of journalState.folders) {
-    const collapsed = journalState.collapsedFolders.has(folder.id);
-    const active = journalState.activeFolderId === folder.id;
-    const section = document.createElement("section");
-    section.className = `journal-folder${collapsed ? " is-collapsed" : ""}${active ? " is-active-folder" : ""}`;
-    section.dataset.folderId = folder.id;
-    const notes = byFolder.get(folder.id) || [];
-    const noteIds = notes.map((n) => n.id);
-    const selectState = folderSelectState(noteIds);
-    section.innerHTML = `
-      <header class="journal-folder-head" data-drop-folder="${escapeHtml(folder.id)}">
-        <label class="journal-folder-check"${notes.length ? "" : " hidden"}>
-          <input type="checkbox" data-folder-select-all="${escapeHtml(folder.id)}"${selectState.checked ? " checked" : ""}${notes.length ? "" : " disabled"} title="${escapeHtml(t("journal.selectFolder"))}" aria-label="${escapeHtml(t("journal.selectFolder"))}" />
-        </label>
-        <button type="button" class="journal-folder-toggle" data-folder-toggle="${escapeHtml(folder.id)}" aria-expanded="${collapsed ? "false" : "true"}">${icons.chevronDown(12)}</button>
-        <button type="button" class="journal-folder-name" data-folder-select="${escapeHtml(folder.id)}">${escapeHtml(folder.name)}</button>
-        <span class="journal-folder-count">${notes.length}</span>
-        <div class="journal-folder-actions">
-          <button type="button" class="icon ghost" data-folder-rename="${escapeHtml(folder.id)}" title="${escapeHtml(t("journal.folderRename"))}">${icons.pencil(12)}</button>
-          <button type="button" class="icon ghost" data-folder-del="${escapeHtml(folder.id)}" title="${escapeHtml(t("journal.folderDelete"))}">${icons.trash(12)}</button>
-        </div>
-      </header>
-      <div class="journal-folder-body"></div>
-    `;
-    const folderCheck = section.querySelector(
-      "[data-folder-select-all]"
-    ) as HTMLInputElement | null;
-    if (folderCheck) folderCheck.indeterminate = selectState.indeterminate;
-    const body = section.querySelector(".journal-folder-body") as HTMLElement;
-    if (!collapsed) {
-      if (!notes.length) {
-        const emptyEl = document.createElement("div");
-        emptyEl.className = "journal-folder-empty";
-        emptyEl.textContent = t("journal.listEmpty");
-        body.append(emptyEl);
-      } else {
-        const sorted = [...notes].sort((a, b) =>
-          b.updatedAt.localeCompare(a.updatedAt)
-        );
-        const ul = document.createElement("ul");
-        ul.className = "journal-day-list";
-        for (const item of sorted) appendJournalNoteRow(ul, item);
-        body.append(ul);
-      }
-    }
-    els.journalList.append(section);
-  }
-
-  const unfiled = byFolder.get(null) || [];
-  if (unfiled.length || journalState.folders.length) {
-    const section = document.createElement("section");
-    section.className = "journal-unfiled";
-    const unfiledIds = unfiled.map((n) => n.id);
-    const selectState = folderSelectState(unfiledIds);
-    section.innerHTML = `
-      <header class="journal-unfiled-head" data-drop-folder="__unfiled__">
-        <label class="journal-folder-check"${unfiled.length ? "" : " hidden"}>
-          <input type="checkbox" data-folder-select-all="__unfiled__"${selectState.checked ? " checked" : ""}${unfiled.length ? "" : " disabled"} title="${escapeHtml(t("journal.selectUnfiled"))}" aria-label="${escapeHtml(t("journal.selectUnfiled"))}" />
-        </label>
-        <span class="journal-day-label">${escapeHtml(t("journal.folderUnfiled"))}</span>
-      </header>
-    `;
-    const unfiledCheck = section.querySelector(
-      "[data-folder-select-all]"
-    ) as HTMLInputElement | null;
-    if (unfiledCheck) unfiledCheck.indeterminate = selectState.indeterminate;
-    if (unfiled.length) appendJournalDateGroups(section, unfiled);
-    els.journalList.append(section);
-  }
-
-  syncJournalSumSelectedBtn();
-}
-
-async function refreshJournalList(): Promise<void> {
-  try {
-    const [list, folders] = await Promise.all([
-      api.listJournalNotes(),
-      api.listJournalFolders(),
-    ]);
-    journalState.list = list;
-    journalState.folders = folders;
-    const valid = new Set(list.map((n) => n.id));
-    for (const id of [...journalState.selectedIds]) {
-      if (!valid.has(id)) journalState.selectedIds.delete(id);
-    }
-  } catch {
-    journalState.list = [];
-    journalState.folders = [];
-  }
-  renderJournalList();
-}
-
-async function deleteJournalNoteById(id: string): Promise<void> {
-  const item = journalState.list.find((n) => n.id === id);
-  const ok = await askFsConfirm({
-    title: t("journal.delete"),
-    body: t("journal.deleteConfirm", { title: item?.title || id }),
-    okLabel: t("journal.delete"),
-    cancelLabel: t("files.dialogCancel"),
-    danger: true,
-  });
-  if (!ok) return;
-  await api.deleteJournalNote(id);
-  journalState.selectedIds.delete(id);
-  const open = board.findJournalByNoteId(id);
-  if (open) board.removeCard(open.id);
-  if (journalState.activeId === id) journalState.activeId = null;
-  await refreshJournalList();
-}
-
-function setJournalSummarizeBusy(busy: boolean): void {
-  journalState.summarizing = busy;
-  els.journalList
-    .querySelectorAll<HTMLButtonElement>(".journal-list-sum")
-    .forEach((btn) => {
-      btn.disabled = busy;
-      btn.classList.toggle("is-busy", busy);
-    });
-  syncJournalSumSelectedBtn();
-}
-
-async function runJournalSummarize(
-  input:
-    | { mode: "note"; id: string }
-    | { mode: "selected"; ids: string[] }
-): Promise<void> {
-  if (journalState.summarizing) {
-    showToast(t("journal.summarizeBusy"), "info");
-    return;
-  }
-  if (input.mode === "selected" && input.ids.length < 1) {
-    showToast(t("journal.selectMemos"), "info");
-    return;
-  }
-  setJournalSummarizeBusy(true);
-  showToast(t("journal.summarizing"), "info", { ms: 90_000 });
-  try {
-    const res = await api.summarizeJournal(input);
-    if ("error" in res) {
-      if (res.error === "claude_not_found") {
-        showToast(t("journal.err.claudeMissing"), "error");
-        return;
-      }
-      if (res.error === "no_content") {
-        showToast(t("journal.err.noContent"), "error");
-        return;
-      }
-      showToast(t("journal.summarizeFail"), "error", { detail: res.error });
-      return;
-    }
-    if (input.mode === "selected") clearJournalSelection();
-    await refreshJournalList();
-    await openJournalOnBoard(res.note.meta.id);
-    showToast(t("journal.summaryReady"), "ok");
-  } catch (err) {
-    showToast(t("journal.summarizeFail"), "error", {
-      detail: err instanceof Error ? err.message : String(err),
-    });
-  } finally {
-    setJournalSummarizeBusy(false);
-  }
-}
-
-async function createJournalFolderFromUi(): Promise<void> {
-  const name = await askFsText({
-    title: t("journal.folderNew"),
-    initial: "",
-    okLabel: t("sidebar.folderCreate"),
-    cancelLabel: t("files.dialogCancel"),
-  });
-  if (name == null) return;
-  const trimmed = name.trim();
-  if (!trimmed) {
-    showToast(t("journal.folderName"), "info");
-    return;
-  }
-  const folder = await api.createJournalFolder(trimmed);
-  journalState.activeFolderId = folder.id;
-  await refreshJournalList();
-}
-
-async function renameJournalFolderFromUi(id: string): Promise<void> {
-  const folder = journalState.folders.find((f) => f.id === id);
-  const name = await askFsText({
-    title: t("journal.folderRename"),
-    initial: folder?.name || "",
-    okLabel: t("sidebar.folderRename"),
-    cancelLabel: t("files.dialogCancel"),
-  });
-  if (name == null) return;
-  const trimmed = name.trim();
-  if (!trimmed) return;
-  await api.renameJournalFolder({ id, name: trimmed });
-  await refreshJournalList();
-}
-
-async function deleteJournalFolderFromUi(id: string): Promise<void> {
-  const folder = journalState.folders.find((f) => f.id === id);
-  const ok = await askFsConfirm({
-    title: t("journal.folderDelete"),
-    body: t("journal.folderDeleteConfirm", { name: folder?.name || id }),
-    okLabel: t("journal.folderDelete"),
-    cancelLabel: t("files.dialogCancel"),
-    danger: true,
-  });
-  if (!ok) return;
-  await api.deleteJournalFolder(id);
-  if (journalState.activeFolderId === id) journalState.activeFolderId = null;
-  await refreshJournalList();
-}
-
-const JOURNAL_NOTE_DND = "application/x-drift-journal-note";
-let journalMoveMenuEl: HTMLDivElement | null = null;
-
-function closeJournalMoveMenu(): void {
-  journalMoveMenuEl?.remove();
-  journalMoveMenuEl = null;
-  document.removeEventListener("pointerdown", onJournalMoveMenuOutside, true);
-  document.removeEventListener("keydown", onJournalMoveMenuKeydown, true);
-}
-
-function onJournalMoveMenuOutside(e: PointerEvent): void {
-  const node = e.target as Node | null;
-  if (!node) return;
-  if (journalMoveMenuEl?.contains(node)) return;
-  if (node instanceof Element && node.closest("[data-move]")) return;
-  closeJournalMoveMenu();
-}
-
-function onJournalMoveMenuKeydown(e: KeyboardEvent): void {
-  if (e.key === "Escape") {
-    e.preventDefault();
-    closeJournalMoveMenu();
-  }
-}
-
-async function assignJournalNoteFolder(
-  noteId: string,
-  folderId: string | null
-): Promise<void> {
-  const note = journalState.list.find((n) => n.id === noteId);
-  const current =
-    note?.folderId && journalState.folders.some((f) => f.id === note.folderId)
-      ? note.folderId
-      : null;
-  if (current === folderId) return;
-  await api.saveJournalNote({ id: noteId, folderId });
-  await refreshJournalList();
-}
-
-function openJournalMoveMenu(noteId: string, anchor: HTMLElement): void {
-  closeJournalMoveMenu();
-  const note = journalState.list.find((n) => n.id === noteId);
-  const current =
-    note?.folderId && journalState.folders.some((f) => f.id === note.folderId)
-      ? note.folderId
-      : null;
-  const menu = document.createElement("div");
-  menu.className = "journal-move-menu";
-  menu.setAttribute("role", "menu");
-  const items: { id: string | null; label: string }[] = [
-    { id: null, label: t("journal.folderUnfiled") },
-    ...journalState.folders.map((f) => ({ id: f.id, label: f.name })),
-  ];
-  menu.innerHTML = items
-    .map((item) => {
-      const key = item.id ?? "__unfiled__";
-      const active =
-        (item.id == null && current == null) || item.id === current;
-      return `<button type="button" class="journal-move-item${active ? " is-current" : ""}" role="menuitem" data-folder-pick="${escapeHtml(key)}">${escapeHtml(item.label)}</button>`;
-    })
-    .join("");
-  document.body.append(menu);
-  journalMoveMenuEl = menu;
-  const rect = anchor.getBoundingClientRect();
-  const mw = menu.offsetWidth;
-  let left = rect.right - mw;
-  let top = rect.bottom + 4;
-  left = Math.max(8, Math.min(left, window.innerWidth - mw - 8));
-  if (top + menu.offsetHeight > window.innerHeight - 8) {
-    top = Math.max(8, rect.top - menu.offsetHeight - 4);
-  }
-  menu.style.left = `${left}px`;
-  menu.style.top = `${top}px`;
-  menu.addEventListener("click", (ev) => {
-    const btn = (ev.target as HTMLElement).closest(
-      "[data-folder-pick]"
-    ) as HTMLButtonElement | null;
-    if (!btn) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    const key = btn.dataset.folderPick || "__unfiled__";
-    closeJournalMoveMenu();
-    void assignJournalNoteFolder(
-      noteId,
-      key === "__unfiled__" ? null : key
-    );
-  });
-  document.addEventListener("pointerdown", onJournalMoveMenuOutside, true);
-  document.addEventListener("keydown", onJournalMoveMenuKeydown, true);
-}
 
 function formatMeetingWhen(iso: string): string {
   try {
@@ -7329,7 +5101,6 @@ async function openMeetingById(id: string): Promise<void> {
       renderMeetingList();
       if (activeNav === "meetings") updateStripPath();
     },
-    onNeedApiKey: () => openSettings(),
   });
   pane.el.style.height = "100%";
   els.meetingStageHost.append(pane.el);
@@ -7420,7 +5191,7 @@ async function openLocal(opts?: {
       cwd: opts?.cwd,
     });
     if ("error" in started) {
-      chat.addError(`Local PTY error: ${started.error}`);
+      showToast(`Local PTY error: ${started.error}`, "error");
       await closeTab(created.tabId, { force: true });
       return null;
     }
@@ -7429,8 +5200,9 @@ async function openLocal(opts?: {
     await api.readyTerminal(created.tabId);
     return created.tabId;
   } catch (err) {
-    chat.addError(
-      `Local terminal failed: ${err instanceof Error ? err.message : String(err)}`
+    showToast(
+      `Local terminal failed: ${err instanceof Error ? err.message : String(err)}`,
+      "error"
     );
     return null;
   }
@@ -7942,7 +5714,7 @@ async function openSsh(
 
   const res = await api.openSsh(sessionId, size);
   if ("error" in res) {
-    chat.addError(`SSH error: ${res.error}`);
+    showToast(`SSH error: ${res.error}`, "error");
     return null;
   }
   const title = opts?.title || res.title;
@@ -8082,22 +5854,6 @@ async function closeTab(
   tab.el.remove();
   state.tabs.delete(tabId);
   tabCwds.delete(tabId);
-  const promptIds = board
-    .getCards()
-    .filter((c) => c.kind === "prompt" && c.tabId === tabId)
-    .map((c) => c.id);
-  for (const cardId of promptIds) {
-    if (isCardGenerating(cardId)) stopPromptAgent(cardId);
-    promptChats.delete(cardId);
-    clearPromptAttachments(cardId);
-    clearPromptQueue(cardId);
-    promptAgentSessions.delete(cardId);
-    for (const [runId, cid] of [...runToPrompt]) {
-      if (cid === cardId) clearRun(runId);
-    }
-    generatingCards.delete(cardId);
-    if (activePromptCardId === cardId) activePromptCardId = null;
-  }
   removeBroadcastMember(tabId);
   board.removeTab(tabId);
   await api.closeTab(tabId);
@@ -8111,104 +5867,6 @@ async function closeTab(
   if (isClaude) projectsRail?.scheduleRefresh();
   void syncFilesPanel(true);
   scheduleBoardSave();
-}
-
-function showApproval(payload: {
-  runId: string;
-  tabId: string;
-  action: ProposedAction;
-}): void {
-  pendingApprovalsByRun.set(payload.runId, payload);
-  const cardId = runToPrompt.get(payload.runId);
-  if (cardId) board.setPromptRunStatus(cardId, "waiting");
-  const runChat = chatForRun(payload.runId);
-  const turn = ensureRunTurn(payload.runId);
-  if (turn.startedAssistant) {
-    runChat.finishAssistant({
-      tokens: turn.turnTokens ?? undefined,
-      modelId: turn.turnModel ?? undefined,
-      cost: turn.turnCost ?? undefined,
-    });
-    turn.startedAssistant = false;
-  }
-  runChat.setThinking(false);
-  runChat.addApproval(
-    { runId: payload.runId, action: payload.action },
-    (d) => {
-      void resolveApproval(payload.runId, d);
-    }
-  );
-}
-
-async function resolveApproval(
-  runId: string,
-  decision: "allow-once" | "allow-session" | "deny"
-): Promise<void> {
-  if (!pendingApprovalsByRun.has(runId)) return;
-  pendingApprovalsByRun.delete(runId);
-  const cardId = runToPrompt.get(runId);
-  if (cardId) {
-    board.setPromptRunStatus(
-      cardId,
-      decision === "deny" ? "error" : "running"
-    );
-  }
-  chatForRun(runId).resolveApprovalCard(decision);
-  if (decision !== "deny") {
-    chatForRun(runId).setThinking(true, t("thinking.running"));
-  }
-  await api.resolveApproval({
-    runId,
-    decision:
-      decision === "deny"
-        ? { type: "deny" }
-        : decision === "allow-session"
-          ? { type: "allow-session" }
-          : { type: "allow-once" },
-  });
-}
-
-function notifyParentOfSub(
-  childCardId: string,
-  kind: "spawned" | "finished" | "failed"
-): void {
-  const child = board.findCard(childCardId);
-  if (!child || child.kind !== "prompt" || !child.parentId) return;
-  const parentChat = promptChats.get(child.parentId);
-  if (!parentChat) return;
-  const title = child.title || t("board.subPrompt");
-  if (kind === "spawned") {
-    parentChat.addSystem(t("board.subSpawned", { title }));
-  } else if (kind === "finished") {
-    parentChat.addSystem(t("board.subFinished", { title }));
-  } else {
-    parentChat.addSystem(t("board.subFailed", { title }));
-  }
-}
-
-async function addManualSubPrompt(parentCardId: string): Promise<void> {
-  if (!CURSOR_API_UI_ENABLED) return;
-  const parent = board.findCard(parentCardId);
-  if (!parent || parent.kind !== "prompt") return;
-  if (parent.parentId) return;
-  if (board.countPromptChildren(parentCardId) >= MAX_PROMPT_SUBS) {
-    (promptChats.get(parentCardId) ?? noopChat).addSystem(
-      t("board.subLimit", { n: String(MAX_PROMPT_SUBS) })
-    );
-    return;
-  }
-  const card = board.addPrompt(parent.tabId, t("board.subPrompt"), {
-    parentId: parentCardId,
-  });
-  attachPromptCard(card);
-  notifyParentOfSub(card.id, "spawned");
-  scheduleBoardSave();
-}
-
-function sameBoardCwd(a?: string | null, b?: string | null): boolean {
-  if (!a || !b) return false;
-  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
-  return norm(a) === norm(b);
 }
 
 function layoutBesideTerminal(
@@ -8260,7 +5918,6 @@ async function handleTerminalOverflowAction(
     await openClaudeFromTerminal(tabId);
     return;
   }
-  if (!CURSOR_API_UI_ENABLED) return;
   if (action === "open-cursor") {
     const tab = state.tabs.get(tabId);
     if (!tab) return;
@@ -8281,57 +5938,6 @@ async function handleTerminalOverflowAction(
     showToast(t("board.menu.openCursor.ok"), "ok");
     return;
   }
-}
-
-async function spawnSubFromAgent(
-  parentCardId: string,
-  spawn: { title: string; task: string }
-): Promise<void> {
-  const parent = board.findCard(parentCardId);
-  if (!parent || parent.kind !== "prompt") return;
-  // 1-hop only: ignore spawn requests from subagents.
-  if (parent.parentId) return;
-  if (board.countPromptChildren(parentCardId) >= MAX_PROMPT_SUBS) {
-    (promptChats.get(parentCardId) ?? noopChat).addSystem(
-      t("board.subLimit", { n: String(MAX_PROMPT_SUBS) })
-    );
-    return;
-  }
-  const card = board.addPrompt(parent.tabId, spawn.title, {
-    parentId: parentCardId,
-  });
-  attachPromptCard(card);
-  notifyParentOfSub(card.id, "spawned");
-  const runChat = promptChats.get(card.id) ?? noopChat;
-  const message = spawn.task.trim();
-  runChat.addUser(message);
-  setGenerating(true, card.id);
-  board.setPromptRunStatus(card.id, "running");
-  runChat.setThinking(true, t("thinking"));
-  const session = promptAgentSessions.get(card.id);
-  const res = await api.sendAgent({
-    tabId: parent.tabId,
-    message,
-    agentId: session?.agentId,
-    agentStoreCwd: session?.storeCwd,
-  });
-  if ("error" in res) {
-    runChat.setThinking(false);
-    runChat.addError(res.error);
-    setGenerating(false, card.id);
-    board.setPromptRunStatus(card.id, "error");
-    notifyParentOfSub(card.id, "failed");
-    return;
-  }
-  state.activeRunId = res.runId;
-  bindRunToPrompt(res.runId, card.id);
-  runTurns.set(res.runId, {
-    startedAssistant: false,
-    turnTokens: null,
-    turnModel: state.modelId,
-    turnCost: null,
-  });
-  scheduleBoardSave();
 }
 
 let filesServerTabId: string | null = null;
@@ -8852,7 +6458,6 @@ async function applyCwdToFiles(tabId: string, cwd: string): Promise<void> {
   if (tab.kind === "local") {
     board.updateTerminalMeta(tabId, { cwd });
   }
-  invalidateMentionCache();
   if (state.activeTabId === tabId) updateStripPath();
   // Soft terminal↔Claude path links follow live cwd.
   board.refreshLinks();
@@ -8923,7 +6528,11 @@ document.getElementById("btn-local")!.onclick = () => void openLocal();
 api.onClaudeHook((payload) => {
   board.setClaudeAgentStatus(payload.cardId, payload.status);
   if (payload.editedFile) {
-    const conflict = board.noteClaudeEdit(payload.cardId, payload.editedFile);
+    const conflict = board.noteClaudeEdit(
+      payload.cardId,
+      payload.editedFile,
+      extractEditHunks(payload.raw)
+    );
     if (conflict) {
       showToast(
         t("claude.conflict.toast", {
@@ -8934,7 +6543,7 @@ api.onClaudeHook((payload) => {
         {
           action: {
             label: t("claude.conflict.show"),
-            onClick: () => board.focusCard(conflict.otherIds[0]!),
+            onClick: () => board.openClaudeConflictDiff(conflict.file),
           },
         }
       );
@@ -8953,6 +6562,10 @@ api.onClaudeHook((payload) => {
     status: payload.status,
   });
   projectsRail?.scheduleRefresh();
+});
+api.onClaudeFocusCard((cardId) => {
+  if (activeNav === "meetings") setNav("sessions");
+  board.focusCard(cardId);
 });
 api.onClaudeUsage((payload) => {
   if (payload.fiveHour || payload.sevenDay) {
@@ -9009,200 +6622,7 @@ els.flowList.addEventListener("click", (e) => {
   ) as HTMLElement | null;
   if (open?.dataset.flowOpen) void placeFlowOnBoard(open.dataset.flowOpen);
 });
-document.getElementById("btn-new-journal")!.onclick = () => {
-  setNav("journal");
-  void createAndOpenJournalMemo();
-};
-document.getElementById("btn-journal-folder")!.onclick = () => {
-  void createJournalFolderFromUi();
-};
-document.getElementById("btn-journal-select")!.onclick = () => {
-  if (journalState.summarizing) return;
-  const ids = selectedJournalIds();
-  // Empty pick mode: toggle select UI only — never start Claude.
-  if (ids.length < 1) {
-    if (journalState.selectMode) {
-      clearJournalSelection();
-      renderJournalList();
-      return;
-    }
-    enterJournalSelectMode();
-    renderJournalList();
-    showToast(t("journal.selectMemos"), "info");
-    return;
-  }
-  void runJournalSummarize({ mode: "selected", ids });
-};
-els.journalList.addEventListener("change", (e) => {
-  const input = e.target as HTMLInputElement;
-  if (input?.dataset?.folderSelectAll != null) {
-    const key = input.dataset.folderSelectAll;
-    toggleJournalFolderSelection(key === "__unfiled__" ? null : key);
-    return;
-  }
-  if (input?.dataset?.select == null) return;
-  const id = input.dataset.select;
-  if (input.checked) {
-    journalState.selectedIds.add(id);
-    enterJournalSelectMode();
-  } else {
-    journalState.selectedIds.delete(id);
-    if (journalState.selectedIds.size === 0) journalState.selectMode = false;
-  }
-  renderJournalList();
-});
-els.journalList.addEventListener("click", (e) => {
-  const target = e.target as HTMLElement;
-  if (
-    target.closest(".journal-list-check") ||
-    target.closest(".journal-folder-check")
-  ) {
-    return;
-  }
-  const folderToggle = target.closest(
-    "[data-folder-toggle]"
-  ) as HTMLElement | null;
-  if (folderToggle?.dataset.folderToggle) {
-    e.preventDefault();
-    const id = folderToggle.dataset.folderToggle;
-    if (journalState.collapsedFolders.has(id)) {
-      journalState.collapsedFolders.delete(id);
-    } else {
-      journalState.collapsedFolders.add(id);
-    }
-    renderJournalList();
-    return;
-  }
-  const folderSelect = target.closest(
-    "[data-folder-select]"
-  ) as HTMLElement | null;
-  if (folderSelect?.dataset.folderSelect) {
-    e.preventDefault();
-    journalState.activeFolderId = folderSelect.dataset.folderSelect;
-    renderJournalList();
-    return;
-  }
-  const folderRename = target.closest(
-    "[data-folder-rename]"
-  ) as HTMLElement | null;
-  if (folderRename?.dataset.folderRename) {
-    e.preventDefault();
-    void renameJournalFolderFromUi(folderRename.dataset.folderRename);
-    return;
-  }
-  const folderDel = target.closest("[data-folder-del]") as HTMLElement | null;
-  if (folderDel?.dataset.folderDel) {
-    e.preventDefault();
-    void deleteJournalFolderFromUi(folderDel.dataset.folderDel);
-    return;
-  }
-  const del = target.closest("[data-del]") as HTMLElement | null;
-  if (del?.dataset.del) {
-    e.preventDefault();
-    void deleteJournalNoteById(del.dataset.del);
-    return;
-  }
-  const move = target.closest("[data-move]") as HTMLElement | null;
-  if (move?.dataset.move) {
-    e.preventDefault();
-    e.stopPropagation();
-    openJournalMoveMenu(move.dataset.move, move);
-    return;
-  }
-  const sum = target.closest("[data-sum]") as HTMLElement | null;
-  if (sum?.dataset.sum) {
-    e.preventDefault();
-    void runJournalSummarize({ mode: "note", id: sum.dataset.sum });
-    return;
-  }
-  const open = target.closest("[data-id]") as HTMLElement | null;
-  if (open?.dataset.id) {
-    void openJournalOnBoard(open.dataset.id);
-  }
-});
-els.journalList.addEventListener("dragstart", (e) => {
-  const target = e.target as HTMLElement | null;
-  if (!target) return;
-  if (
-    target.closest(
-      "input, label, .journal-list-check, .journal-folder-check, .journal-list-sum, .journal-list-move, .journal-list-del"
-    )
-  ) {
-    e.preventDefault();
-    return;
-  }
-  const row = target.closest(".journal-list-item") as HTMLElement | null;
-  const noteId = row?.dataset.noteId;
-  if (!noteId || !e.dataTransfer) {
-    e.preventDefault();
-    return;
-  }
-  e.dataTransfer.setData(JOURNAL_NOTE_DND, noteId);
-  e.dataTransfer.setData("text/plain", noteId);
-  e.dataTransfer.effectAllowed = "move";
-  row.classList.add("is-dragging");
-});
-els.journalList.addEventListener("dragend", (e) => {
-  const row = (e.target as HTMLElement | null)?.closest(
-    ".journal-list-item"
-  );
-  row?.classList.remove("is-dragging");
-  els.journalList
-    .querySelectorAll(".is-drop-target")
-    .forEach((el) => el.classList.remove("is-drop-target"));
-});
-els.journalList.addEventListener("dragover", (e) => {
-  const drop = (e.target as HTMLElement | null)?.closest(
-    "[data-drop-folder]"
-  ) as HTMLElement | null;
-  if (!drop) return;
-  e.preventDefault();
-  if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-  els.journalList
-    .querySelectorAll(".is-drop-target")
-    .forEach((el) => {
-      if (el !== drop) el.classList.remove("is-drop-target");
-    });
-  drop.classList.add("is-drop-target");
-});
-els.journalList.addEventListener("dragleave", (e) => {
-  const drop = (e.target as HTMLElement | null)?.closest(
-    "[data-drop-folder]"
-  ) as HTMLElement | null;
-  if (!drop) return;
-  const related = e.relatedTarget as Node | null;
-  if (related && drop.contains(related)) return;
-  drop.classList.remove("is-drop-target");
-});
-els.journalList.addEventListener("drop", (e) => {
-  const drop = (e.target as HTMLElement | null)?.closest(
-    "[data-drop-folder]"
-  ) as HTMLElement | null;
-  if (!drop) return;
-  e.preventDefault();
-  drop.classList.remove("is-drop-target");
-  const noteId =
-    e.dataTransfer?.getData(JOURNAL_NOTE_DND) ||
-    e.dataTransfer?.getData("text/plain") ||
-    "";
-  if (!noteId) return;
-  const key = drop.dataset.dropFolder || "__unfiled__";
-  void assignJournalNoteFolder(
-    noteId,
-    key === "__unfiled__" ? null : key
-  );
-});
-document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
-  if (journalMoveMenuEl) {
-    closeJournalMoveMenu();
-    return;
-  }
-  if (!journalIsSelecting()) return;
-  if (activeNav !== "journal") return;
-  clearJournalSelection();
-  renderJournalList();
-});
+journal.bindEvents();
 
 document.getElementById("btn-new-meeting")!.onclick = () => {
   setNav("meetings");
@@ -9420,41 +6840,10 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     return;
   }
-  // ⌘B / Ctrl+B — toggle left sidebar (VS Code / Cursor style)
+  // ⌘B / Ctrl+B — toggle left sidebar (VS Code style)
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
     e.preventDefault();
     toggleNavPanel();
-  }
-});
-els.btnOpenApiKeys.onclick = () => openCursorApiKeysPage(api);
-els.btnSaveKey.onclick = async () => {
-  const value = els.apiKeyInput.value.trim();
-  if (!value) return;
-  await api.setApiKey(value);
-  els.apiKeyInput.value = "";
-  setKeyBadge(true);
-  chat.addSystem(t("settings.keySaved"));
-  await refreshModels();
-  void refreshAccountUsage();
-};
-els.btnClearKey.onclick = async () => {
-  const ok = await askFsConfirm({
-    title: t("settings.clearKey"),
-    body: t("settings.clearKeyConfirm"),
-    okLabel: t("settings.clearKey"),
-    cancelLabel: t("files.dialogCancel"),
-    danger: true,
-  });
-  if (!ok) return;
-  await api.clearApiKey();
-  setKeyBadge(false);
-  chat.addSystem(t("settings.keyCleared"));
-  void refreshAccountUsage();
-};
-els.apiKeyInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    els.btnSaveKey.click();
   }
 });
 els.settingsLocale.onchange = () => {
@@ -9768,8 +7157,8 @@ els.settingsBackupList.onclick = (e) => {
         );
         return;
       }
-      journalState.activeId = null;
-      await refreshJournalList();
+      journal.state.activeId = null;
+      await journal.refreshJournalList();
       await refreshJournalBackupList();
       showToast(t("settings.journalBackupRestored"), "info");
     } catch (err) {
@@ -9958,20 +7347,6 @@ async function applyBoardTheme(theme: BoardThemeId): Promise<void> {
   } else if (prev === "fireflies") {
     await api.setFirefliesTheme(false);
   }
-
-  const onKey =
-    theme === "christmas"
-      ? "settings.christmasThemeOn"
-      : theme === "autumn"
-        ? "settings.autumnThemeOn"
-        : theme === "sakura"
-          ? "settings.sakuraThemeOn"
-          : theme === "rain"
-            ? "settings.rainThemeOn"
-            : theme === "fireflies"
-              ? "settings.firefliesThemeOn"
-              : "settings.boardThemeCleared";
-  chat.addSystem(t(onKey));
 }
 
 els.settingsBoardTheme.onchange = () => {
@@ -10059,19 +7434,14 @@ els.btnClearTheme.onclick = () => {
   const theme = currentBoardTheme();
   if (theme === "autumn") {
     board.clearAutumnLeaves();
-    chat.addSystem(t("settings.autumnLeafCleared"));
   } else if (theme === "sakura") {
     board.clearSakuraPetals();
-    chat.addSystem(t("settings.sakuraPetalCleared"));
   } else if (theme === "rain") {
     board.clearRain();
-    chat.addSystem(t("settings.rainCleared"));
   } else if (theme === "fireflies") {
     board.clearFireflies();
-    chat.addSystem(t("settings.firefliesCleared"));
   } else {
     board.clearChristmasSnow();
-    chat.addSystem(t("settings.christmasSnowCleared"));
   }
 };
 els.btnCheckUpdate.onclick = () => {
@@ -10090,67 +7460,7 @@ els.settingsLocalShell.onchange = async () => {
   if (next !== "powershell" && next !== "cmd" && next !== "gitbash") return;
   state.localShell = next;
   await api.setLocalShell(next);
-  chat.addSystem(t("settings.localShellSaved", { shell: t(`settings.shell.${next}`) }));
 };
-els.modelPopover.addEventListener("click", (e) => e.stopPropagation());
-els.modelList.addEventListener("click", (e) => {
-  const btn = (e.target as HTMLElement).closest(
-    "[data-model-id]"
-  ) as HTMLElement | null;
-  if (!btn?.dataset.modelId) return;
-  void applyModel(btn.dataset.modelId);
-});
-els.modelSearch.addEventListener("input", () => {
-  renderModelPicker(els.modelSearch.value);
-});
-els.modelSearch.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    e.preventDefault();
-    closeModelPopover();
-  }
-});
-
-function hideModeTip(): void {
-  els.modeTip.classList.add("hidden");
-  els.modeTip.textContent = "";
-}
-
-function showModeTip(btn: HTMLElement): void {
-  const key = btn.dataset.descKey;
-  if (!key) {
-    hideModeTip();
-    return;
-  }
-  els.modeTip.textContent = t(key);
-  els.modeTip.classList.remove("hidden");
-  const pop = els.modePopover.getBoundingClientRect();
-  const row = btn.getBoundingClientRect();
-  els.modeTip.style.top = `${row.top - pop.top + row.height / 2}px`;
-}
-
-els.modePopover.addEventListener("click", (e) => {
-  e.stopPropagation();
-  const btn = (e.target as HTMLElement).closest(
-    "[data-mode]"
-  ) as HTMLElement | null;
-  if (!btn?.dataset.mode) return;
-  void applyChatMode(btn.dataset.mode as ChatMode);
-});
-els.modePopover.addEventListener("mouseover", (e) => {
-  const btn = (e.target as HTMLElement).closest(
-    "[data-mode]"
-  ) as HTMLElement | null;
-  if (!btn) {
-    hideModeTip();
-    return;
-  }
-  showModeTip(btn);
-});
-els.modePopover.addEventListener("mouseleave", () => hideModeTip());
-document.addEventListener("click", () => {
-  closeModePopover();
-  closeModelPopover();
-});
 let navCollapsed = false;
 
 function applyPanelLayout(): void {
@@ -10183,191 +7493,6 @@ document.getElementById("btn-toggle-nav")!.onclick = () => {
   toggleNavPanel();
 };
 
-function cancelQueuedPrompt(cardId: string, queueId: string): void {
-  const q = promptQueues.get(cardId);
-  if (!q) return;
-  const idx = q.findIndex((item) => item.id === queueId);
-  if (idx < 0) return;
-  q.splice(idx, 1);
-  promptChats.get(cardId)?.removeQueuedUser(queueId);
-  if (!q.length) promptQueues.delete(cardId);
-}
-
-function enqueuePromptFromComposer(cardId: string): boolean {
-  const pe = promptEls(cardId);
-  if (!pe) return false;
-  const { text: message, refs } = readComposerFrom(pe.input);
-  const staged = [...getPromptAttachments(cardId)];
-  if (!message && !refs.length && !staged.length) return false;
-  hideMentionMenu();
-  const withRefs = enrichPromptWithRefs(message, refs);
-  const attachSuffix = buildAttachmentPromptSuffix(staged);
-  const payload = [withRefs, attachSuffix].filter(Boolean).join("\n\n");
-  const images = attachmentsToSdkImages(staged);
-  const refsForBubble = refs.map((r) => ({
-    name: r.name.replace(/\/$/, ""),
-    kind: r.kind,
-  }));
-  const attsForBubble = staged.map((a) => ({
-    name: a.name,
-    kind: a.kind,
-    previewUrl: a.previewUrl,
-  }));
-  const item: QueuedPrompt = {
-    id: newQueueId(),
-    message,
-    payload,
-    images: images.length ? images : undefined,
-    refsForBubble,
-    attsForBubble,
-  };
-  getPromptQueue(cardId).push(item);
-  clearComposer(cardId, { guardIme: true });
-  const runChat = promptChats.get(cardId) ?? noopChat;
-  runChat.addUser(message, refsForBubble, attsForBubble, {
-    queued: true,
-    queueId: item.id,
-    onCancelQueue: (qid) => cancelQueuedPrompt(cardId, qid),
-  });
-  return true;
-}
-
-async function dispatchPrompt(
-  cardId: string,
-  opts: {
-    message: string;
-    payload: string;
-    images?: Array<{ data: string; mimeType: string }>;
-    refsForBubble: QueuedPrompt["refsForBubble"];
-    attsForBubble: QueuedPrompt["attsForBubble"];
-    queueId?: string;
-  }
-): Promise<void> {
-  activePromptCardId = cardId;
-  let tabId = getPromptTabId(cardId);
-  if (!tabId || activeNav === "meetings") {
-    try {
-      const local = await ensureActiveLocalTab();
-      tabId = local.id;
-      if (activeNav === "meetings") setNav("sessions");
-    } catch {
-      (promptChats.get(cardId) ?? noopChat).addError(t("error.openTab"));
-      return;
-    }
-  }
-  const runChat = promptChats.get(cardId) ?? noopChat;
-  if (opts.queueId) {
-    runChat.promoteQueuedUser(opts.queueId, () => stopPromptAgent(cardId));
-  } else {
-    runChat.addUser(opts.message, opts.refsForBubble, opts.attsForBubble, {
-      onStop: () => stopPromptAgent(cardId),
-    });
-  }
-  scheduleBoardSave();
-  setGenerating(true, cardId);
-  board.setPromptRunStatus(cardId, "running");
-  runChat.setThinking(true, t("thinking"));
-  const session = promptAgentSessions.get(cardId);
-  const res = await api.sendAgent({
-    tabId,
-    message: opts.payload,
-    images: opts.images,
-    agentId: session?.agentId,
-    agentStoreCwd: session?.storeCwd,
-  });
-  if ("error" in res) {
-    runChat.setThinking(false);
-    if (isApiKeyError(res.error)) {
-      openSettings();
-      runChat.addError(t("settings.needKeyToast"), {
-        action: {
-          label: t("settings.openKeyPage"),
-          onClick: () => openCursorApiKeysPage(api),
-        },
-      });
-    } else {
-      runChat.addError(res.error);
-    }
-    setGenerating(false, cardId);
-    board.setPromptRunStatus(cardId, "error");
-    void drainPromptQueue(cardId);
-    return;
-  }
-  state.activeRunId = res.runId;
-  bindRunToPrompt(res.runId, cardId);
-  runTurns.set(res.runId, {
-    startedAssistant: false,
-    turnTokens: null,
-    turnModel: state.modelId,
-    turnCost: null,
-  });
-}
-
-async function drainPromptQueue(cardId: string): Promise<void> {
-  if (isCardGenerating(cardId)) return;
-  const q = promptQueues.get(cardId);
-  if (!q?.length) return;
-  const next = q.shift()!;
-  if (!q.length) promptQueues.delete(cardId);
-  await dispatchPrompt(cardId, {
-    message: next.message,
-    payload: next.payload,
-    images: next.images,
-    refsForBubble: next.refsForBubble,
-    attsForBubble: next.attsForBubble,
-    queueId: next.id,
-  });
-}
-
-async function sendPrompt(cardId: string): Promise<void> {
-  if (isCardGenerating(cardId)) {
-    enqueuePromptFromComposer(cardId);
-    return;
-  }
-  const pe = promptEls(cardId);
-  if (!pe) return;
-  const { text: message, refs } = readComposerFrom(pe.input);
-  const staged = [...getPromptAttachments(cardId)];
-  if (!message && !refs.length && !staged.length) return;
-  hideMentionMenu();
-  const withRefs = enrichPromptWithRefs(message, refs);
-  const attachSuffix = buildAttachmentPromptSuffix(staged);
-  const payload = [withRefs, attachSuffix].filter(Boolean).join("\n\n");
-  const images = attachmentsToSdkImages(staged);
-  const refsForBubble = refs.map((r) => ({
-    name: r.name.replace(/\/$/, ""),
-    kind: r.kind,
-  }));
-  const attsForBubble = staged.map((a) => ({
-    name: a.name,
-    kind: a.kind,
-    previewUrl: a.previewUrl,
-  }));
-  clearComposer(cardId, { guardIme: true });
-  await dispatchPrompt(cardId, {
-    message,
-    payload,
-    images: images.length ? images : undefined,
-    refsForBubble,
-    attsForBubble,
-  });
-}
-
-function autoGrowInput(el: HTMLDivElement): void {
-  el.style.height = "auto";
-  el.style.height = `${Math.min(180, Math.max(64, el.scrollHeight))}px`;
-}
-
-function stopPromptAgent(cardId?: string | null): void {
-  const id = cardId ?? activePromptCardId;
-  const runId = id ? runIdForCard(id) : state.activeRunId;
-  const tabId = id ? getPromptTabId(id) : state.activeTabId;
-  void api.stopAgent({
-    runId: runId ?? undefined,
-    tabId: tabId || undefined,
-  });
-}
-
 api.onTerminalData(({ tabId, data }) => {
   state.tabs.get(tabId)?.term.write(data);
 });
@@ -10375,177 +7500,6 @@ api.onTerminalData(({ tabId, data }) => {
 api.onTerminalCwd(({ tabId, cwd }) => {
   void applyCwdToFiles(tabId, cwd);
 });
-
-function localizeProgressTitle(title: string): string {
-  const map: Record<string, string> = {
-    Working: t("progress.working"),
-    Thinking: t("progress.thinking"),
-    Replying: t("progress.replying"),
-    Searching: t("progress.searching"),
-    Searched: t("progress.searched"),
-    Editing: t("progress.editing"),
-    Edited: t("progress.edited"),
-    Reading: t("progress.reading"),
-    Read: t("progress.read"),
-    "Running command": t("progress.runningCommand"),
-    "Ran command": t("progress.ranCommand"),
-    "Starting…": t("progress.starting"),
-  };
-  return map[title] || title;
-}
-
-api.onAgentEvent(({ runId, event }) => {
-  const agentChat = chatForRun(runId);
-  const cardId = runToPrompt.get(runId) ?? null;
-  const turn = ensureRunTurn(runId);
-  if (event.type === "session") {
-    const session = {
-      agentId: event.agentId,
-      storeCwd: event.storeCwd,
-    };
-    if (cardId) {
-      promptAgentSessions.set(cardId, session);
-      scheduleBoardSave();
-    } else pendingRunSessions.set(runId, session);
-  }
-  if (event.type === "progress") {
-    agentChat.setActivity({
-      title: localizeProgressTitle(event.title),
-      detail: event.detail,
-      summary: event.summary,
-      done: event.done,
-    });
-  }
-  if (event.type === "text") {
-    if (!turn.startedAssistant) {
-      agentChat.beginAssistant();
-      turn.startedAssistant = true;
-    }
-    agentChat.appendAssistant(event.text);
-  }
-  if (event.type === "usage") {
-    state.lastUsage = event.usage;
-    state.lastCostCents = event.cost?.chargedCents ?? null;
-    turn.turnTokens = event.usage.totalTokens;
-    turn.turnModel = event.modelId ?? state.modelId;
-    turn.turnCost = event.cost
-      ? formatCents(event.cost.chargedCents)
-      : null;
-    state.turnTokens = turn.turnTokens;
-    state.turnModel = turn.turnModel;
-    state.turnCost = turn.turnCost;
-    renderUsage();
-  }
-  if (event.type === "spawn" && cardId) {
-    void spawnSubFromAgent(cardId, {
-      title: event.title,
-      task: event.task,
-    });
-  }
-  if (event.type === "status") {
-    if (event.status === "waiting-approval") {
-      agentChat.setThinking(true, t("thinking.approval"));
-      if (cardId) board.setPromptRunStatus(cardId, "waiting");
-    }
-    if (event.status === "error") {
-      const detail = event.detail || "unknown error";
-      const missingKey = isApiKeyError(detail);
-      if (pendingApprovalsByRun.has(runId)) {
-        pendingApprovalsByRun.delete(runId);
-      }
-      agentChat.setThinking(false);
-      if (turn.startedAssistant) {
-        agentChat.finishAssistant();
-        turn.startedAssistant = false;
-      }
-      if (missingKey) {
-        openSettings();
-        agentChat.addError(t("settings.needKeyToast"), {
-          action: {
-            label: t("settings.openKeyPage"),
-            onClick: () => openCursorApiKeysPage(api),
-          },
-        });
-      } else {
-        agentChat.addError(detail);
-      }
-      setGenerating(false, cardId);
-      if (cardId) {
-        board.setPromptRunStatus(cardId, "error");
-        notifyParentOfSub(cardId, "failed");
-      }
-      clearRun(runId);
-      if (cardId) {
-        scheduleBoardSave();
-        void drainPromptQueue(cardId);
-      }
-    }
-    if (event.status === "cancelled") {
-      if (pendingApprovalsByRun.has(runId)) {
-        pendingApprovalsByRun.delete(runId);
-        agentChat.resolveApprovalCard("deny");
-      }
-      agentChat.setThinking(false);
-      if (turn.startedAssistant) {
-        agentChat.finishAssistant();
-        turn.startedAssistant = false;
-      }
-      agentChat.addSystem(event.detail || t("chat.stopped"));
-      setGenerating(false, cardId);
-      if (cardId) {
-        board.setPromptRunStatus(cardId, "idle");
-        notifyParentOfSub(cardId, "failed");
-      }
-      clearRun(runId);
-      if (cardId) {
-        scheduleBoardSave();
-        void drainPromptQueue(cardId);
-      }
-    }
-    if (event.status === "done") {
-      agentChat.setThinking(false);
-      if (turn.startedAssistant) {
-        agentChat.finishAssistant({
-          tokens: turn.turnTokens ?? undefined,
-          modelId: turn.turnModel ?? undefined,
-          cost: turn.turnCost ?? undefined,
-        });
-        turn.startedAssistant = false;
-      }
-      setGenerating(false, cardId);
-      if (cardId) {
-        board.setPromptRunStatus(cardId, "done");
-        notifyParentOfSub(cardId, "finished");
-      }
-      clearRun(runId);
-      void refreshAccountUsage();
-      if (cardId) {
-        scheduleBoardSave();
-        void drainPromptQueue(cardId);
-      }
-    }
-    if (event.status === "running") {
-      agentChat.setThinking(true, t("thinking"));
-      if (cardId) board.setPromptRunStatus(cardId, "running");
-    }
-  }
-  if (event.type === "plan") {
-    agentChat.setThinking(false);
-    agentChat.addPlan(event.steps);
-  }
-  if (event.type === "propose") {
-    // approval card arrives via onApprovalRequest
-  }
-});
-
-api.onUsageUpdated(({ last, session }) => {
-  state.lastUsage = last.usage;
-  state.lastCostCents = last.cost?.chargedCents ?? null;
-  state.sessionUsage = session;
-  renderUsage();
-});
-
-api.onApprovalRequest((payload) => showApproval(payload));
 
 window.addEventListener("resize", () => {
   if (!state.activeTabId) return;
@@ -10562,8 +7516,6 @@ void (async () => {
 
     setSplashProgress(SPLASH_AT.settings, t("splash.settings"));
     const settings = await api.getSettings();
-    state.modelId = settings.modelId;
-    state.chatMode = settings.chatMode ?? "agent";
     state.locale = normalizeLocale(settings.locale);
     state.localShell =
       settings.localShell === "cmd" || settings.localShell === "gitbash"
@@ -10612,9 +7564,6 @@ void (async () => {
       for (const k of flags) state[k] = k === active[0];
     }
     setLocale(state.locale);
-    const status = await api.getApiKeyStatus();
-    state.hasKey = status.hasKey;
-    state.sessionUsage = await api.getSessionUsage();
     try {
       const ver = await api.getAppVersion();
       state.appVersion = ver.version;
@@ -10624,11 +7573,7 @@ void (async () => {
     }
     await syncLocalShellSettingsVisibility();
     applyUiLocale();
-    renderUsage();
     // Locale may have changed splash copy — refresh current line.
-    setSplashProgress(SPLASH_AT.models, t("splash.models"));
-
-    await refreshModels();
     setSplashProgress(SPLASH_AT.sessions, t("splash.sessions"));
     await refreshSessions();
 
@@ -10653,7 +7598,7 @@ void (async () => {
     if (termTabIdMap.size === 0) {
       await openLocal();
     }
-    restoreSavedPrompts(savedBoard, termTabIdMap);
+    restoreSavedBoardCards(savedBoard, termTabIdMap);
     await restoreSavedClaude(savedBoard);
     applySnowOptionsToBoard();
     applyAutumnOptionsToBoard();
@@ -10668,12 +7613,6 @@ void (async () => {
     refreshStatusStrip();
     void refreshStripMetrics();
     window.setInterval(() => void refreshStripMetrics(), 2500);
-    if (CURSOR_API_UI_ENABLED) {
-      void refreshAccountUsage();
-      window.setInterval(() => void refreshAccountUsage(), 5 * 60_000);
-    } else {
-      els.stripApi.classList.add("hidden");
-    }
 
     setSplashProgress(SPLASH_AT.ready, t("splash.ready"));
     // 업데이트 확인은 시작을 막지 않는다. 새 버전이 있으면 위쪽 바로 알리고, 받기는 사용자가 누를 때

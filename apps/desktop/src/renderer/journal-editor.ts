@@ -15,7 +15,19 @@ import { Suggestion, type SuggestionProps } from "@tiptap/suggestion";
 import { marked } from "marked";
 import TurndownService from "turndown";
 import { t } from "./i18n.js";
-import { filesFromDataTransfer } from "./prompt-attachments.js";
+
+function filesFromDataTransfer(dt: DataTransfer | null): File[] {
+  if (!dt) return [];
+  if (dt.files?.length) return [...dt.files];
+  const out: File[] = [];
+  for (const item of dt.items || []) {
+    if (item.kind === "file") {
+      const f = item.getAsFile();
+      if (f) out.push(f);
+    }
+  }
+  return out;
+}
 
 export type JournalFocusWhere = "end" | "start" | "preserve";
 

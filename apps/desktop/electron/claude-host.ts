@@ -1,3 +1,10 @@
+import {
+  extractEditedFile,
+  extractHookEvent,
+  isStrayHookAfterStop,
+  mapHookToStatus,
+  type ClaudeAgentStatus,
+} from "./claude-hooks";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -134,12 +141,7 @@ const PARENT_SESSION_VARS = [
   "CLAUDE_CODE_SESSION_ATTENDED",
 ];
 
-export type ClaudeAgentStatus =
-  | "idle"
-  | "running"
-  | "waiting"
-  | "done"
-  | "error";
+export type { ClaudeAgentStatus } from "./claude-hooks";
 
 export type ClaudeSessionRecord = {
   cardId: string;
@@ -566,45 +568,6 @@ export function detectClaudeCli(): ClaudeCliDetect {
   return cachedClaudeCli;
 }
 
-function mapHookToStatus(eventName: string): ClaudeAgentStatus {
-  const e = eventName.toLowerCase();
-  if (e.includes("notification") || e.includes("permission") || e.includes("elicitation") || e.includes("needs_input")) {
-    return "waiting";
-  }
-  if (e === "stop" || e === "sessionend") return "done";
-  if (e === "subagentstart" || e === "userpromptsubmit" || e === "sessionstart" || e === "pretooluse") {
-    return "running";
-  }
-  if (e === "subagentstop" || e === "posttooluse") return "running";
-  return "running";
-}
-
-const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
-
-/** File a PostToolUse edit hook touched, resolved against the hook's cwd. */
-function extractEditedFile(event: string, raw: unknown): string | undefined {
-  if (event !== "PostToolUse" || !raw || typeof raw !== "object") return undefined;
-  const o = raw as Record<string, unknown>;
-  if (typeof o.tool_name !== "string" || !EDIT_TOOLS.has(o.tool_name)) return undefined;
-  const input =
-    o.tool_input && typeof o.tool_input === "object"
-      ? (o.tool_input as Record<string, unknown>)
-      : null;
-  const p = input?.file_path ?? input?.notebook_path;
-  if (typeof p !== "string" || !p.trim()) return undefined;
-  const cwd = typeof o.cwd === "string" && o.cwd ? o.cwd : undefined;
-  return path.isAbsolute(p) ? path.normalize(p) : cwd ? path.resolve(cwd, p) : undefined;
-}
-
-function extractHookEvent(raw: unknown): string {
-  if (!raw || typeof raw !== "object") return "unknown";
-  const o = raw as Record<string, unknown>;
-  if (typeof o.hook_event_name === "string") return o.hook_event_name;
-  if (typeof o.event === "string") return o.event;
-  if (typeof o.type === "string") return o.type;
-  return "unknown";
-}
-
 export function createClaudeHost(deps: ClaudeHostDeps) {
   let server: Server | null = null;
   let hookPort = 0;
@@ -760,17 +723,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       }
       const event = extractHookEvent(raw);
       const status = mapHookToStatus(event);
-      // A finished turn stays finished until real work starts again (a new
-      // prompt or a tool call). Stray hooks that land after Stop — seen while
-      // background tasks are still alive — must not relight the running border.
       const prev = lastStatus.get(cardId);
-      const e = event.toLowerCase();
-      if (
-        (prev === "done" || prev === "error") &&
-        status === "running" &&
-        e !== "userpromptsubmit" &&
-        e !== "pretooluse"
-      ) {
+      if (isStrayHookAfterStop(prev, status, event)) {
         try {
           appendFileSync(
             path.join(deps.userDataDir(), "claude-hooks-ignored.log"),

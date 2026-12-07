@@ -3,6 +3,7 @@ import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { app } from "electron";
 import { newId } from "@drift/core";
+import { searchNotes, type JournalSearchHit } from "./journal-search";
 
 export type JournalNoteKind = "memo" | "summary";
 
@@ -126,6 +127,19 @@ export async function listJournalNotes(): Promise<JournalMeta[]> {
     return b.updatedAt.localeCompare(a.updatedAt);
   });
   return items;
+}
+
+/** Title + body search across every memo, newest first. */
+export async function searchJournalNotes(query: string): Promise<JournalSearchHit[]> {
+  const metas = await listJournalNotes();
+  const notes = await Promise.all(
+    metas.map(async (m) => ({
+      id: m.id,
+      title: m.title,
+      body: await readText(path.join(noteDir(m.id), "body.md")),
+    }))
+  );
+  return searchNotes(notes, query);
 }
 
 export async function listJournalFolders(): Promise<JournalFolder[]> {

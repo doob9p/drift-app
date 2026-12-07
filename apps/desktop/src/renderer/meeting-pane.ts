@@ -1,5 +1,4 @@
 import type { DesktopApi } from "../../electron/preload";
-import { isApiKeyError } from "./cursor-api-key.js";
 import { icons } from "./icons.js";
 import { getLocale, t } from "./i18n.js";
 import { renderMarkdown } from "./markdown.js";
@@ -87,7 +86,6 @@ export function createMeetingPane(opts: {
   summary?: string;
   durationMs?: number;
   onTitleChange?: (title: string) => void;
-  onNeedApiKey?: () => void;
 }): MeetingPaneController {
   const el = document.createElement("div");
   el.className = "meeting-pane";
@@ -624,9 +622,6 @@ export function createMeetingPane(opts: {
       const res = await opts.api.summarizeMeeting(opts.meetingId);
       if ("error" in res) {
         showToast(localizeMeetingError(res.error), "error");
-        if (isApiKeyError(res.error)) {
-          opts.onNeedApiKey?.();
-        }
         renderSummary();
         return;
       }
@@ -740,8 +735,6 @@ function escapeHtml(s: string): string {
 
 function localizeMeetingError(codeOrMessage: string): string {
   switch (codeOrMessage) {
-    case "no_api_key":
-      return t("meeting.err.noApiKey");
     case "claude_not_found":
       return t("meeting.err.claudeMissing");
     case "no_content":
@@ -755,9 +748,6 @@ function localizeMeetingError(codeOrMessage: string): string {
     case "failed":
       return t("meeting.err.failed");
     default:
-      if (/api key is not set/i.test(codeOrMessage)) {
-        return t("meeting.err.noApiKey");
-      }
       return codeOrMessage || t("meeting.err.failed");
   }
 }
