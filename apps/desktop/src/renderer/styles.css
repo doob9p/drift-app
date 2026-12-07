@@ -6583,10 +6583,15 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 
 .journal-list-item {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 28px 28px 28px;
+  grid-template-columns: auto minmax(0, 1fr) 0 0 0;
   align-items: center;
   border-radius: 9px;
   min-height: 34px;
+}
+
+.journal-list-item:hover,
+.journal-list.is-selecting .journal-list-item {
+  grid-template-columns: auto minmax(0, 1fr) 28px 28px 28px;
 }
 
 .journal-list-item.is-dragging {
@@ -6828,19 +6833,21 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   color: var(--text-3);
   cursor: pointer;
   opacity: 0;
-  width: 28px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .journal-list-item:hover .journal-list-sum,
 .journal-list-item:hover .journal-list-del,
 .journal-list-item:hover .journal-list-move,
-.journal-list-item.active .journal-list-sum,
-.journal-list-item.active .journal-list-del,
-.journal-list-item.active .journal-list-move,
 .journal-list.is-selecting .journal-list-sum,
 .journal-list.is-selecting .journal-list-del,
 .journal-list.is-selecting .journal-list-move {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .journal-list-sum:hover {
