@@ -19,6 +19,7 @@ const isChannel = (c: unknown): c is InboxChannel => INBOX_CHANNELS.includes(c a
 const DEFAULT_SOCKET_PATH = "/wannassong/socket.io";
 const DAY = 24 * 3600 * 1000;
 const KEEP_MS = 3 * DAY; // 서버가 3일 지난 지시서를 지운다. 목록도 3일까지만
+const SENT_KEEP_MS = 30 * DAY; // 보낸 것은 본문까지 이 PC 에 적어 두므로 서버가 지운 뒤에도 30일 보인다
 const DEFAULT_PREFIX = "개발서버 수신함({채널})에서 받은 작업 지시서입니다. 읽고 진행해 주세요.";
 
 export type InboxPrefs = {
@@ -140,12 +141,13 @@ export function createInboxService(opts: {
   const directFile = path.join(dir, "direct.json");
   let directs = readJSON<Array<{ ch: InboxChannel; name: string; from: string; at: number }>>(directFile, [])
     .filter((d) => isChannel(d.ch) && Date.now() - d.at < KEEP_MS);
-  // 이 PC 에서 보낸 기록(받는 사람 이름은 서버 기록에 없어서 여기 적어 둔다). 3일 보관
+  // 이 PC 에서 보낸 기록(받는 사람 이름은 서버 기록에 없어서 여기 적어 둔다). 본문·묶음 이름도 함께 적어 30일 보관
   const sentFile = path.join(dir, "sent.json");
-  type SentLog = { ch: InboxChannel; name: string; to: string[]; at: number };
-  let sentLog = readJSON<SentLog[]>(sentFile, []).filter((x) => isChannel(x?.ch) && Date.now() - x.at < KEEP_MS);
-  function logSent(ch: InboxChannel, name: string, to: string[]) {
-    sentLog = [...sentLog.filter((x) => !(x.ch === ch && x.name === name) && Date.now() - x.at < KEEP_MS), { ch, name, to, at: Date.now() }];
+  type SentLog = { ch: InboxChannel; name: string; to: string[]; at: number; text?: string; bundle?: string };
+  const fresh = (x: SentLog) => Date.now() - x.at < SENT_KEEP_MS;
+  let sentLog = readJSON<SentLog[]>(sentFile, []).filter((x) => isChannel(x?.ch) && fresh(x));
+  function logSent(ch: InboxChannel, name: string, to: string[], text?: string, bundle?: string) {
+    sentLog = [...sentLog.filter((x) => !(x.ch === ch && x.name === name) && fresh(x)), { ch, name, to, at: Date.now(), text, bundle }];
     writeJSON(sentFile, sentLog);
   }
 
@@ -585,26 +587,43 @@ export function createInboxService(opts: {
       else groups.push({ bundle: b, items });
       for (const i of items) seen.add(`${i.ch}/${i.name}`);
     }
-    for (const x of sentLog) if (!seen.has(`${x.ch}/${x.name}`)) groups.push({ bundle: null, items: [{ ch: x.ch, name: x.name }] });
+    // 서버 기록에 없는 것(서버가 지웠거나 묶음 기록이 사라진 것)은 이 PC 기록으로. 같은 묶음 이름은 한 건으로 합친다
+    const localB = new Map<string, { ch: InboxChannel; name: string }[]>();
+    for (const x of sentLog) {
+      if (seen.has(`${x.ch}/${x.name}`)) continue;
+      if (x.bundle) localB.set(x.bundle, [...(localB.get(x.bundle) || []), { ch: x.ch, name: x.name }]);
+      else groups.push({ bundle: null, items: [{ ch: x.ch, name: x.name }] });
+    }
+    const localBundleName = new Map<number, string>();
+    for (const [bn, items] of localB) { localBundleName.set(groups.length, bn); groups.push({ bundle: null, items }); }
     // 받지 않는 채널도 목록을 읽어 파일 시각을 안다
     const need = [...new Set(groups.flatMap((g) => g.items.map((i) => i.ch)))].filter((ch) => !listed.has(ch));
     await Promise.all(need.map(async (ch) => { try { listed.set(ch, await listChannel(base, ch)); } catch { /* 이번엔 건너뛴다 */ } }));
     const out: InboxEntry[] = [];
-    for (const g of groups) {
+    for (const [gi, g] of groups.entries()) {
       const parts: InboxPart[] = [];
       for (const i of g.items) {
         const f = listed.get(i.ch)?.find((x) => x.name === i.name);
-        if (!f || Date.now() - Date.parse(f.mtime) >= KEEP_MS) continue;
-        try {
-          const text = await readText(base, i.ch, f.name, f.mtime);
-          if (text.trim()) parts.push({ ch: i.ch, name: f.name, mtime: f.mtime, text, title: titleOf(text, f.name) });
-        } catch { /* 지워졌거나 못 읽음 */ }
+        let got = false;
+        if (f && Date.now() - Date.parse(f.mtime) < KEEP_MS) {
+          try {
+            const text = await readText(base, i.ch, f.name, f.mtime);
+            if (text.trim()) { parts.push({ ch: i.ch, name: f.name, mtime: f.mtime, text, title: titleOf(text, f.name) }); got = true; }
+          } catch { /* 지워졌거나 못 읽음 */ }
+        }
+        if (got) continue;
+        // 서버에 없으면 보낼 때 적어 둔 본문으로 보여 준다
+        const x = sentLog.find((l) => l.ch === i.ch && l.name === i.name);
+        if (x?.text?.trim()) parts.push({ ch: i.ch, name: i.name, mtime: new Date(x.at).toISOString(), text: x.text, title: titleOf(x.text, i.name) });
       }
       if (!parts.length) continue;
       parts.sort((a, b) => INBOX_CHANNELS.indexOf(a.ch) - INBOX_CHANNELS.indexOf(b.ch));
       const b = g.bundle;
+      const lb = localBundleName.get(gi);
       const e = b
         ? makeEntry(`s:b:${b.bundle}`, b.bundle, b.bundle, me, false, parts)
+        : lb
+        ? makeEntry(`s:b:${lb}`, lb, lb, me, false, parts)
         : makeEntry(`s:f:${parts[0].ch}/${parts[0].name}`, parts[0].title, null, me, false, parts);
       const log = sentLog.find((x) => parts.some((p) => p.ch === x.ch && p.name === x.name));
       const bd = b ?? mineB.find((x) => x.items.some((i) => i.channel === parts[0].ch && i.name === parts[0].name));
@@ -721,7 +740,7 @@ export function createInboxService(opts: {
         const n = presence.find((p) => p.id === id)?.name || "나간 사람";
         if (!missed.includes(n)) missed.push(n);
       }
-      logSent(ch, fileName, to.map((id) => presence.find((p) => p.id === id)?.name || id));
+      logSent(ch, fileName, to.map((id) => presence.find((p) => p.id === id)?.name || id), text);
     }
     if (failed.length === chs.length) return { error: failed.join(" / ") };
     void refresh(); // 보낸 것 탭 (받지 않는 채널은 소켓 알림이 안 온다)
@@ -776,7 +795,7 @@ export function createInboxService(opts: {
       }
       const r = await ack("upload", { bundle, items, from: myName() });
       if (r?.error) return { error: `보내지 못했습니다. ${r.error}` };
-      for (const i of items) { markOwnSent(i.channel, i.name); logSent(i.channel as InboxChannel, i.name, []); }
+      for (const i of items) { markOwnSent(i.channel, i.name); logSent(i.channel as InboxChannel, i.name, [], i.text, bundle); }
       void refresh();
       const list = items.map((i) => `${i.channel}/${i.name}`);
       announce(`묶음 "${bundle}"${r.appended ? " 추가" : ""}`, [...new Set(items.map((i) => i.channel))]);

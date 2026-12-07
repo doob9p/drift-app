@@ -413,7 +413,7 @@ export function mountInboxPane(opts: {
             </span>
           </button>
         </li>`).join("")
-        : `<li class="ib-empty">${st.loading ? "불러오는 중…" : query ? "이 조건에 맞는 지시서가 없습니다" : "최근 3일 동안 보낸 지시서가 없습니다"}</li>`;
+        : `<li class="ib-empty">${st.loading ? "불러오는 중…" : query ? "이 조건에 맞는 지시서가 없습니다" : "최근 30일 동안 보낸 지시서가 없습니다"}</li>`;
       ul.scrollTop = top;
       ul.querySelectorAll<HTMLButtonElement>("[data-sent]").forEach((b) => { b.onclick = () => pickSent(b.dataset.sent!); });
     } else {
