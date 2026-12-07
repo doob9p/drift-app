@@ -7987,9 +7987,10 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   user-select: text;
 }
 
-.board-card-artifact .artifact-body {
+.board-card.board-card-artifact > .artifact-body.board-card-body {
   flex: 1;
   min-height: 0;
+  /* Must beat the `.board-card > :last-child { overflow: hidden }` corner rule */
   overflow: auto;
   padding: 0.65rem 0.75rem 0.8rem;
   font-size: 0.8rem;
