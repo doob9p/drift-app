@@ -2704,6 +2704,16 @@ board = createBoardPane(els.boardStage, {
       }
     });
   },
+  onClaudeInsertText(cardId, text) {
+    const card = board.findCard(cardId);
+    if (!card || card.kind !== "claude") return;
+    api.writeTerminal(card.tabId, text);
+    const tab = state.tabs.get(card.tabId);
+    if (tab) {
+      activateTab(tab.id);
+      tab.term.focus();
+    }
+  },
   onClaudeDropInbox(cardId, entryId, run) {
     void inboxPane?.dropOnCard(entryId, cardId, run);
   },

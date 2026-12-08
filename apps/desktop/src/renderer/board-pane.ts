@@ -71,6 +71,9 @@ export const INBOX_DND_TYPE = "application/x-drift-inbox";
 /** 넘기기 아이콘 끌기 (값 = 출발 Claude 카드 id) */
 export const HANDOFF_DND_TYPE = "application/x-drift-handoff";
 
+/** 웹 카드의 AI 아이콘 끌기 (값 = 웹 카드 id) → Claude 카드에 놓아 연결 */
+export const WEB_DND_TYPE = "application/x-drift-web-card";
+
 export type HandoffTarget = { cardId: string } | { x: number; y: number };
 
 export type BoardPaneHandlers = {
@@ -130,6 +133,8 @@ export type BoardPaneHandlers = {
   onClaudeOpenFile?: (cardId: string, path: string) => void;
   /** 수신함 목록에서 끌어 온 지시서를 놓음. run = ⌘ 누른 채 놓음 */
   onClaudeDropInbox?: (cardId: string, entryId: string, run: boolean) => void;
+  /** 프롬프트에 텍스트를 그대로 삽입 (웹 카드 참조 등) */
+  onClaudeInsertText?: (cardId: string, text: string) => void;
   /** 넘기기 아이콘을 다른 Claude 카드(cardId)나 빈 보드(world x/y)에 놓음 */
   onClaudeHandoff?: (sourceCardId: string, target: HandoffTarget) => void;
   onFlowRun: (cardId: string) => void;
@@ -923,6 +928,8 @@ export function createBoardPane(
       ) => void;
       scan: () => void;
       navigate: (url: string) => void;
+      /** Claude 카드에 연결 + AI 제어 켜기 (드롭) */
+      link: (sourceCardId: string) => void;
     }
   >();
   /** Web card id → its webview + a hook to reflect zoom changed in the guest. */
@@ -3652,7 +3659,10 @@ export function createBoardPane(
     ) as HTMLButtonElement;
     let fileDragDepth = 0;
     const isFileDrag = (dt: DataTransfer | null) =>
-      !!dt && [...dt.types].some((t) => t === "Files" || t === INBOX_DND_TYPE);
+      !!dt &&
+      [...dt.types].some(
+        (t) => t === "Files" || t === INBOX_DND_TYPE || t === WEB_DND_TYPE
+      );
     const setFileDragover = (on: boolean) => {
       el.classList.toggle("is-file-dragover", on);
     };
@@ -3725,6 +3735,19 @@ export function createBoardPane(
       e.stopPropagation();
       fileDragDepth = 0;
       setFileDragover(false);
+      const webId = e.dataTransfer?.getData(WEB_DND_TYPE);
+      if (webId) {
+        const web = cards.find((c) => c.id === webId);
+        if (web?.kind !== "web") return;
+        webAiHooks.get(web.id)?.link(card.id);
+        setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
+        const title = web.title.replace(/["\r\n]+/g, " ").trim();
+        handlers.onClaudeInsertText?.(
+          card.id,
+          `[web:${web.id} "${title}" ${web.url}] `
+        );
+        return;
+      }
       const entryId = e.dataTransfer?.getData(INBOX_DND_TYPE);
       if (entryId) {
         handlers.onClaudeDropInbox?.(card.id, entryId, e.metaKey || e.ctrlKey);
@@ -4817,6 +4840,21 @@ export function createBoardPane(
       e.stopPropagation();
       setAiAllowed(!card.aiAllowed);
     });
+    // Drag the bot icon onto a Claude card → link + enable AI control.
+    aiBtn.draggable = true;
+    aiBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    aiBtn.addEventListener("dragstart", (e) => {
+      if (!e.dataTransfer) return;
+      e.stopPropagation();
+      e.dataTransfer.setData(WEB_DND_TYPE, card.id);
+      e.dataTransfer.effectAllowed = "copy";
+      const chip = document.createElement("div");
+      chip.className = "handoff-drag-chip";
+      chip.textContent = card.title || card.url;
+      document.body.append(chip);
+      e.dataTransfer.setDragImage(chip, 12, 12);
+      setTimeout(() => chip.remove(), 0);
+    });
     // Taking over: clicking the overlay stops Claude and revokes control.
     aiOverlay.addEventListener("pointerdown", (e) => {
       e.preventDefault();
@@ -4868,6 +4906,13 @@ export function createBoardPane(
       navigate: (url) => {
         hideError();
         view.src = url;
+      },
+      link: (sourceCardId) => {
+        card.sourceCardId = sourceCardId;
+        el.querySelector(".board-card-web-unlink")?.removeAttribute("hidden");
+        setAiAllowed(true);
+        updateLinks();
+        schedulePersist();
       },
     });
     setAiAllowed(card.aiAllowed === true);
