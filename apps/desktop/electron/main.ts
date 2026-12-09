@@ -474,8 +474,8 @@ function registerAgentRelay(): void {
     const task = d.messages.find((m) => m.author === "me")?.text ?? d.room.title;
     const cwd = path.join(dataDir(), "agent-team");
     mkdirSync(cwd, { recursive: true });
-    const names = (await svc.agents()).map((a) => a.name);
-    return { cwd, title: `조율 · ${d.room.title}`.slice(0, 60), prompt: buildLeadPrompt(roomId, task, names) };
+    const roster = (await svc.agents()).map((a) => ({ name: a.name, role: svc.role(a.id) }));
+    return { cwd, title: `조율 · ${d.room.title}`.slice(0, 60), prompt: buildLeadPrompt(roomId, task, roster) };
   };
   ipcMain.handle("agents:team", async (_e, text: string) => {
     const r = await svc.send({ roomId: null, text: str(text), agents: [], team: true });
@@ -488,6 +488,7 @@ function registerAgentRelay(): void {
   ipcMain.handle("agents:disconnect", () => svc.disconnect());
   ipcMain.handle("agents:add", (_e, name: string) => svc.addAgent(str(name)));
   ipcMain.handle("agents:remove", (_e, id: string) => svc.removeAgent(str(id)));
+  ipcMain.handle("agents:set-role", (_e, id: string, role: string) => svc.setRole(str(id), str(role)));
   ipcMain.handle("agents:copy-prompt", async (_e, id: string, minutes?: number, rotate?: boolean) => {
     const m = Number(minutes);
     clipboard.writeText(await svc.prompt(str(id), rotate === true, Number.isFinite(m) && m > 0 ? m : undefined));

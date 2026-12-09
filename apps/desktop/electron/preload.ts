@@ -281,6 +281,7 @@ export type DesktopApi = {
   agentsDisconnect: () => Promise<import("./agent-relay").RelayState>;
   agentsAdd: (name: string) => Promise<{ id: string; state: import("./agent-relay").RelayState }>;
   agentsRemove: (id: string) => Promise<import("./agent-relay").RelayState>;
+  agentsSetRole: (id: string, role: string) => Promise<import("./agent-relay").RelayState>;
   /** minutes: interval to bake into the prompt (default: the agent's last one). */
   agentsCopyPrompt: (id: string, minutes?: number, rotate?: boolean) => Promise<{ ok: true }>;
   agentsSend: (input: { roomId: string | null; text: string; agents: string[] }) => Promise<{ roomId: string; state: import("./agent-relay").RelayState }>;
@@ -1056,6 +1057,7 @@ const api: DesktopApi = {
   agentsDisconnect: () => ipcRenderer.invoke("agents:disconnect"),
   agentsAdd: (name) => ipcRenderer.invoke("agents:add", name),
   agentsRemove: (id) => ipcRenderer.invoke("agents:remove", id),
+  agentsSetRole: (id, role) => ipcRenderer.invoke("agents:set-role", id, role),
   agentsCopyPrompt: (id, minutes, rotate) => ipcRenderer.invoke("agents:copy-prompt", id, minutes, rotate === true),
   agentsSend: (input) => ipcRenderer.invoke("agents:send", input),
   agentsRoom: (id) => ipcRenderer.invoke("agents:room", id),

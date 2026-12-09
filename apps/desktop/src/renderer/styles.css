@@ -10560,6 +10560,19 @@ html.is-mac .update-bar {
 .ag-reply .primary { align-self: flex-end; }
 .ag-status { display: flex; align-items: center; gap: 6px; font-size: 0.74rem; color: var(--text-3); }
 .ag-status span:last-child { color: var(--ag); }
+.ag-stall {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-size: 0.74rem;
+  color: var(--warn);
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.ag-stall span { flex: 1; min-width: 160px; }
+.ag-stall button { font-size: 0.74rem; padding: 4px 10px; }
 .ag-composer {
   flex: none;
   display: flex;
@@ -10657,7 +10670,24 @@ select.ag-iv:focus {
   background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 4.5L6 8l3.5-3.5' stroke='%238b95a1' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 9px center / 10px;
 }
 select.ag-iv:hover { color: var(--text); border-color: var(--line-strong); }
-.ag-mrow .au-text { min-width: 120px; }
+.ag-mrow .au-text { min-width: 120px; gap: 1px; }
+.ag-role,
+.ag-role:focus {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  font-size: 0.74rem;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 1px 5px;
+  margin-left: -6px;
+  outline: none;
+}
+.ag-role::placeholder { color: var(--text-3); opacity: 0.8; }
+.ag-role:hover { border-color: var(--line); }
+.ag-role:focus { border-color: var(--line-strong); background: var(--panel); color: var(--text); }
 
 /* Agents: in-flight request on a button/select */
 .modal-agents .is-busy,

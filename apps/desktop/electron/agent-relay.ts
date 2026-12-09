@@ -5,6 +5,7 @@ import {
   buildAgentPrompt,
   normalizeInterval,
   normalizeRelayUrl,
+  normalizeRole,
   type RelayInterval,
 } from "./agent-relay-prompt";
 
@@ -34,6 +35,8 @@ export type RelayState = {
   url: string;
   /** Interval each agent's last copied setup prompt used (it lives in that agent's schedule). */
   intervals: Record<string, RelayInterval>;
+  /** What each agent can do, as the owner wrote it; the coordinator assigns work by it. */
+  roles: Record<string, string>;
   agents: RelayAgent[];
   rooms: RelayRoom[];
   /** Open jobs, plus ones finished in the last week. */
@@ -69,7 +72,7 @@ export type RoomJob = {
 
 export type RoomDetail = { room: RelayRoom; messages: RoomMessage[]; jobs: RoomJob[] };
 
-type Config = { url: string; keyEnc: string; intervals: Record<string, RelayInterval> };
+type Config = { url: string; keyEnc: string; intervals: Record<string, RelayInterval>; roles: Record<string, string> };
 
 const FAST_MS = 30_000;
 const SLOW_MS = 5 * 60_000;
@@ -127,7 +130,9 @@ export function createAgentRelayService(deps: Deps) {
           for (const [id, v] of Object.entries(raw.intervals ?? {})) intervals[id] = normalizeInterval(v);
           // The Pickle-only version kept one interval; it was Pickle's.
           if (raw.interval !== undefined && !intervals.pickle) intervals.pickle = normalizeInterval(raw.interval);
-          config = { url, keyEnc: String(raw.keyEnc), intervals };
+          const roles: Record<string, string> = {};
+          for (const [id, v] of Object.entries(raw.roles ?? {})) if (normalizeRole(v)) roles[id] = normalizeRole(v);
+          config = { url, keyEnc: String(raw.keyEnc), intervals, roles };
           key = k;
           if (f === legacyFile()) await save();
         }
@@ -148,6 +153,7 @@ export function createAgentRelayService(deps: Deps) {
       configured: !!config,
       url: config?.url ?? "",
       intervals: { ...(config?.intervals ?? {}) },
+      roles: { ...(config?.roles ?? {}) },
       agents,
       rooms,
       jobs,
@@ -254,7 +260,8 @@ export function createAgentRelayService(deps: Deps) {
       if (!url) throw new Error("invalid_url");
       if (!k) throw new Error("missing_key");
       await call("GET", "/api/state", undefined, { url, key: k });
-      config = { url, keyEnc: encrypt(k), intervals: config?.url === url ? config.intervals : {} };
+      const same = config?.url === url;
+      config = { url, keyEnc: encrypt(k), intervals: same ? config!.intervals : {}, roles: same ? config!.roles : {} };
       key = k;
       known = null;
       loaded = true;
@@ -284,11 +291,22 @@ export function createAgentRelayService(deps: Deps) {
     },
     async removeAgent(id: string): Promise<RelayState> {
       await call("DELETE", `/api/agents/${encodeURIComponent(id)}`);
-      if (config && id in config.intervals) {
+      if (config && (id in config.intervals || id in config.roles)) {
         delete config.intervals[id];
+        delete config.roles[id];
         await save();
       }
       return sync();
+    },
+    async setRole(id: string, role: string): Promise<RelayState> {
+      await load();
+      if (!config) throw new Error("not_configured");
+      const r = normalizeRole(role);
+      if (r) config.roles[id] = r;
+      else delete config.roles[id];
+      await save();
+      emit();
+      return state();
     },
     prompt,
     /** Start a room (roomId null) or add to one; one job per agent. */
@@ -328,6 +346,7 @@ export function createAgentRelayService(deps: Deps) {
       },
     },
     agents: async () => (await load(), agents),
+    role: (id: string) => config?.roles[id] ?? "",
     async removeRoom(id: string): Promise<RelayState> {
       await call("DELETE", `/api/rooms/${encodeURIComponent(id)}`);
       return sync();

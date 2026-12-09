@@ -17,6 +17,8 @@ import type {
   RoomDetail,
   RoomMessage,
 } from "../../electron/agent-relay";
+import { copyText } from "./clipboard.js";
+import { leadStall } from "./agent-stall.js";
 import { attachDrawerResize } from "./drawer-resize.js";
 import { escapeHtml } from "./html.js";
 import { icons } from "./icons.js";
@@ -31,6 +33,7 @@ type Api = Pick<
   | "agentsDisconnect"
   | "agentsAdd"
   | "agentsRemove"
+  | "agentsSetRole"
   | "agentsCopyPrompt"
   | "agentsSend"
   | "agentsRoom"
@@ -106,6 +109,8 @@ export function mountAgentsPane(deps: {
   /** New conversation goes to the coordinator instead of the picked agents. */
   let teamMode = false;
   let busy = false;
+  /** Re-checks the open team room when its coordinator would count as stalled. */
+  let stallTimer: ReturnType<typeof setTimeout> | null = null;
   const isTeamRoom = () => !!roomId && !!(detail?.room.team ?? state?.rooms.find((r) => r.id === roomId)?.team);
 
   stage.innerHTML = `<div class="ib-drawer-grip" data-ag-grip role="separator" aria-orientation="vertical" aria-label="${escapeHtml(t("ag.resize"))}"></div><div class="ib-stage" data-ag-body></div>`;
@@ -268,7 +273,7 @@ export function mountAgentsPane(deps: {
     if (!box || !state) return;
     // Keep what is being typed.
     const active = document.activeElement;
-    if (active instanceof HTMLInputElement && box.contains(active) && active.value) return;
+    if (active instanceof HTMLInputElement && box.contains(active) && (active.value || "role" in active.dataset)) return;
 
     if (!state.configured) {
       box.innerHTML = `
@@ -318,7 +323,7 @@ export function mountAgentsPane(deps: {
                 const sub = a.lastSeenAt ? t("ag.lastSeen", { time: stamp(a.lastSeenAt) }) : t("ag.waitingLong");
                 return `<li class="ag-mrow${a.lastSeenAt ? "" : " waiting"}" data-id="${escapeHtml(a.id)}" style="--ag:${agentColor(a.id)}">
                   <i class="ag-dot${seen ? " on" : ""}"></i>
-                  <span class="au-text"><span class="au-name">${escapeHtml(a.name)}</span><span class="au-sub">${escapeHtml(sub)}</span></span>
+                  <span class="au-text"><span class="au-name">${escapeHtml(a.name)}</span><input class="ag-role" data-role maxlength="200" value="${escapeHtml(state!.roles[a.id] ?? "")}" placeholder="${escapeHtml(t("ag.rolePlaceholder"))}" aria-label="${escapeHtml(t("ag.role"))}" spellcheck="false" /><span class="au-sub">${escapeHtml(sub)}</span></span>
                   <select class="ag-iv" data-iv title="${escapeHtml(t("ag.intervalTip"))}" aria-label="${escapeHtml(t("ag.intervalTip"))}">${INTERVALS.map(
                     (m) => `<option value="${m}"${m === iv ? " selected" : ""}>${escapeHtml(t("ag.minutes", { n: String(m) }))}</option>`
                   ).join("")}</select>
@@ -362,6 +367,14 @@ export function mountAgentsPane(deps: {
         void run(api.agentsCopyPrompt(id, m, false), sel).then((r) => {
           if (r !== null) showToast(t("ag.intervalCopied", { name: agentName(id), n: String(m) }), "info");
         });
+      });
+      const roleIn = li.querySelector<HTMLInputElement>("[data-role]")!;
+      roleIn.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing) roleIn.blur();
+      });
+      roleIn.addEventListener("change", () => {
+        // Not through run(): a quick local save shouldn't block the click that caused the blur.
+        api.agentsSetRole(id, roleIn.value).then(apply, (err) => showToast(errText(err), "error"));
       });
       li.addEventListener("click", (e) => {
         const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
@@ -462,6 +475,8 @@ export function mountAgentsPane(deps: {
   }
 
   function closeRoom(): void {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = null;
     roomId = null;
     detail = null;
     stage.classList.remove("open");
@@ -593,6 +608,26 @@ export function mountAgentsPane(deps: {
     </div>`;
   }
 
+  /** Warning + reopen button when the team room's coordinator has gone quiet. */
+  function stallNote(): string {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = null;
+    if (!detail || !detail.room.team) return "";
+    const stall = leadStall(detail.messages, detail.jobs);
+    if (!stall) return "";
+    const wait = stall.at - Date.now();
+    if (wait > 0) {
+      const id = detail.room.id;
+      stallTimer = setTimeout(() => {
+        stallTimer = null;
+        if (roomId === id) void loadRoom(id);
+      }, wait + 1_000);
+      return "";
+    }
+    return `<div class="ag-stall">${icons.alert(13)}<span>${escapeHtml(t(stall.kind === "start" ? "ag.stallStart" : "ag.stallIdle"))}</span>
+      <button type="button" class="ghost" data-act="lead">${escapeHtml(t("ag.reopenLead"))}</button></div>`;
+  }
+
   function renderThread(): void {
     const el = body.querySelector<HTMLElement>("[data-ag-thread]");
     if (!el) return;
@@ -625,6 +660,7 @@ export function mountAgentsPane(deps: {
             )}</span></div>`
         )
         .join("")}
+      ${stallNote()}
     </div>`;
     if (atBottom || !el.dataset.room || el.dataset.room !== roomId) el.scrollTop = el.scrollHeight;
     el.dataset.room = roomId;
@@ -686,7 +722,7 @@ export function mountAgentsPane(deps: {
       void run(api.agentsLead(roomId), btn).then((card) => card && deps.openLead(card));
     }
     else if (act === "settings") openModal(); else if (act === "copy" && msg) {
-      void navigator.clipboard.writeText(msg.text).then(() => showToast(t("ag.copiedText"), "info"));
+      void copyText(msg.text).then((ok) => showToast(t(ok ? "ag.copiedText" : "ag.copyFailed"), ok ? "info" : "error"));
     } else if (act === "forward" && msg) {
       const input = body.querySelector<HTMLTextAreaElement>("[data-ag-input]")!;
       const quoted = (msg.text.length > QUOTE_MAX ? `${msg.text.slice(0, QUOTE_MAX)}…` : msg.text)

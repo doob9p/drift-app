@@ -5,6 +5,7 @@ import {
   formatLeadEvents,
   normalizeInterval,
   normalizeRelayUrl,
+  normalizeRole,
   resolveAgent,
 } from "../electron/agent-relay-prompt";
 
@@ -83,11 +84,22 @@ describe("team coordinator helpers", () => {
   });
 
   it("builds a coordinator prompt that keeps approvals with the owner", () => {
-    const p = buildLeadPrompt("room1", "경쟁앱 리뷰 정리", ["피클", "Cue"]);
+    const p = buildLeadPrompt("room1", "경쟁앱 리뷰 정리", [{ name: "피클" }, { name: "Cue" }]);
     expect(p).toContain("방 ID: room1");
     expect(p).toContain("경쟁앱 리뷰 정리");
     expect(p).toContain("피클, Cue");
     expect(p).toContain("material");
     expect(p).toMatch(/승인은 절대 대신하지 말고/);
+  });
+
+  it("lists each agent's role in the coordinator prompt", () => {
+    const p = buildLeadPrompt("room1", "할 일", [{ name: "피클", role: "웹 검색·요약" }, { name: "Cue", role: "" }]);
+    expect(p).toContain("피클(웹 검색·요약), Cue");
+  });
+
+  it("normalizes roles", () => {
+    expect(normalizeRole("  웹 검색\n 요약  ")).toBe("웹 검색 요약");
+    expect(normalizeRole(42)).toBe("");
+    expect(normalizeRole("x".repeat(500))).toHaveLength(200);
   });
 });

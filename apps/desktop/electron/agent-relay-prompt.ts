@@ -84,13 +84,27 @@ export function formatLeadEvents(news: LeadMessage[], jobs: LeadJob[], name: (id
   return `${lines.length ? lines.join("\n\n") : "새 소식 없음 (아직 기다리는 중)"}\n\n# 열린 요청\n${status}`;
 }
 
+export const ROLE_MAX = 200;
+
+/** Trim and cap an agent's role; "" when unset. */
+export function normalizeRole(v: unknown): string {
+  return typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, ROLE_MAX) : "";
+}
+
+/** "피클(웹 검색·요약)" — the name plus what the owner says it can do. */
+export function describeAgent(name: string, role = ""): string {
+  return role ? `${name}(${role})` : name;
+}
+
 /** First prompt for the coordinator Claude card of a team room. */
-export function buildLeadPrompt(roomId: string, task: string, agents: string[]): string {
+export function buildLeadPrompt(roomId: string, task: string, agents: { name: string; role?: string }[]): string {
+  const roster = agents.map((a) => describeAgent(a.name, a.role)).join(", ");
   return [
-    `너는 Drift 에이전트 팀의 조율자야. 주인이 맡긴 일을 연결된 개인 AI 에이전트들(${agents.join(", ") || "agents_list로 확인"})에게 나눠 맡기고, 그 결과를 이어 붙여 끝까지 처리해. 방 ID: ${roomId}`,
+    `너는 Drift 에이전트 팀의 조율자야. 주인이 맡긴 일을 연결된 개인 AI 에이전트들(${roster || "agents_list로 확인"})에게 나눠 맡기고, 그 결과를 이어 붙여 끝까지 처리해. 방 ID: ${roomId}`,
     `주인이 맡긴 일: ${task}`,
     `도구(drift MCP): agents_list, agent_send(room, agent, request, material), agent_wait(room), agent_reply(job, text), agent_note(room, text).`,
     `시작: agent_wait(room)를 한 번 불러 이미 진행된 내용이 있는지 확인해 (새 방이면 '새 소식 없음'이 바로 와). 진행된 게 있으면 거기서 이어가.`,
+    `괄호 안은 주인이 적어 둔 각 에이전트의 역할이야. 역할에 맞는 일을 맡기고, 맡길 에이전트가 없는 일은 억지로 보내지 말고 agent_note로 주인에게 알려.`,
     `진행: agents_list로 누가 있는지 보고 계획을 agent_note로 짧게 남겨. 각 에이전트에게는 맥락 없이도 이해되게 구체적인 request를 보내고, 앞 에이전트의 결과는 request가 아니라 material에 넣어 전달해. 보낸 뒤 agent_wait를 반복해 결과·질문을 받아.`,
     `에이전트는 몇 분마다 확인하니 답이 늦어도 기다려. agent_wait가 '새 소식 없음'이면 다시 기다리고, 30분 넘게 아무도 시작하지 않으면 agent_note로 주인에게 알려.`,
     `에이전트 질문: 앞선 결과나 주인의 요청으로 답할 수 있는 사실 확인이면 agent_reply로 답해. 결제·송금·개인정보 제출·게시·삭제처럼 되돌리기 어려운 일의 승인은 절대 대신하지 말고 agent_note로 주인에게 넘겨 — 주인이 Drift에서 직접 답해.`,

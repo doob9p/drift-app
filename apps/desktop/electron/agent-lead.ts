@@ -1,5 +1,5 @@
 import type { AgentRelayService, RoomDetail, RoomMessage } from "./agent-relay";
-import { formatLeadEvents, resolveAgent } from "./agent-relay-prompt";
+import { describeAgent, formatLeadEvents, resolveAgent } from "./agent-relay-prompt";
 
 /**
  * MCP tools for the coordinator Claude card of a team room (agents_list,
@@ -46,7 +46,7 @@ export function createAgentLead(relay: AgentRelayService) {
           result: agents
             .map((a) => {
               const seen = a.lastSeenAt ? `checked in ${Math.round((now - a.lastSeenAt) / 60_000)} min ago` : "never checked in";
-              return `- ${a.name} (${seen})`;
+              return `- ${describeAgent(a.name, relay.role(a.id))} (${seen})`;
             })
             .join("\n"),
         };
