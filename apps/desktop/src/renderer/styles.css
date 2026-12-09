@@ -10584,6 +10584,11 @@ html.is-mac .update-bar {
   background: color-mix(in srgb, var(--ag) 18%, transparent);
 }
 .ag-chip-empty { font-size: 0.74rem; }
+.ag-chip-team { --ag: var(--accent); display: inline-flex; align-items: center; gap: 4px; }
+.ag-msg.lead .ag-bubble { background: transparent; }
+.ag-attach { font-size: 0.78rem; color: var(--text-3); }
+.ag-attach summary { cursor: pointer; }
+.ag-attach .msg-body { margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--line-strong); }
 .ag-input { resize: none; min-height: 64px; max-height: 40vh; }
 .ag-composer-row { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
 .ag-intro {
@@ -10653,3 +10658,28 @@ select.ag-iv:focus {
 }
 select.ag-iv:hover { color: var(--text); border-color: var(--line-strong); }
 .ag-mrow .au-text { min-width: 120px; }
+
+/* Agents: in-flight request on a button/select */
+.modal-agents .is-busy,
+.ag-composer .is-busy,
+.ag-reply .is-busy,
+#ag-rooms .is-busy {
+  cursor: wait;
+  opacity: 0.78;
+}
+.modal-agents button.is-busy,
+.ag-reply button.is-busy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.modal-agents .is-busy svg,
+.ag-composer .is-busy svg,
+.ag-reply .is-busy svg,
+#ag-rooms .is-busy svg {
+  animation: drift-spin 0.85s linear infinite;
+}
+.ag-composer .ag-input:read-only {
+  opacity: 0.6;
+}

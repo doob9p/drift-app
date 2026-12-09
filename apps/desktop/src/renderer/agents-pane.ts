@@ -5,9 +5,10 @@
  * (electron/agent-relay.ts) owns the relay connection and polling.
  *
  * Agents never talk to each other directly: "넘기기" quotes one agent's answer
- * into the composer for another, and the user sends it.
+ * into the composer for another, and the user sends it. In a team room a
+ * coordinator Claude card (electron/agent-lead.ts) does that routing instead.
  */
-import type { DesktopApi } from "../../electron/preload";
+import type { AgentLeadCard, DesktopApi } from "../../electron/preload";
 import type {
   JobStatus,
   RelayAgent,
@@ -33,6 +34,8 @@ type Api = Pick<
   | "agentsCopyPrompt"
   | "agentsSend"
   | "agentsRoom"
+  | "agentsTeam"
+  | "agentsLead"
   | "agentsReply"
   | "agentsRemoveRoom"
   | "onAgentsChanged"
@@ -46,6 +49,7 @@ const COLORS = ["#7cc4a3", "#e3a46b", "#8fa8ff", "#e88fb8", "#c9b86a", "#6fc3d9"
 /** An agent counts as connected if it checked in within this window. */
 const SEEN_MS = 2 * 60 * 60_000;
 const QUOTE_MAX = 3_000;
+const LEAD_COLOR = "var(--text-2)";
 
 function stamp(ms: number): string {
   const d = new Date(ms);
@@ -78,7 +82,7 @@ function roomStatus(statuses: JobStatus[]): JobStatus | null {
 function errText(err: unknown): string {
   const m =
     err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err);
-  const known = ["invalid_url", "missing_key", "unauthorized", "not_configured", "owner_key_not_set", "empty", "no_agents"];
+  const known = ["invalid_url", "missing_key", "unauthorized", "not_configured", "owner_key_not_set", "empty", "no_agents", "lead_limit"];
   return known.includes(m) ? t(`ag.err.${m}`) : m;
 }
 
@@ -89,6 +93,8 @@ export function mountAgentsPane(deps: {
   stage: HTMLElement;
   show: () => void;
   onBadge: (count: number) => void;
+  /** Open the coordinator Claude card of a team room on the board. */
+  openLead: (card: AgentLeadCard) => void;
 }): void {
   const { api, host, stage } = deps;
   let state: RelayState | null = null;
@@ -97,20 +103,46 @@ export function mountAgentsPane(deps: {
   let detail: RoomDetail | null = null;
   /** Agents the composer sends to. */
   const picked = new Set<string>();
+  /** New conversation goes to the coordinator instead of the picked agents. */
+  let teamMode = false;
   let busy = false;
+  const isTeamRoom = () => !!roomId && !!(detail?.room.team ?? state?.rooms.find((r) => r.id === roomId)?.team);
 
   stage.innerHTML = `<div class="ib-drawer-grip" data-ag-grip role="separator" aria-orientation="vertical" aria-label="${escapeHtml(t("ag.resize"))}"></div><div class="ib-stage" data-ag-body></div>`;
   const body = stage.querySelector<HTMLElement>("[data-ag-body]")!;
   attachDrawerResize(stage, stage.querySelector<HTMLElement>("[data-ag-grip]")!, "drift.agents.drawerWidth");
 
-  const agentName = (id: string) => state?.agents.find((a) => a.id === id)?.name ?? t("ag.removedAgent");
+  const agentName = (id: string) =>
+    id === "lead" ? t("ag.lead") : state?.agents.find((a) => a.id === id)?.name ?? t("ag.removedAgent");
   const agentColor = (id: string) => {
+    if (id === "lead") return LEAD_COLOR;
     const i = state?.agents.findIndex((a) => a.id === id) ?? -1;
     return i < 0 ? "var(--text-3)" : COLORS[i % COLORS.length];
   };
 
-  async function run<T>(p: Promise<T>): Promise<T | null> {
+  /** Spinner on the clicked control while its request is in flight; returns the undo. */
+  function markBusy(el: HTMLElement | null | undefined): () => void {
+    if (!el) return () => {};
+    const html = el.innerHTML;
+    el.classList.add("is-busy");
+    el.setAttribute("aria-busy", "true");
+    if (el instanceof HTMLButtonElement || el instanceof HTMLSelectElement) el.disabled = true;
+    if (el instanceof HTMLButtonElement) {
+      const svg = el.querySelector("svg");
+      if (svg) svg.outerHTML = icons.loading(svg.getAttribute("width") ? Number(svg.getAttribute("width")) : 13);
+      else el.insertAdjacentHTML("afterbegin", icons.loading(13));
+    }
+    return () => {
+      el.classList.remove("is-busy");
+      el.removeAttribute("aria-busy");
+      if (el instanceof HTMLButtonElement || el instanceof HTMLSelectElement) el.disabled = false;
+      if (el instanceof HTMLButtonElement) el.innerHTML = html;
+    };
+  }
+
+  async function run<T>(p: Promise<T>, el?: HTMLElement | null): Promise<T | null> {
     busy = true;
+    const done = markBusy(el);
     try {
       return await p;
     } catch (err) {
@@ -118,11 +150,12 @@ export function mountAgentsPane(deps: {
       return null;
     } finally {
       busy = false;
+      done();
     }
   }
 
-  async function copyPrompt(agentId: string, rotate: boolean, minutes?: number): Promise<void> {
-    if ((await run(api.agentsCopyPrompt(agentId, minutes, rotate))) !== null)
+  async function copyPrompt(agentId: string, rotate: boolean, minutes?: number, el?: HTMLElement | null): Promise<void> {
+    if ((await run(api.agentsCopyPrompt(agentId, minutes, rotate), el)) !== null)
       showToast(t(rotate ? "ag.rotated" : "ag.copied", { name: agentName(agentId) }), "info");
   }
 
@@ -255,7 +288,7 @@ export function mountAgentsPane(deps: {
         if (busy) return;
         const url = box.querySelector<HTMLInputElement>("#ag-url")!.value;
         const key = box.querySelector<HTMLInputElement>("#ag-key")!.value;
-        void run(api.agentsConnect(url, key)).then((s) => {
+        void run(api.agentsConnect(url, key), box.querySelector<HTMLElement>("#ag-setup [type=submit]")).then((s) => {
           if (!s) return;
           (document.activeElement as HTMLElement | null)?.blur();
           apply(s);
@@ -324,35 +357,40 @@ export function mountAgentsPane(deps: {
     box.querySelectorAll<HTMLElement>(".ag-mrow").forEach((li) => {
       const id = li.dataset.id!;
       li.querySelector<HTMLSelectElement>("[data-iv]")!.addEventListener("change", (e) => {
-        const m = Number((e.target as HTMLSelectElement).value);
-        void run(api.agentsCopyPrompt(id, m, false)).then((r) => {
+        const sel = e.target as HTMLSelectElement;
+        const m = Number(sel.value);
+        void run(api.agentsCopyPrompt(id, m, false), sel).then((r) => {
           if (r !== null) showToast(t("ag.intervalCopied", { name: agentName(id), n: String(m) }), "info");
         });
       });
       li.addEventListener("click", (e) => {
-        const act = (e.target as HTMLElement).closest<HTMLElement>("[data-act]")?.dataset.act;
-        if (act === "copy") void copyPrompt(id, false, Number(li.querySelector<HTMLSelectElement>("[data-iv]")!.value));
-        else if (act === "rotate" && confirm(t("ag.rotateConfirm", { name: agentName(id) }))) void copyPrompt(id, true);
+        const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
+        const act = btn?.dataset.act;
+        if (busy) return;
+        if (act === "copy") void copyPrompt(id, false, Number(li.querySelector<HTMLSelectElement>("[data-iv]")!.value), btn);
+        else if (act === "rotate" && confirm(t("ag.rotateConfirm", { name: agentName(id) }))) void copyPrompt(id, true, undefined, btn);
         else if (act === "remove" && confirm(t("ag.removeConfirm", { name: agentName(id) })))
-          void run(api.agentsRemove(id)).then((s) => s && apply(s));
+          void run(api.agentsRemove(id), btn).then((s) => s && apply(s));
       });
     });
     const nameIn = box.querySelector<HTMLInputElement>("#ag-name")!;
     const custom = box.querySelector<HTMLFormElement>("#ag-custom")!;
-    const add = (name: string) => {
+    const add = (name: string, el: HTMLElement | null) => {
       if (!name || busy) return;
-      void run(api.agentsAdd(name)).then(async (r) => {
+      void run(api.agentsAdd(name), el).then(async (r) => {
         if (!r) return;
         nameIn.value = "";
         (document.activeElement as HTMLElement | null)?.blur();
         apply(r.state);
-        await copyPrompt(r.id, false);
+        // apply() re-rendered the modal; spin the new agent's copy button.
+        const copyBtn = modal?.querySelector<HTMLElement>(`.ag-mrow[data-id="${CSS.escape(r.id)}"] [data-act="copy"]`);
+        await copyPrompt(r.id, false, undefined, copyBtn);
       });
     };
     box.querySelectorAll<HTMLElement>("[data-add]").forEach((btn) =>
       btn.addEventListener("click", () => {
         const name = btn.dataset.add!;
-        if (name) add(name);
+        if (name) add(name, btn);
         else {
           custom.classList.remove("hidden");
           nameIn.focus();
@@ -361,10 +399,11 @@ export function mountAgentsPane(deps: {
     );
     custom.addEventListener("submit", (e) => {
       e.preventDefault();
-      add(nameIn.value.trim());
+      add(nameIn.value.trim(), custom.querySelector<HTMLElement>("[type=submit]"));
     });
     box.querySelector("#ag-disconnect")!.addEventListener("click", () => {
-      if (confirm(t("ag.disconnectConfirm"))) void run(api.agentsDisconnect()).then((s) => s && apply(s));
+      if (!busy && confirm(t("ag.disconnectConfirm")))
+        void run(api.agentsDisconnect(), box.querySelector<HTMLElement>("#ag-disconnect")).then((s) => s && apply(s));
     });
   }
 
@@ -391,8 +430,8 @@ export function mountAgentsPane(deps: {
         else openRoom(r.id);
       } else if (act === "remove") {
         const live = jobs.some((j) => j.status !== "done");
-        if (!live || confirm(t("ag.removeChatConfirm")))
-          void run(api.agentsRemoveRoom(r.id)).then((s) => s && apply(s));
+        if (!busy && (!live || confirm(t("ag.removeChatConfirm"))))
+          void run(api.agentsRemoveRoom(r.id), (e.target as HTMLElement).closest<HTMLElement>("[data-act]")).then((s) => s && apply(s));
       }
     });
     return li;
@@ -446,6 +485,7 @@ export function mountAgentsPane(deps: {
     body.innerHTML = `
       <div class="ib-stage-bar">
         <span class="ag-title" data-ag-title></span>
+        <button type="button" class="icon ghost hidden" data-act="lead" title="${escapeHtml(t("ag.openLead"))}" aria-label="${escapeHtml(t("ag.openLead"))}">${icons.sparkles(14)}</button>
         <button type="button" class="icon ghost ib-close" data-act="close" title="${escapeHtml(t("ag.close"))}" aria-label="${escapeHtml(t("ag.close"))}">${icons.close(14)}</button>
       </div>
       <div class="ib-stage-scroll ag-thread" data-ag-thread></div>
@@ -471,21 +511,38 @@ export function mountAgentsPane(deps: {
   function renderTitle(): void {
     const el = body.querySelector<HTMLElement>("[data-ag-title]");
     if (el) el.textContent = roomId ? detail?.room.title ?? state?.rooms.find((r) => r.id === roomId)?.title ?? "" : t("ag.newChat");
+    body.querySelector<HTMLElement>('[data-act="lead"]')?.classList.toggle("hidden", !isTeamRoom());
   }
 
   function renderChips(): void {
     const el = body.querySelector<HTMLElement>("[data-ag-chips]");
+    const input = body.querySelector<HTMLTextAreaElement>("[data-ag-input]");
     if (!el || !state) return;
+    const team = roomId === "" ? teamMode : isTeamRoom();
+    if (input) input.placeholder = t(team ? "ag.teamPlaceholder" : "ag.placeholder");
     if (!state.agents.length) {
       el.innerHTML = `<button type="button" class="ghost ag-chip-empty" data-act="settings">${escapeHtml(t("ag.addFirst"))}</button>`;
       return;
     }
-    el.innerHTML = state.agents
-      .map(
-        (a) =>
-          `<button type="button" class="ag-chip${picked.has(a.id) ? " on" : ""}" data-chip="${escapeHtml(a.id)}" style="--ag:${agentColor(a.id)}" aria-pressed="${picked.has(a.id)}">${escapeHtml(a.name)}</button>`
-      )
-      .join("");
+    // In a team room the coordinator picks the agents.
+    if (isTeamRoom()) {
+      el.innerHTML = "";
+      return;
+    }
+    const teamChip =
+      roomId === ""
+        ? `<button type="button" class="ag-chip ag-chip-team${teamMode ? " on" : ""}" data-act="team" aria-pressed="${teamMode}" title="${escapeHtml(t("ag.teamTip"))}">${icons.sparkles(11)}${escapeHtml(t("ag.team"))}</button>`
+        : "";
+    el.innerHTML =
+      teamChip +
+      (teamMode && roomId === ""
+        ? ""
+        : state.agents
+            .map(
+              (a) =>
+                `<button type="button" class="ag-chip${picked.has(a.id) ? " on" : ""}" data-chip="${escapeHtml(a.id)}" style="--ag:${agentColor(a.id)}" aria-pressed="${picked.has(a.id)}">${escapeHtml(a.name)}</button>`
+            )
+            .join(""));
   }
 
   function bubble(m: RoomMessage, openQuestion: string | null): string {
@@ -494,11 +551,24 @@ export function mountAgentsPane(deps: {
       const label = m.kind === "answer" ? t("ag.answerTo", { to }) : to ? `→ ${to}` : "";
       return `<div class="ag-msg me">
         <div class="ag-bubble">${renderMarkdown(m.text)}</div>
-        <div class="ag-meta">${escapeHtml(label)} · ${escapeHtml(stamp(m.createdAt))}</div>
+        <div class="ag-meta">${escapeHtml([label, stamp(m.createdAt)].filter(Boolean).join(" · "))}</div>
+      </div>`;
+    }
+    if (m.author === "lead") {
+      const to = m.targets.map(agentName).join(", ");
+      const label = m.kind === "answer" ? t("ag.answerTo", { to }) : to ? `→ ${to}` : "";
+      const attach = m.attach
+        ? `<details class="ag-attach"><summary>${escapeHtml(t("ag.attach"))}</summary><div class="msg-body md">${renderMarkdown(m.attach)}</div></details>`
+        : "";
+      return `<div class="ag-msg agent lead" style="--ag:${LEAD_COLOR}">
+        <div class="ag-name">${escapeHtml(t("ag.lead"))}${label ? ` ${escapeHtml(label)}` : ""}<span>${escapeHtml(stamp(m.createdAt))}</span></div>
+        <div class="ag-bubble msg-body md">${renderMarkdown(m.text)}</div>
+        ${attach}
       </div>`;
     }
     const name = agentName(m.author);
-    const others = state!.agents.filter((a) => a.id !== m.author);
+    // In a team room the coordinator forwards; no manual forward buttons.
+    const others = isTeamRoom() ? [] : state!.agents.filter((a) => a.id !== m.author);
     const question = m.kind === "question";
     const replyBox =
       question && m.jobId && m.jobId === openQuestion
@@ -564,12 +634,21 @@ export function mountAgentsPane(deps: {
     const input = body.querySelector<HTMLTextAreaElement>("[data-ag-input]");
     const text = input?.value.trim();
     if (!input || !text || busy || roomId === null) return;
-    const agents = [...picked];
-    if (!agents.length) {
+    const team = roomId === "" ? teamMode : isTeamRoom();
+    const agents = team ? [] : [...picked];
+    if (!team && !agents.length) {
       showToast(t("ag.err.no_agents"), "error");
       return;
     }
-    const r = await run(api.agentsSend({ roomId: roomId || null, text, agents }));
+    const sendBtn = body.querySelector<HTMLElement>('[data-act="send"]');
+    input.readOnly = true;
+    const r = await run(
+      roomId === "" && team
+        ? api.agentsTeam(text).then((x) => (deps.openLead(x.lead), x))
+        : api.agentsSend({ roomId: roomId || null, text, agents }),
+      sendBtn
+    );
+    input.readOnly = false;
     if (!r) return;
     input.value = "";
     const wasNew = !roomId;
@@ -600,6 +679,12 @@ export function mountAgentsPane(deps: {
     const msg = detail?.messages.find((m) => m.id === btn.dataset.msg);
     if (act === "close") closeRoom();
     else if (act === "send") void send();
+    else if (act === "team") {
+      teamMode = !teamMode;
+      renderChips();
+    } else if (act === "lead" && roomId) {
+      void run(api.agentsLead(roomId), btn).then((card) => card && deps.openLead(card));
+    }
     else if (act === "settings") openModal(); else if (act === "copy" && msg) {
       void navigator.clipboard.writeText(msg.text).then(() => showToast(t("ag.copiedText"), "info"));
     } else if (act === "forward" && msg) {
@@ -619,8 +704,8 @@ export function mountAgentsPane(deps: {
       const jobId = btn.dataset.job!;
       const box = body.querySelector<HTMLTextAreaElement>(`[data-reply="${CSS.escape(jobId)}"]`);
       const text = box?.value.trim();
-      if (!text) return;
-      void run(api.agentsReply(jobId, text)).then((s) => {
+      if (!text || busy) return;
+      void run(api.agentsReply(jobId, text), btn).then((s) => {
         if (!s) return;
         if (box) box.value = "";
         apply(s);
