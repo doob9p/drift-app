@@ -265,7 +265,12 @@ export class FilePathLinkProvider implements ILinkProvider {
     let match: RegExpExecArray | null;
     while ((match = rex.exec(text))) {
       // Relative branch uses a capture group — prefer it when present.
-      const matched = (match[1] ? match[1] : match[0]).trim();
+      let matched = (match[1] ? match[1] : match[0]).trim();
+      // Korean particles glued to a path ("…request.md에") are not part of it.
+      const cjk = matched.search(/[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7A3]/);
+      if (cjk > 0 && new RegExp(String.raw`\.(?:${FILE_EXT})(?::\d+(?::\d+)?)?$`).test(matched.slice(0, cjk))) {
+        matched = matched.slice(0, cjk);
+      }
       if (!matched || /^https?:\/\//i.test(matched)) continue;
       // Skip if the match is only punctuation noise
       if (matched.length < 3) continue;

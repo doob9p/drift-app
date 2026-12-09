@@ -23,8 +23,8 @@ describe("normalizeLayout", () => {
   it("puts tabs missing from an older save back where they default to", () => {
     const l = normalizeLayout({ rail: ["sessions"], more: ["journal"] });
     expect(l.rail).toEqual(["sessions", "inbox", "projects", "files"]);
-    expect(l.more).toEqual(["journal", "flows", "automations", "meetings"]);
-    expect(new Set([...l.rail, ...l.more]).size).toBe(8);
+    expect(l.more).toEqual(["journal", "flows", "automations", "meetings", "agents"]);
+    expect(new Set([...l.rail, ...l.more]).size).toBe(9);
   });
 });
 
@@ -36,7 +36,7 @@ describe("moveTab", () => {
   it("moves from the rail into the popover at a position", () => {
     const l = moveTab(DEFAULT_LAYOUT, "inbox", "more", 1);
     expect(l.rail).not.toContain("inbox");
-    expect(l.more).toEqual(["flows", "inbox", "automations", "journal", "meetings"]);
+    expect(l.more).toEqual(["flows", "inbox", "automations", "journal", "meetings", "agents"]);
   });
   it("moves from the popover onto the rail", () => {
     const l = moveTab(DEFAULT_LAYOUT, "journal", "rail", 4);
@@ -46,6 +46,6 @@ describe("moveTab", () => {
   it("clamps an out-of-range index and never duplicates a tab", () => {
     const l = moveTab(DEFAULT_LAYOUT, "flows", "more", 99);
     expect(l.more.at(-1)).toBe("flows");
-    expect([...l.rail, ...l.more]).toHaveLength(8);
+    expect([...l.rail, ...l.more]).toHaveLength(9);
   });
 });

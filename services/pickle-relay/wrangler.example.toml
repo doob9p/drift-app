@@ -1,0 +1,9 @@
+name = "drift-pickle-relay"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "drift-pickle-relay"
+database_id = "__DATABASE_ID__"

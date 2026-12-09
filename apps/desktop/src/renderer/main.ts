@@ -55,6 +55,7 @@ import {
 import { mountPotomonTab, type PotomonTab } from "./potomon-tab.js";
 import { mountInboxPane, type InboxPane } from "./inbox-pane.js";
 import { mountAutomationsPane } from "./automations-pane.js";
+import { mountAgentsPane } from "./agents-pane.js";
 import { mountRailLayout, type RailController } from "./rail-layout.js";
 import { mountUpdateBar } from "./update-bar.js";
 import { createPotomonWindow } from "./potomon-float.js";
@@ -288,6 +289,7 @@ type NavId =
   | "files"
   | "flows"
   | "automations"
+  | "agents"
   | "inbox"
   | "meetings"
   | "journal"
@@ -369,6 +371,7 @@ app.innerHTML = `
             <button type="button" class="rail-btn rail-off" data-nav="automations" data-i18n-title="nav.automations" title="Automations" aria-label="Automations">${icons.schedule(17)}<span class="rail-btn-badge hidden" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn rail-off" data-nav="journal" data-i18n-title="nav.journal" title="Journal" aria-label="Journal">${icons.notebook(17)}</button>
             <button type="button" class="rail-btn rail-off" data-nav="meetings" data-i18n-title="nav.meetings" title="Meetings" aria-label="Meetings">${icons.mic(17)}</button>
+            <button type="button" class="rail-btn rail-off" data-nav="agents" data-i18n-title="nav.agents" title="Agents" aria-label="Agents">${icons.phone(17)}<span class="rail-btn-badge hidden" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn hidden" data-nav="potomon" id="rail-potomon" title="포켓몬 대전" aria-label="포켓몬 대전" hidden>${icons.gamepad(17)}<span class="rail-btn-badge hidden" id="rail-potomon-badge" aria-hidden="true">1</span></button>
           </div>
         </div>
@@ -542,6 +545,8 @@ app.innerHTML = `
 
         <section class="nav-view hidden" data-view="automations" id="automations-host"></section>
 
+        <section class="nav-view hidden" data-view="agents" id="agents-host"></section>
+
         <section class="nav-view hidden" data-view="journal">
           <div class="sidebar-tools journal-tools">
             <button class="primary" id="btn-new-journal">
@@ -667,6 +672,7 @@ app.innerHTML = `
           <div class="board-stage" id="board-stage"></div>
           <div class="potomon-stage hidden" id="potomon-stage"></div>
           <div class="inbox-stage hidden" id="inbox-stage"></div>
+          <div class="inbox-stage ag-stage hidden" id="agents-stage"></div>
           <div class="meeting-stage hidden" id="meeting-stage">
             <div class="meeting-stage-empty" id="meeting-stage-empty">
               <div class="meeting-stage-empty-ico">${icons.mic(28)}</div>
@@ -4084,6 +4090,15 @@ api.onAutomationOpenCard((req) => {
 });
 void api.automationsRendererReady();
 
+// 에이전트: 내 릴레이 서버를 거쳐 피클·Vooy·Cue 같은 개인 AI 에이전트와 대화한다.
+mountAgentsPane({
+  api,
+  host: document.getElementById("agents-host")!,
+  stage: document.getElementById("agents-stage")!,
+  show: () => setNav("agents"),
+  onBadge: (n) => rail?.setBadge("agents", n),
+});
+
 /** 도전 초대가 오면 게임 탭 레일에 빨간 뱃지. 수락·거절·만료·취소 시 지움. 탭은 자동 전환하지 않음. */
 function setPotomonInviteBadge(on: boolean): void {
   const badge = document.getElementById("rail-potomon-badge");
@@ -4338,6 +4353,7 @@ function setNav(id: NavId): void {
   els.boardStage.classList.toggle("hidden", meetings);
   els.meetingStage.classList.toggle("hidden", !meetings);
   document.getElementById("inbox-stage")?.classList.toggle("hidden", !inbox);
+  document.getElementById("agents-stage")?.classList.toggle("hidden", id !== "agents");
   const mainStage = document.getElementById("main-stage");
   mainStage?.classList.toggle("mode-meetings", meetings);
   inboxPane?.setActive(inbox);

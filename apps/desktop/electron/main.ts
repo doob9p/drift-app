@@ -74,6 +74,7 @@ import {
 } from "./journal-backup";
 import { runClaudePrint } from "./claude-print";
 import { createAutomationsService } from "./automations";
+import { createAgentRelayService } from "./agent-relay";
 import { registerJournalIpc } from "./journal-ipc";
 import { initAutoUpdater } from "./updater";
 import {
@@ -438,6 +439,50 @@ function registerAutomations(): void {
     return { ok: true };
   });
   powerMonitor.on("resume", () => setTimeout(() => void svc.check(), 3_000));
+  svc.start();
+}
+
+function registerAgentRelay(): void {
+  const svc = createAgentRelayService({
+    dataDir,
+    send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
+    notify: ({ title, body, roomId }) => {
+      if (!Notification.isSupported()) return;
+      const n = new Notification({ title, body });
+      n.on("click", () => {
+        const win = mainWindow;
+        if (!win || win.isDestroyed()) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        win.webContents.send("agents:focus", roomId);
+      });
+      n.show();
+    },
+  });
+  const str = (v: unknown) => String(v ?? "");
+  ipcMain.handle("agents:state", () => svc.state());
+  ipcMain.handle("agents:sync", () => svc.sync());
+  ipcMain.handle("agents:connect", (_e, url: string, key: string) => svc.connect(str(url), str(key)));
+  ipcMain.handle("agents:disconnect", () => svc.disconnect());
+  ipcMain.handle("agents:add", (_e, name: string) => svc.addAgent(str(name)));
+  ipcMain.handle("agents:remove", (_e, id: string) => svc.removeAgent(str(id)));
+  ipcMain.handle("agents:copy-prompt", async (_e, id: string, minutes?: number, rotate?: boolean) => {
+    const m = Number(minutes);
+    clipboard.writeText(await svc.prompt(str(id), rotate === true, Number.isFinite(m) && m > 0 ? m : undefined));
+    return { ok: true };
+  });
+  ipcMain.handle("agents:send", (_e, input: { roomId?: string | null; text?: string; agents?: unknown }) =>
+    svc.send({
+      roomId: input?.roomId ? str(input.roomId) : null,
+      text: str(input?.text),
+      agents: Array.isArray(input?.agents) ? input.agents.map(str) : [],
+    })
+  );
+  ipcMain.handle("agents:room", (_e, id: string) => svc.room(str(id)));
+  ipcMain.handle("agents:reply", (_e, jobId: string, text: string) => svc.reply(str(jobId), str(text)));
+  ipcMain.handle("agents:remove-room", (_e, id: string) => svc.removeRoom(str(id)));
+  powerMonitor.on("resume", () => setTimeout(() => void svc.sync(), 3_000));
   svc.start();
 }
 
@@ -3441,6 +3486,7 @@ app.whenReady().then(async () => {
     },
   });
   registerAutomations();
+  registerAgentRelay();
   registerPotomonIpc(
     ipcMain,
     createPotomonService({

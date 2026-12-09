@@ -273,6 +273,20 @@ export type DesktopApi = {
     cb: (req: import("./automations").AutomationCardRequest) => void
   ) => () => void;
   onAutomationFocus: (cb: (automationId: string) => void) => () => void;
+  agentsState: () => Promise<import("./agent-relay").RelayState>;
+  agentsSync: () => Promise<import("./agent-relay").RelayState>;
+  agentsConnect: (url: string, key: string) => Promise<import("./agent-relay").RelayState>;
+  agentsDisconnect: () => Promise<import("./agent-relay").RelayState>;
+  agentsAdd: (name: string) => Promise<{ id: string; state: import("./agent-relay").RelayState }>;
+  agentsRemove: (id: string) => Promise<import("./agent-relay").RelayState>;
+  /** minutes: interval to bake into the prompt (default: the agent's last one). */
+  agentsCopyPrompt: (id: string, minutes?: number, rotate?: boolean) => Promise<{ ok: true }>;
+  agentsSend: (input: { roomId: string | null; text: string; agents: string[] }) => Promise<{ roomId: string; state: import("./agent-relay").RelayState }>;
+  agentsRoom: (id: string) => Promise<import("./agent-relay").RoomDetail>;
+  agentsReply: (jobId: string, text: string) => Promise<import("./agent-relay").RelayState>;
+  agentsRemoveRoom: (id: string) => Promise<import("./agent-relay").RelayState>;
+  onAgentsChanged: (cb: (state: import("./agent-relay").RelayState) => void) => () => void;
+  onAgentsFocus: (cb: (roomId: string) => void) => () => void;
   listFlows: () => Promise<FlowDef[]>;
   getFlow: (id: string) => Promise<FlowDef | null>;
   upsertFlow: (input: {
@@ -1029,6 +1043,27 @@ const api: DesktopApi = {
     const listener = (_e: Electron.IpcRendererEvent, id: string) => cb(id);
     ipcRenderer.on("automations:focus", listener);
     return () => ipcRenderer.removeListener("automations:focus", listener);
+  },
+  agentsState: () => ipcRenderer.invoke("agents:state"),
+  agentsSync: () => ipcRenderer.invoke("agents:sync"),
+  agentsConnect: (url, key) => ipcRenderer.invoke("agents:connect", url, key),
+  agentsDisconnect: () => ipcRenderer.invoke("agents:disconnect"),
+  agentsAdd: (name) => ipcRenderer.invoke("agents:add", name),
+  agentsRemove: (id) => ipcRenderer.invoke("agents:remove", id),
+  agentsCopyPrompt: (id, minutes, rotate) => ipcRenderer.invoke("agents:copy-prompt", id, minutes, rotate === true),
+  agentsSend: (input) => ipcRenderer.invoke("agents:send", input),
+  agentsRoom: (id) => ipcRenderer.invoke("agents:room", id),
+  agentsReply: (jobId, text) => ipcRenderer.invoke("agents:reply", jobId, text),
+  agentsRemoveRoom: (id) => ipcRenderer.invoke("agents:remove-room", id),
+  onAgentsChanged: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, state: import("./agent-relay").RelayState) => cb(state);
+    ipcRenderer.on("agents:changed", listener);
+    return () => ipcRenderer.removeListener("agents:changed", listener);
+  },
+  onAgentsFocus: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, roomId: string) => cb(roomId);
+    ipcRenderer.on("agents:focus", listener);
+    return () => ipcRenderer.removeListener("agents:focus", listener);
   },
   listFlows: () => ipcRenderer.invoke("flows:list"),
   getFlow: (id) => ipcRenderer.invoke("flows:get", id),

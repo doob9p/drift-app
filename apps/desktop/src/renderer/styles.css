@@ -10497,3 +10497,159 @@ html.is-mac .update-bar {
   40% { transform: translateY(-5px); }
   100% { transform: translateY(0); }
 }
+
+/* 에이전트 tab */
+.pk-field { display: flex; align-items: center; gap: 8px; font-size: 0.74rem; color: var(--text-2); }
+.pk-field span { flex: none; }
+.pk-danger { color: var(--danger); }
+.pk-error {
+  font-size: 0.7rem;
+  color: var(--danger);
+  padding: 0 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pk-error:empty { display: none; }
+.pk-send { display: inline-flex; align-items: center; gap: 5px; }
+.pk-item.active .au-main { background: var(--hover); }
+#ag-rooms { flex: 1; min-height: 0; overflow-y: auto; }
+.ag-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ag);
+}
+.ag-dot.on { background: var(--ag); }
+.ag-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; }
+.ag-thread { padding: 20px 24px; }
+.ag-msgs { display: flex; flex-direction: column; gap: 14px; max-width: 780px; }
+.ag-msg { display: flex; flex-direction: column; gap: 4px; max-width: 88%; }
+.ag-msg.me { align-self: flex-end; align-items: flex-end; }
+.ag-msg.me .ag-bubble {
+  background: var(--accent-soft);
+  border-radius: 12px 12px 4px 12px;
+  padding: 8px 12px;
+}
+.ag-msg.agent { align-self: flex-start; }
+.ag-msg.agent .ag-bubble {
+  border-left: 3px solid var(--ag);
+  background: var(--panel-2);
+  border-radius: 4px 12px 12px 12px;
+  padding: 8px 12px;
+}
+.ag-msg.question .ag-bubble { border-left-color: var(--warn); }
+.ag-bubble { font-size: 0.86rem; overflow-wrap: anywhere; user-select: text; }
+.ag-bubble > :first-child { margin-top: 0; }
+.ag-bubble > :last-child { margin-bottom: 0; }
+.ag-name { font-size: 0.74rem; font-weight: 600; color: var(--ag); display: flex; gap: 8px; align-items: baseline; }
+.ag-name span, .ag-meta { font-size: 0.68rem; font-weight: 400; color: var(--text-3); }
+.ag-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ag-fwd {
+  font-size: 0.7rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--ag) 50%, transparent);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.ag-fwd:hover { color: var(--text); background: color-mix(in srgb, var(--ag) 16%, transparent); }
+.ag-reply { display: flex; flex-direction: column; gap: 6px; min-width: 280px; }
+.ag-reply .primary { align-self: flex-end; }
+.ag-status { display: flex; align-items: center; gap: 6px; font-size: 0.74rem; color: var(--text-3); }
+.ag-status span:last-child { color: var(--ag); }
+.ag-composer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--line);
+}
+.ag-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ag-chip {
+  font-size: 0.74rem;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.ag-chip.on {
+  color: var(--text);
+  border-color: var(--ag);
+  background: color-mix(in srgb, var(--ag) 18%, transparent);
+}
+.ag-chip-empty { font-size: 0.74rem; }
+.ag-input { resize: none; min-height: 64px; max-height: 40vh; }
+.ag-composer-row { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.ag-intro {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 2.5rem 1rem;
+  color: var(--text-3);
+}
+.ag-strip { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 0.6rem 0.5rem; }
+.ag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.ag-pill:hover { background: var(--hover); color: var(--text); }
+.ag-pill .ag-dot { width: 7px; height: 7px; }
+.ag-pill-gear { color: var(--text-3); }
+.modal.modal-agents { width: min(520px, calc(100vw - 2rem)); max-height: calc(100vh - 3rem); overflow-y: auto; }
+.ag-mlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.ag-mrow { display: flex; align-items: center; gap: 10px; padding: 8px 6px 8px 10px; border-radius: 10px; background: var(--panel-2); }
+.ag-mrow .au-text { flex: 1; }
+.ag-mrow.waiting .au-sub { color: var(--warn); white-space: normal; }
+.ag-copy { display: inline-flex; align-items: center; gap: 5px; font-size: 0.74rem; padding: 4px 9px; flex: none; }
+.ag-subtle { color: var(--text-3); opacity: 0.7; }
+.ag-subtle:hover { opacity: 1; }
+.ag-section { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.ag-relay { display: flex; align-items: center; gap: 8px; font-size: 0.74rem; }
+.ag-relay code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--text-2);
+}
+.ag-relay .pk-danger { font-size: 0.74rem; padding: 4px 8px; }
+.ag-add { display: flex; flex-wrap: wrap; gap: 6px; }
+.ag-add-btn { color: var(--text-2); border-style: dashed; padding: 3px 10px; }
+.ag-custom { display: flex; gap: 6px; }
+.ag-custom.hidden { display: none; }
+.ag-custom input { flex: 1; min-width: 0; }
+.modal .ag-relay button.pk-danger { color: var(--danger); }
+.ag-mrow .primary.ag-copy { padding: 5px 10px; }
+select.ag-iv,
+select.ag-iv:focus {
+  flex: none;
+  width: auto;
+  appearance: none;
+  -webkit-appearance: none;
+  font-size: 0.72rem;
+  color: var(--text-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 26px 3px 11px;
+  cursor: pointer;
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 4.5L6 8l3.5-3.5' stroke='%238b95a1' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 9px center / 10px;
+}
+select.ag-iv:hover { color: var(--text); border-color: var(--line-strong); }
+.ag-mrow .au-text { min-width: 120px; }

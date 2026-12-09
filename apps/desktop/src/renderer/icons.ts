@@ -2,6 +2,8 @@ import type { IconNode } from "lucide";
 import {
   Bot,
   Gamepad2,
+  Smartphone,
+  KeyRound,
   Check,
   Copy,
   ChevronDown,
@@ -183,6 +185,8 @@ export const icons = {
   schedule: (size = 14) => lucideSvg(CalendarClock, { size }),
   flow: (size = 14) => lucideSvg(Workflow, { size }),
   gamepad: (size = 14) => lucideSvg(Gamepad2, { size }),
+  phone: (size = 14) => lucideSvg(Smartphone, { size }),
+  key: (size = 14) => lucideSvg(KeyRound, { size }),
   upload: (size = 14) => lucideSvg(Upload, { size }),
   checkCircle: (size = 14) => lucideSvg(CircleCheck, { size }),
   alert: (size = 14) => lucideSvg(TriangleAlert, { size }),

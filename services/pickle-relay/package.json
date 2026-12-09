@@ -1,0 +1,14 @@
+{
+  "name": "drift-pickle-relay",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker that relays Drift requests to Pickle and results back",
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "wrangler": "4.165.0"
+  }
+}

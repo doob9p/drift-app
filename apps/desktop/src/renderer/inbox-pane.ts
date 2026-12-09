@@ -1,5 +1,6 @@
 // 수신함 화면: 왼쪽 목록(nav-view) + 가운데 미리보기(inbox-stage) + 보내기 창 + 설정 › 수신함.
 // 데이터·서버는 electron/inbox/service.ts 가 맡고, 여기서는 그리기와 사용자 동작만 한다.
+import { attachDrawerResize } from "./drawer-resize.js";
 import "./inbox.css";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
@@ -141,36 +142,11 @@ export function mountInboxPane(opts: {
   opts.stageHost.setAttribute("aria-label", "수신함 미리보기");
 
   // ── 보드 위 창: 열기·닫기, 너비 조절, 넣을 카드 강조 ──
-  const W_KEY = "drift.inbox.drawerWidth";
-  try { const w = Number(localStorage.getItem(W_KEY)); if (w >= 380) opts.stageHost.style.width = `${w}px`; } catch { /* 저장소 없음 */ }
-  const grip = opts.stageHost.querySelector("[data-ib-grip]") as HTMLElement;
-  grip.addEventListener("pointerdown", (ev) => {
-    if (ev.button !== 0) return;
-    ev.preventDefault();
-    grip.setPointerCapture(ev.pointerId);
-    const parent = opts.stageHost.parentElement!.getBoundingClientRect();
-    const move = (e: PointerEvent) => {
-      // pointerup을 놓친 경우(창 밖에서 뗌 등) 버튼이 안 눌려 있으면 끝낸다
-      if ((e.buttons & 1) === 0) { end(); return; }
-      const w = Math.round(Math.max(380, Math.min(parent.width - 120, parent.right - e.clientX)));
-      opts.stageHost.style.width = `${w}px`;
-    };
-    let done = false;
-    const end = () => {
-      if (done) return;
-      done = true;
-      grip.removeEventListener("pointermove", move);
-      grip.removeEventListener("pointerup", end);
-      grip.removeEventListener("pointercancel", end);
-      grip.removeEventListener("lostpointercapture", end);
-      if (grip.hasPointerCapture(ev.pointerId)) grip.releasePointerCapture(ev.pointerId);
-      try { localStorage.setItem(W_KEY, String(parseInt(opts.stageHost.style.width, 10))); } catch { /* 저장소 없음 */ }
-    };
-    grip.addEventListener("pointermove", move);
-    grip.addEventListener("pointerup", end);
-    grip.addEventListener("pointercancel", end);
-    grip.addEventListener("lostpointercapture", end);
-  });
+  attachDrawerResize(
+    opts.stageHost,
+    opts.stageHost.querySelector("[data-ib-grip]") as HTMLElement,
+    "drift.inbox.drawerWidth"
+  );
   function markTarget(cardId: string | null) {
     document.querySelectorAll(".board-card.is-ib-target").forEach((el) => el.classList.remove("is-ib-target"));
     if (cardId && active && open) document.querySelector(`.board-card[data-card-id="${CSS.escape(cardId)}"]`)?.classList.add("is-ib-target");
