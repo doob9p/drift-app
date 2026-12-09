@@ -127,6 +127,9 @@ import {
   removeWorktree,
   resolveGitRoot,
 } from "./claude-projects";
+import { readGitGraph } from "./git-graph";
+import { findCommitSession, readCommit, readFileDiff } from "./git-commit";
+import { readBranchPrs } from "./git-prs";
 import { createPotomonService, registerPotomonIpc } from "./potomon/service";
 import { createInboxService, registerInboxIpc, type InboxService } from "./inbox/service";
 import { registerHandoffIpc } from "./handoff";
@@ -2303,6 +2306,50 @@ function registerIpc(): void {
         : [...claudeSessions.values()].map((s) => s.cwd);
       const folders = await listClaudeProjectFolders(extra);
       return { folders };
+    }
+  );
+
+  ipcMain.handle(
+    "git:graph",
+    async (_e, payload?: { repo?: unknown; scope?: unknown; limit?: unknown }) => {
+      const repo = typeof payload?.repo === "string" ? payload.repo : "";
+      if (!repo) return { error: "Repository path is required" };
+      const scope = payload?.scope === "all" ? "all" : "main";
+      const limit =
+        typeof payload?.limit === "number" && payload.limit > 0
+          ? Math.min(Math.floor(payload.limit), 5000)
+          : 400;
+      return readGitGraph(repo, scope, limit);
+    }
+  );
+
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  ipcMain.handle("git:prs", async (_e, p?: { repo?: unknown; force?: unknown }) => {
+    if (!str(p?.repo)) return null;
+    return readBranchPrs(str(p?.repo), { force: p?.force === true });
+  });
+  ipcMain.handle("git:commit", async (_e, p?: { repo?: unknown; hash?: unknown }) => {
+    if (!str(p?.repo) || !str(p?.hash)) return { error: "Repository and commit are required" };
+    return readCommit(str(p?.repo), str(p?.hash));
+  });
+  ipcMain.handle(
+    "git:file-diff",
+    async (_e, p?: { repo?: unknown; hash?: unknown; path?: unknown; oldPath?: unknown }) => {
+      if (!str(p?.repo) || !str(p?.hash) || !str(p?.path)) return { error: "Missing file" };
+      return readFileDiff(str(p?.repo), str(p?.hash), str(p?.path), str(p?.oldPath) || undefined);
+    }
+  );
+  ipcMain.handle(
+    "git:commit-session",
+    async (_e, p?: { hash?: unknown; subject?: unknown; at?: unknown; paths?: unknown }) => {
+      const paths = Array.isArray(p?.paths) ? p!.paths!.filter((x): x is string => typeof x === "string") : [];
+      if (!str(p?.hash) || !paths.length) return null;
+      return findCommitSession({
+        hash: str(p?.hash),
+        subject: str(p?.subject),
+        at: typeof p?.at === "number" ? p.at : 0,
+        paths,
+      });
     }
   );
 

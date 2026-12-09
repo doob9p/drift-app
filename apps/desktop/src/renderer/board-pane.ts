@@ -462,6 +462,10 @@ export type BoardPane = {
     >
   ) => void;
   setClaudeAgentStatus: (cardId: string, status: ClaudeAgentStatus) => void;
+  /** Branch and git status marks in a Claude card's header (null clears them). */
+  setClaudeGit: (cardId: string, marks: Array<{ text: string; tone: string; title: string }> | null) => void;
+  /** Outline these cards (e.g. while their branch is hovered in the Git drawer). */
+  highlightCards: (cardIds: string[]) => void;
   setClaudeUsage: (cardId: string, usage: ClaudeUsageSnapshot) => void;
   setClaudePermissionMode: (
     cardId: string,
@@ -3609,6 +3613,7 @@ export function createBoardPane(
         <span class="board-card-ico board-card-ico-claude" aria-hidden="true">${icons.bot(13)}</span>
         <span class="board-card-title"></span>
         <span class="board-card-cwd" data-claude-cwd></span>
+        <span class="board-card-git" data-claude-git></span>
         <button type="button" class="claude-conflict-chip is-hidden" data-claude-conflict aria-haspopup="menu">${icons.alert(11)}<span data-claude-conflict-count></span></button>
         <span class="claude-usage" data-claude-usage role="button" aria-haspopup="dialog" aria-live="polite"></span>
         <span class="board-card-status is-hidden" data-claude-status data-status="idle"></span>
@@ -5960,6 +5965,27 @@ export function createBoardPane(
       }
       markMinimapDirty();
       schedulePersist();
+    },
+    setClaudeGit(cardId, marks) {
+      const box = cardEls.get(cardId)?.querySelector<HTMLElement>("[data-claude-git]");
+      if (!box) return;
+      const key = JSON.stringify(marks ?? []);
+      if (box.dataset.key === key) return;
+      box.dataset.key = key;
+      box.replaceChildren(
+        ...(marks ?? []).map((m) => {
+          const span = document.createElement("span");
+          span.className = `board-card-git-mark tone-${m.tone}`;
+          span.textContent = m.text;
+          span.title = m.title;
+          if (m.text !== m.title) span.setAttribute("aria-label", m.title);
+          return span;
+        })
+      );
+    },
+    highlightCards(cardIds) {
+      const on = new Set(cardIds);
+      for (const [id, el] of cardEls) el.classList.toggle("is-git-hover", on.has(id));
     },
     setClaudeAgentStatus(cardId, status) {
       const card = cards.find(

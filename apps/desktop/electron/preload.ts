@@ -86,10 +86,42 @@ export type DesktopApi = {
       changes?: number;
       ahead?: number;
       behind?: number;
+      upstream?: boolean;
+      detachedAt?: string;
+      op?: {
+        kind: "rebase" | "merge" | "cherry-pick" | "revert";
+        step?: number;
+        total?: number;
+      };
       trusted?: boolean;
       listedInClaude?: boolean;
     }>;
   }>;
+  readGitGraph: (input: {
+    repo: string;
+    scope: "main" | "all";
+    limit?: number;
+  }) => Promise<import("./git-graph").GitGraph | { error: string }>;
+  readGitPrs: (input: {
+    repo: string;
+    force?: boolean;
+  }) => Promise<Record<string, import("./git-prs").BranchPr> | null>;
+  readGitCommit: (input: {
+    repo: string;
+    hash: string;
+  }) => Promise<import("./git-commit").CommitDetail | { error: string }>;
+  readGitFileDiff: (input: {
+    repo: string;
+    hash: string;
+    path: string;
+    oldPath?: string;
+  }) => Promise<{ diff: string; truncated: boolean } | { error: string }>;
+  findGitCommitSession: (input: {
+    hash: string;
+    subject: string;
+    at: number;
+    paths: string[];
+  }) => Promise<import("./git-commit").CommitSession | null>;
   listClaudeTranscripts: () => Promise<{
     sessions: Array<{
       id: string;
@@ -912,6 +944,11 @@ const api: DesktopApi = {
     ipcRenderer.invoke("claude:update-session", input),
   listClaudeProjects: (input) =>
     ipcRenderer.invoke("claude:list-projects", input ?? {}),
+  readGitGraph: (input) => ipcRenderer.invoke("git:graph", input),
+  readGitCommit: (input) => ipcRenderer.invoke("git:commit", input),
+  readGitPrs: (input) => ipcRenderer.invoke("git:prs", input),
+  readGitFileDiff: (input) => ipcRenderer.invoke("git:file-diff", input),
+  findGitCommitSession: (input) => ipcRenderer.invoke("git:commit-session", input),
   listClaudeTranscripts: () => ipcRenderer.invoke("claude:list-transcripts"),
   deleteClaudeTranscript: (sessionId) =>
     ipcRenderer.invoke("claude:delete-transcript", sessionId),

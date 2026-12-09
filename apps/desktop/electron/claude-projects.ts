@@ -25,9 +25,30 @@ export type ClaudeProjectFolder = {
   changes?: number;
   ahead?: number;
   behind?: number;
+  /** The branch tracks a remote branch (ahead/behind are relative to it). */
+  upstream?: boolean;
+  /** Short commit id when HEAD is detached. */
+  detachedAt?: string;
+  /** A rebase / merge / cherry-pick / revert left in progress in this worktree. */
+  op?: GitOp;
   trusted?: boolean;
   /** Present in ~/.claude.json — can be removed from the list. */
   listedInClaude?: boolean;
+};
+
+export type GitOp = {
+  kind: "rebase" | "merge" | "cherry-pick" | "revert";
+  step?: number;
+  total?: number;
+};
+
+export type GitStatusSummary = {
+  changes: number;
+  head: string | null;
+  oid: string | null;
+  upstream: boolean;
+  ahead?: number;
+  behind?: number;
 };
 
 export type ClaudeTranscriptSession = {
@@ -90,27 +111,65 @@ function parsePorcelainWorktrees(
   return results;
 }
 
+/** Parse `git status --porcelain=v2 --branch` output. */
+export function parseStatusV2(out: string): GitStatusSummary {
+  const ab = out.match(/^# branch\.ab \+(\d+) -(\d+)$/m);
+  const oid = out.match(/^# branch\.oid (\S+)$/m)?.[1] ?? null;
+  return {
+    changes: out.split("\n").filter((l) => l && !l.startsWith("#")).length,
+    head: out.match(/^# branch\.head (.+)$/m)?.[1] ?? null,
+    oid: oid && oid !== "(initial)" ? oid : null,
+    upstream: /^# branch\.upstream /m.test(out),
+    ...(ab ? { ahead: Number(ab[1]), behind: Number(ab[2]) } : {}),
+  };
+}
+
+function readNum(file: string): number | undefined {
+  try {
+    const n = Number(readFileSync(file, "utf8").trim());
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Detect an operation left in progress, from the worktree's own git dir. */
+export function readGitOp(gitDir: string): GitOp | undefined {
+  const at = (name: string) => path.join(gitDir, name);
+  for (const dir of ["rebase-merge", "rebase-apply"]) {
+    if (!existsSync(at(dir))) continue;
+    const merge = dir === "rebase-merge";
+    const step = readNum(path.join(at(dir), merge ? "msgnum" : "next"));
+    const total = readNum(path.join(at(dir), merge ? "end" : "last"));
+    // rebase-apply also backs `git am`; only call it a rebase when it is one.
+    if (!merge && !existsSync(path.join(at(dir), "rebasing"))) continue;
+    return { kind: "rebase", ...(step && total ? { step, total } : {}) };
+  }
+  if (existsSync(at("MERGE_HEAD"))) return { kind: "merge" };
+  if (existsSync(at("CHERRY_PICK_HEAD"))) return { kind: "cherry-pick" };
+  if (existsSync(at("REVERT_HEAD"))) return { kind: "revert" };
+  return undefined;
+}
+
 async function attachGitMeta(folder: ClaudeProjectFolder): Promise<void> {
-  const out = await git(folder.path, [
-    "status",
-    "--porcelain=v2",
-    "--branch",
+  const [out, gitDir] = await Promise.all([
+    git(folder.path, ["status", "--porcelain=v2", "--branch"]),
+    git(folder.path, ["rev-parse", "--absolute-git-dir"]),
   ]);
   if (out == null) return;
-  const ab = out.match(/^# branch\.ab \+(\d+) -(\d+)$/m);
-  folder.changes = out
-    .split("\n")
-    .filter((l) => l && !l.startsWith("#")).length;
-  if (ab) {
-    folder.ahead = Number(ab[1]);
-    folder.behind = Number(ab[2]);
+  const st = parseStatusV2(out);
+  folder.changes = st.changes;
+  folder.upstream = st.upstream;
+  if (st.ahead != null) folder.ahead = st.ahead;
+  if (st.behind != null) folder.behind = st.behind;
+  if (st.head === "(detached)") {
+    folder.branch = "(detached)";
+    if (st.oid) folder.detachedAt = st.oid.slice(0, 7);
+  } else if (st.head && !folder.branch) {
+    folder.branch = st.head;
   }
-  const head = out.match(/^# branch\.head (.+)$/m)?.[1];
-  if (head && head !== "(detached)" && !folder.branch) {
-    folder.branch = head;
-  } else if (head === "(detached)") {
-    folder.branch = folder.branch ?? "(detached)";
-  }
+  const op = gitDir?.trim() ? readGitOp(gitDir.trim()) : undefined;
+  if (op) folder.op = op;
 }
 
 function readClaudeJsonProjects(): Array<{
@@ -186,16 +245,11 @@ export async function listClaudeProjectFolders(
   }
 
   // For every path that is (or is inside) a git repo, expand worktrees from the root.
-  const roots = new Set<string>();
-  for (const folder of [...seen.values()]) {
-    const root = await resolveGitRoot(folder.path);
-    if (root) roots.add(normPath(root));
-  }
-
-  // Re-key by resolved root path string
   const rootPaths: string[] = [];
-  for (const folder of [...seen.values()]) {
-    const root = await resolveGitRoot(folder.path);
+  const resolved = await Promise.all(
+    [...seen.values()].map((folder) => resolveGitRoot(folder.path))
+  );
+  for (const root of resolved) {
     if (root && !rootPaths.some((r) => normPath(r) === normPath(root))) {
       rootPaths.push(root);
     }

@@ -12,9 +12,89 @@ export type ProjectFolder = {
   changes?: number;
   ahead?: number;
   behind?: number;
+  upstream?: boolean;
+  detachedAt?: string;
+  op?: {
+    kind: "rebase" | "merge" | "cherry-pick" | "revert";
+    step?: number;
+    total?: number;
+  };
   trusted?: boolean;
   listedInClaude?: boolean;
 };
+
+/** One mark in a row's git status line. */
+export type GitMark = {
+  text: string;
+  tone: "plain" | "ok" | "warn" | "pull";
+  title: string;
+};
+
+/**
+ * Turn a folder's git state into the small marks shown under its name:
+ * branch, in-progress operation, ↑ahead ↓behind, ●changes, ✓ in sync.
+ */
+/** The folder a path belongs to: itself, or the deepest listed folder containing it. */
+export function folderFor(cwd: string, folders: ProjectFolder[]): ProjectFolder | undefined {
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const target = norm(cwd);
+  let best: ProjectFolder | undefined;
+  for (const f of folders) {
+    const p = norm(f.path);
+    if (target !== p && !target.startsWith(`${p}/`)) continue;
+    if (!best || p.length > norm(best.path).length) best = f;
+  }
+  return best;
+}
+
+export function gitMarks(f: ProjectFolder, label: string): GitMark[] {
+  const marks: GitMark[] = [];
+  if (f.branch === "(detached)") {
+    marks.push({
+      text: f.detachedAt || "HEAD",
+      tone: "warn",
+      title: t("projects.git.detached"),
+    });
+  } else if (f.branch && f.branch !== label) {
+    marks.push({ text: f.branch, tone: "plain", title: f.branch });
+  }
+  if (f.op) {
+    const steps = f.op.step && f.op.total ? ` ${f.op.step}/${f.op.total}` : "";
+    marks.push({
+      text: `${f.op.kind}${steps}`,
+      tone: "warn",
+      title: t("projects.git.op"),
+    });
+  }
+  const ahead = f.ahead ?? 0;
+  const behind = f.behind ?? 0;
+  const diverged = ahead > 0 && behind > 0;
+  if (ahead) {
+    marks.push({
+      text: `↑${ahead}`,
+      tone: diverged ? "warn" : "plain",
+      title: t("projects.git.ahead", { n: String(ahead) }),
+    });
+  }
+  if (behind) {
+    marks.push({
+      text: `↓${behind}`,
+      tone: diverged ? "warn" : "pull",
+      title: t("projects.git.behind", { n: String(behind) }),
+    });
+  }
+  if (f.changes) {
+    marks.push({
+      text: `●${f.changes}`,
+      tone: "warn",
+      title: t("projects.git.changes", { n: String(f.changes) }),
+    });
+  }
+  if (f.upstream && !ahead && !behind && !f.changes && !f.op) {
+    marks.push({ text: "✓", tone: "ok", title: t("projects.git.synced") });
+  }
+  return marks;
+}
 
 export type BoardClaudeRef = {
   cardId: string;
@@ -75,6 +155,10 @@ export type ProjectsRailHandlers = {
   openClaudeNew?: () => void | Promise<void>;
   /** Show MCP servers Claude would load in this folder (null = user scope). */
   openMcp?: (cwd: string | null) => void;
+  /** Open the Git drawer on this folder's repository. */
+  openGit?: (cwd: string) => void;
+  /** Folders (with git state) were re-read. */
+  onFoldersChange?: (folders: ProjectFolder[]) => void;
   pickDirectory: () => Promise<string | null>;
   showToast: (
     message: string,
@@ -179,24 +263,43 @@ export function createProjectsRail(
     return handlers.getBoardClaudeCards().filter((c) => samePath(c.cwd, p));
   }
 
-  function scheduleRefresh(): void {
+  function scheduleRefresh(delayMs = 200): void {
     if (refreshTimer) return;
     refreshTimer = window.setTimeout(() => {
       refreshTimer = 0;
       void refresh();
-    }, 200);
+    }, delayMs);
   }
+
+  let refreshing: Promise<void> | null = null;
+  let refreshAgain = false;
 
   async function refresh(): Promise<void> {
     if (!railEl) return;
-    const extra = handlers.getBoardClaudeCards().map((c) => c.cwd);
-    try {
-      const res = await api.listClaudeProjects({ extraCwds: extra });
-      folders = res.folders || [];
-    } catch {
-      folders = [];
+    // One git sweep at a time; a request during a sweep runs once after it.
+    if (refreshing) {
+      refreshAgain = true;
+      return refreshing;
     }
-    render();
+    refreshing = (async () => {
+      do {
+        refreshAgain = false;
+        const extra = handlers.getBoardClaudeCards().map((c) => c.cwd);
+        try {
+          const res = await api.listClaudeProjects({ extraCwds: extra });
+          folders = res.folders || [];
+        } catch {
+          folders = [];
+        }
+        render();
+        handlers.onFoldersChange?.(folders);
+      } while (refreshAgain);
+    })();
+    try {
+      await refreshing;
+    } finally {
+      refreshing = null;
+    }
   }
 
   function openWorktreeForm(repo: string): void {
@@ -395,15 +498,18 @@ export function createProjectsRail(
     }
     main.append(line);
 
-    const metaBits: string[] = [];
-    if (f.branch && f.branch !== label) metaBits.push(f.branch);
-    if (f.changes) metaBits.push(t("projects.git.changes", { n: String(f.changes) }));
-    if (f.ahead) metaBits.push(`↑${f.ahead}`);
-    if (f.behind) metaBits.push(`↓${f.behind}`);
-    if (metaBits.length) {
+    const marks = gitMarks(f, label);
+    if (marks.length) {
       const meta = document.createElement("div");
       meta.className = "claude-proj-meta";
-      meta.textContent = metaBits.join(" · ");
+      for (const m of marks) {
+        const span = document.createElement("span");
+        span.className = `claude-proj-mark tone-${m.tone}`;
+        span.textContent = m.text;
+        span.title = m.title;
+        if (m.text !== m.title) span.setAttribute("aria-label", m.title);
+        meta.append(span);
+      }
       main.append(meta);
     }
 
@@ -448,6 +554,20 @@ export function createProjectsRail(
         void forgetFolder(f);
       });
       actions.append(forgetBtn);
+    }
+
+    if (handlers.openGit && f.branch) {
+      const gitBtn = document.createElement("button");
+      gitBtn.type = "button";
+      gitBtn.className = "icon ghost claude-proj-action";
+      gitBtn.title = t("git.open");
+      gitBtn.setAttribute("aria-label", t("git.open"));
+      gitBtn.innerHTML = icons.gitGraph(13);
+      gitBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        handlers.openGit?.(f.path);
+      });
+      actions.append(gitBtn);
     }
 
     if (handlers.openMcp) {

@@ -29,6 +29,7 @@ import {
 } from "./meeting-pane.js";
 import { showToast } from "./toast.js";
 import { openHandoffSheet } from "./handoff-sheet.js";
+import { mountGitPane, type GitPaneController } from "./git-pane.js";
 import { escapeHtml } from "./html.js";
 import { createJournalSidebar } from "./journal-sidebar.js";
 import {
@@ -50,6 +51,9 @@ import {
 } from "./board-pane.js";
 import {
   createProjectsRail,
+  folderFor,
+  gitMarks,
+  type ProjectFolder,
   type ProjectsRailController,
 } from "./claude-projects-rail.js";
 import { mountPotomonTab, type PotomonTab } from "./potomon-tab.js";
@@ -673,6 +677,7 @@ app.innerHTML = `
           <div class="potomon-stage hidden" id="potomon-stage"></div>
           <div class="inbox-stage hidden" id="inbox-stage"></div>
           <div class="inbox-stage ag-stage hidden" id="agents-stage"></div>
+          <div class="inbox-stage git-stage" id="git-stage"></div>
           <div class="meeting-stage hidden" id="meeting-stage">
             <div class="meeting-stage-empty" id="meeting-stage-empty">
               <div class="meeting-stage-empty-ico">${icons.mic(28)}</div>
@@ -2808,6 +2813,17 @@ board = createBoardPane(els.boardStage, {
 });
 
 let projectsRail: ProjectsRailController | null = null;
+let gitPane: GitPaneController | null = null;
+let gitFolders: ProjectFolder[] = [];
+
+/** Branch and ↑↓●✓ marks in each Claude card's header, from the rail's last git read. */
+function syncCardGit(): void {
+  for (const c of board.getCards()) {
+    if (c.kind !== "claude") continue;
+    const f = c.cwd ? folderFor(c.cwd, gitFolders) : undefined;
+    board.setClaudeGit(c.id, f?.branch ? gitMarks(f, "") : null);
+  }
+}
 const mcpPane = createMcpPane(api);
 
 createPipelinePanel({
@@ -2887,6 +2903,11 @@ projectsRail = createProjectsRail(api, {
   },
   openClaudeNew: () => openClaudeFromSidebar(),
   openMcp: (cwd) => void mcpPane.open(cwd),
+  openGit: (cwd) => gitPane?.toggle(cwd),
+  onFoldersChange: (folders) => {
+    gitFolders = folders;
+    syncCardGit();
+  },
   pickDirectory: () => api.pickDirectory({ title: t("claude.pickCwd") }),
   showToast,
   onActiveCwdChange: () => {
@@ -2894,6 +2915,59 @@ projectsRail = createProjectsRail(api, {
   },
 });
 void projectsRail.refresh();
+
+gitPane = mountGitPane({
+  api,
+  stage: document.getElementById("git-stage")!,
+  getCards: () =>
+    board
+      .getCards()
+      .filter((c): c is ClaudeCard => c.kind === "claude")
+      .map((c) => ({
+        cardId: c.id,
+        cwd: c.cwd,
+        agentStatus: c.agentStatus,
+        sessionId: c.sessionId,
+        title: c.title,
+      })),
+  focusCard: (cardId) => {
+    const card = board.findCard(cardId);
+    if (!card || card.kind !== "claude") return;
+    board.setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
+    void focusClaudeTab(card.tabId);
+  },
+  // The conversation that made a commit: its card if it's on the board, else resume it.
+  openSession: async (s) => {
+    const card = board
+      .getCards()
+      .find((c): c is ClaudeCard => c.kind === "claude" && c.sessionId?.toLowerCase() === s.sessionId.toLowerCase());
+    if (card) {
+      board.setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
+      void focusClaudeTab(card.tabId);
+      return;
+    }
+    const detected = await api.detectClaude();
+    if (!detected.ok || detected.source !== "path") {
+      showClaudeMissingCliToast({
+        allowBundled: Boolean(detected.ok && detected.source === "bundled"),
+      });
+      return;
+    }
+    await openClaudeSession({ cwd: s.cwd, sessionId: s.sessionId, title: s.title.slice(0, 60) });
+    projectsRail?.scheduleRefresh();
+  },
+  openFile: async (filePath) => {
+    const result = await editorPane.openLocal(filePath);
+    if (!result.ok && result.error === "too_large") await openLargeFileInPager("local", filePath);
+  },
+  highlightCards: (cardIds) => board.highlightCards(cardIds),
+});
+
+// Commits made in a terminal or another app while Drift was in the background.
+window.addEventListener("focus", () => {
+  projectsRail?.scheduleRefresh();
+  gitPane?.scheduleRefresh();
+});
 
 function flowStepsToCardStates(flow: FlowDef): FlowCardStepState[] {
   return flow.steps.map((s) => ({
@@ -4361,6 +4435,8 @@ function setNav(id: NavId): void {
   els.meetingStage.classList.toggle("hidden", !meetings);
   document.getElementById("inbox-stage")?.classList.toggle("hidden", !inbox);
   document.getElementById("agents-stage")?.classList.toggle("hidden", id !== "agents");
+  // Git 서랍은 탭과 따로 열려 있지만, 같은 자리를 쓰는 창이 뜨는 동안은 비켜 준다.
+  document.getElementById("git-stage")?.classList.toggle("hidden", meetings || inbox || id === "agents");
   const mainStage = document.getElementById("main-stage");
   mainStage?.classList.toggle("mode-meetings", meetings);
   inboxPane?.setActive(inbox);
@@ -6633,6 +6709,13 @@ document.getElementById("btn-local")!.onclick = () => void openLocal();
 
 api.onClaudeHook((payload) => {
   board.setClaudeAgentStatus(payload.cardId, payload.status);
+  // A Claude card edited files or stopped: its worktree's git state changed.
+  if (payload.editedFile || payload.status !== "running") {
+    projectsRail?.scheduleRefresh(1500);
+    gitPane?.scheduleRefresh();
+  } else {
+    gitPane?.refreshCards();
+  }
   if (payload.editedFile) {
     const conflict = board.noteClaudeEdit(
       payload.cardId,

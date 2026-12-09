@@ -51,6 +51,7 @@ import {
   Plus,
   Grid2x2,
   GitBranch,
+  GitGraph,
   Expand,
   LayoutGrid,
   Columns2,
@@ -177,6 +178,7 @@ export const icons = {
   /** Per-card broadcast membership chip. */
   broadcastMember: (size = 12) => lucideSvg(Radio, { size, strokeWidth: 2 }),
   gitBranch: (size = 14) => lucideSvg(GitBranch, { size }),
+  gitGraph: (size = 14) => lucideSvg(GitGraph, { size }),
   attach: (size = 14) => lucideSvg(Paperclip, { size }),
   more: (size = 14) => lucideSvg(Ellipsis, { size }),
   /** Open folder in Cursor desktop editor. */
