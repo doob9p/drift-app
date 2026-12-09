@@ -7997,6 +7997,10 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 .board-card.board-card-artifact > .artifact-body.board-card-body {
   flex: 1;
   min-height: 0;
+  /* Block, not the base body's flex column: a flex column shrinks the code
+     <pre> (overflow:auto) to fit, so the pre scrolls instead of this body and
+     the board wheel handler — which only checks .artifact-body — pans. */
+  display: block;
   /* Must beat the `.board-card > :last-child { overflow: hidden }` corner rule */
   overflow: auto;
   padding: 0.65rem 0.75rem 0.8rem;
