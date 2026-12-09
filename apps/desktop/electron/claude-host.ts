@@ -111,7 +111,7 @@ async function handle(msg) {
     if (typeof params?.name === "string" && (params.name === "agents_list" || params.name.startsWith("agent_"))) {
       const tok = params?._meta?.progressToken;
       let n = 0;
-      const tick = params.name === "agent_wait" && tok !== undefined && setInterval(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: tok, progress: ++n, message: "에이전트 기다리는 중" } }) + "\n"), 30000);
+      const tick = params.name === "agent_wait" && tok !== undefined && setInterval(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: tok, progress: ++n, message: "에이전트 기다리는 중" } }) + "\\n"), 30000);
       const r = await call("POST", "agents", { tool: params.name, args });
       if (tick) clearInterval(tick);
       return reply(id, r.error ? text(r.error, true) : text(r.result || "ok"));
