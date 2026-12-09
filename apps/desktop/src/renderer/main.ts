@@ -4097,6 +4097,13 @@ mountAgentsPane({
   stage: document.getElementById("agents-stage")!,
   show: () => setNav("agents"),
   onBadge: (n) => rail?.setBadge("agents", n),
+  openLead: (card) => {
+    void openClaudeSession({
+      cwd: card.cwd,
+      title: card.title,
+      initialPrompt: card.prompt.replace(/\s*\n+\s*/g, " / "),
+    });
+  },
 });
 
 /** 도전 초대가 오면 게임 탭 레일에 빨간 뱃지. 수락·거절·만료·취소 시 지움. 탭은 자동 전환하지 않음. */

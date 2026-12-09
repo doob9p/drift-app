@@ -59,6 +59,11 @@ const TOOLS = [
     question: { type: "string", description: "질문. 상대가 맥락 없이 이해하게 구체적으로" },
     timeout_sec: { type: "number", description: "답을 기다릴 최대 시간(초), 기본 300" },
   }, required: ["channel", "question"] } },
+  { name: "agents_list", description: "List the personal AI agents (Pickle, Vooy, Cue, …) connected in Drift's Agents tab and when each last checked in.", inputSchema: { type: "object", properties: {} } },
+  { name: "agent_send", description: "Team room coordinator: give one agent a request. It picks it up on its next scheduled check (minutes). Put earlier agents' results in material, never in request.", inputSchema: { type: "object", properties: { room: { type: "string", description: "Team room id" }, agent: { type: "string", description: "Agent name or id" }, request: { type: "string", description: "What this agent should do, concrete and self-contained" }, material: { type: "string", description: "Reference material for it, e.g. another agent's result (optional)" } }, required: ["room", "agent", "request"] } },
+  { name: "agent_wait", description: "Team room coordinator: wait for new agent results, agent questions, or owner messages in the room (polls; returns as soon as something arrives). Lists the open requests too.", inputSchema: { type: "object", properties: { room: { type: "string" }, timeout_sec: { type: "number", description: "Max seconds to wait, default 240, max 540" } }, required: ["room"] } },
+  { name: "agent_reply", description: "Team room coordinator: answer an agent's question (job id from agent_wait) with facts from the task or earlier results. Never use it to approve payments, posting, deleting or other hard-to-undo actions; leave those to the owner.", inputSchema: { type: "object", properties: { job: { type: "string" }, text: { type: "string" } }, required: ["job", "text"] } },
+  { name: "agent_note", description: "Team room coordinator: post a message to the owner in the room (plan, progress, a question only the owner can answer, or the final report).", inputSchema: { type: "object", properties: { room: { type: "string" }, text: { type: "string" } }, required: ["room", "text"] } },
   { name: "web_list", description: "List web (browser) cards on the Drift board with id, title, URL and whether AI control is on.", inputSchema: { type: "object", properties: {} } },
   { name: "web_open", description: "Open a URL in a Drift board web card the user can watch (linked to this session). Pass card to navigate an existing card instead. Cards you open have AI control on.", inputSchema: { type: "object", properties: { url: { type: "string", description: "http(s) URL" }, card: { type: "string", description: "Existing web card id or title to navigate (optional)" } }, required: ["url"] } },
   { name: "web_snapshot", description: "Read the current page of a web card: URL, title, visible text, and numbered interactive elements (refs) currently in view. Call this before clicking or typing, and again after the page changes.", inputSchema: { type: "object", properties: { card: { type: "string", description: "Web card id or title; defaults to the card linked to this session" } } } },
@@ -102,6 +107,14 @@ async function handle(msg) {
     if (params?.name === "send_to_inbox") {
       const r = await call("POST", "inbox", { path: args.path, title: args.title, text: args.text, channels: args.channels, to: args.to, bundle: args.bundle, items: args.items });
       return reply(id, r.error ? text(r.error, true) : text(r.result || "sent"));
+    }
+    if (typeof params?.name === "string" && (params.name === "agents_list" || params.name.startsWith("agent_"))) {
+      const tok = params?._meta?.progressToken;
+      let n = 0;
+      const tick = params.name === "agent_wait" && tok !== undefined && setInterval(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: tok, progress: ++n, message: "에이전트 기다리는 중" } }) + "\n"), 30000);
+      const r = await call("POST", "agents", { tool: params.name, args });
+      if (tick) clearInterval(tick);
+      return reply(id, r.error ? text(r.error, true) : text(r.result || "ok"));
     }
     if (typeof params?.name === "string" && params.name.startsWith("web_")) {
       const r = await call("POST", "web", { tool: params.name, args });
@@ -207,6 +220,8 @@ type ClaudeHostDeps = {
   sendToInbox?: (fromCardId: string, body: unknown) => Promise<{ result: string } | { error: string }>;
   /** MCP ask_channel: 다른 팀 채널에 묻고 답을 기다린다 */
   askChannel?: (fromCardId: string, body: unknown) => Promise<{ result: string } | { error: string }>;
+  /** MCP agents_list / agent_*: team room coordinator (electron/agent-lead.ts) */
+  agentTool?: (fromCardId: string, tool: string, args: unknown) => Promise<{ result: string } | { error: string }>;
 };
 
 const STATUSLINE_RELAY_SOURCE = `const http = require("node:http");
@@ -842,6 +857,16 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         try { body = JSON.parse((await readBody(req)) || "{}"); } catch { sendJson(res, 400, { error: "요청을 읽지 못했습니다" }); return; }
         const r = await deps.sendToInbox(cardId, body);
         sendJson(res, 200, r);
+        return;
+      }
+      if (route === "agents" && req.method === "POST") {
+        if (!deps.agentTool) {
+          sendJson(res, 501, { error: "Agents are not available in this Drift build" });
+          return;
+        }
+        let body: { tool?: string; args?: unknown } = {};
+        try { body = JSON.parse((await readBody(req)) || "{}"); } catch { sendJson(res, 400, { error: "Bad request" }); return; }
+        sendJson(res, 200, await deps.agentTool(cardId, String(body.tool || ""), body.args));
         return;
       }
       if (route === "web" && req.method === "POST") {

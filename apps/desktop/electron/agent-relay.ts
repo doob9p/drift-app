@@ -18,7 +18,8 @@ import {
 export type JobStatus = "pending" | "working" | "needs_confirm" | "done";
 
 export type RelayAgent = { id: string; name: string; createdAt: number; lastSeenAt: number | null };
-export type RelayRoom = { id: string; title: string; createdAt: number; updatedAt: number };
+/** team = handed to a coordinator Claude card that splits it among the agents. */
+export type RelayRoom = { id: string; title: string; team: boolean; createdAt: number; updatedAt: number };
 export type RelayJob = {
   id: string;
   roomId: string;
@@ -43,12 +44,14 @@ export type RelayState = {
 
 export type RoomMessage = {
   id: string;
-  /** "me" or an agent id */
+  /** "me", "lead" (the coordinator) or an agent id */
   author: string;
   kind: "text" | "question" | "answer";
   text: string;
   targets: string[];
   jobId: string | null;
+  /** Material the coordinator passed on with a request (other agents' results). */
+  attach: string | null;
   createdAt: number;
 };
 
@@ -59,6 +62,7 @@ export type RoomJob = {
   status: JobStatus;
   question: string | null;
   answer: string | null;
+  answerBy: "me" | "lead" | null;
   createdAt: number;
   updatedAt: number;
 };
@@ -288,9 +292,15 @@ export function createAgentRelayService(deps: Deps) {
     },
     prompt,
     /** Start a room (roomId null) or add to one; one job per agent. */
-    async send(input: { roomId: string | null; text: string; agents: string[] }): Promise<{ roomId: string; state: RelayState }> {
+    async send(input: {
+      roomId: string | null;
+      text: string;
+      agents: string[];
+      /** New room handed to the coordinator instead of to agents. */
+      team?: boolean;
+    }): Promise<{ roomId: string; state: RelayState }> {
       await load();
-      const body = { text: String(input.text ?? "").trim(), agents: input.agents };
+      const body = { text: String(input.text ?? "").trim(), agents: input.agents, team: input.team === true };
       let roomId = input.roomId;
       if (roomId) await call("POST", `/api/rooms/${encodeURIComponent(roomId)}/messages`, body);
       else roomId = (await call<{ id: string }>("POST", "/api/rooms", body)).id;
@@ -304,6 +314,20 @@ export function createAgentRelayService(deps: Deps) {
       await call("POST", `/api/jobs/${encodeURIComponent(jobId)}/reply`, { text: String(text ?? "").trim() });
       return sync();
     },
+    /** Coordinator side (MCP tools in a Claude card, see agent-lead.ts). */
+    lead: {
+      async post(roomId: string, text: string, agents: string[], attach = ""): Promise<void> {
+        await load();
+        await call("POST", `/api/rooms/${encodeURIComponent(roomId)}/messages`, { text, agents, attach, author: "lead" });
+        void sync();
+      },
+      async reply(jobId: string, text: string): Promise<void> {
+        await load();
+        await call("POST", `/api/jobs/${encodeURIComponent(jobId)}/reply`, { text, author: "lead" });
+        void sync();
+      },
+    },
+    agents: async () => (await load(), agents),
     async removeRoom(id: string): Promise<RelayState> {
       await call("DELETE", `/api/rooms/${encodeURIComponent(id)}`);
       return sync();

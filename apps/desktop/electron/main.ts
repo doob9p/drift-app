@@ -17,7 +17,7 @@ import {
 } from "electron";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { createReadStream, createWriteStream, existsSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync } from "node:fs";
 import {
   mkdir,
   readdir,
@@ -75,6 +75,8 @@ import {
 import { runClaudePrint } from "./claude-print";
 import { createAutomationsService } from "./automations";
 import { createAgentRelayService } from "./agent-relay";
+import { createAgentLead } from "./agent-lead";
+import { buildLeadPrompt } from "./agent-relay-prompt";
 import { registerJournalIpc } from "./journal-ipc";
 import { initAutoUpdater } from "./updater";
 import {
@@ -166,6 +168,8 @@ const claudeSessions = new Map<string, ClaudeSessionRecord>();
 const claudeTabToCard = new Map<string, string>();
 let claudeHost: ClaudeHost | null = null;
 let inboxService: InboxService | null = null;
+/** Team room coordinator tools, set once the agent relay is registered. */
+let agentLead: ReturnType<typeof createAgentLead> | null = null;
 let automationsRendererReady = false;
 
 /** Pending renderer replies for Claude web control (`web:ai-request`). */
@@ -257,6 +261,8 @@ function ensureClaudeHost(): ClaudeHost {
       const rec = claudeSessions.get(fromCardId);
       return inboxService.askChannel(fromCardId, rec?.title ?? "Claude", body);
     },
+    agentTool: async (fromCardId, tool, args) =>
+      agentLead ? agentLead.handle(fromCardId, tool, args) : { error: "Agents are not ready yet" },
   });
   return claudeHost;
 }
@@ -460,7 +466,22 @@ function registerAgentRelay(): void {
       n.show();
     },
   });
+  agentLead = createAgentLead(svc);
   const str = (v: unknown) => String(v ?? "");
+  /** What the renderer needs to open a team room's coordinator Claude card. */
+  const leadCard = async (roomId: string) => {
+    const d = await svc.room(roomId);
+    const task = d.messages.find((m) => m.author === "me")?.text ?? d.room.title;
+    const cwd = path.join(dataDir(), "agent-team");
+    mkdirSync(cwd, { recursive: true });
+    const names = (await svc.agents()).map((a) => a.name);
+    return { cwd, title: `조율 · ${d.room.title}`.slice(0, 60), prompt: buildLeadPrompt(roomId, task, names) };
+  };
+  ipcMain.handle("agents:team", async (_e, text: string) => {
+    const r = await svc.send({ roomId: null, text: str(text), agents: [], team: true });
+    return { ...r, lead: await leadCard(r.roomId) };
+  });
+  ipcMain.handle("agents:lead", (_e, roomId: string) => leadCard(str(roomId)));
   ipcMain.handle("agents:state", () => svc.state());
   ipcMain.handle("agents:sync", () => svc.sync());
   ipcMain.handle("agents:connect", (_e, url: string, key: string) => svc.connect(str(url), str(key)));

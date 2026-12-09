@@ -11,6 +11,8 @@ import type {
   SavedSession,
 } from "@drift/core";
 
+export type AgentLeadCard = { cwd: string; title: string; prompt: string };
+
 export type DesktopApi = {
   /** Node process.platform from the preload (darwin | win32 | linux | …). */
   platform: NodeJS.Platform;
@@ -283,6 +285,10 @@ export type DesktopApi = {
   agentsCopyPrompt: (id: string, minutes?: number, rotate?: boolean) => Promise<{ ok: true }>;
   agentsSend: (input: { roomId: string | null; text: string; agents: string[] }) => Promise<{ roomId: string; state: import("./agent-relay").RelayState }>;
   agentsRoom: (id: string) => Promise<import("./agent-relay").RoomDetail>;
+  /** Start a team room; returns what's needed to open its coordinator Claude card. */
+  agentsTeam: (text: string) => Promise<{ roomId: string; state: import("./agent-relay").RelayState; lead: AgentLeadCard }>;
+  /** Coordinator card for an existing team room (to reopen it). */
+  agentsLead: (roomId: string) => Promise<AgentLeadCard>;
   agentsReply: (jobId: string, text: string) => Promise<import("./agent-relay").RelayState>;
   agentsRemoveRoom: (id: string) => Promise<import("./agent-relay").RelayState>;
   onAgentsChanged: (cb: (state: import("./agent-relay").RelayState) => void) => () => void;
@@ -1053,6 +1059,8 @@ const api: DesktopApi = {
   agentsCopyPrompt: (id, minutes, rotate) => ipcRenderer.invoke("agents:copy-prompt", id, minutes, rotate === true),
   agentsSend: (input) => ipcRenderer.invoke("agents:send", input),
   agentsRoom: (id) => ipcRenderer.invoke("agents:room", id),
+  agentsTeam: (text) => ipcRenderer.invoke("agents:team", text),
+  agentsLead: (roomId) => ipcRenderer.invoke("agents:lead", roomId),
   agentsReply: (jobId, text) => ipcRenderer.invoke("agents:reply", jobId, text),
   agentsRemoveRoom: (id) => ipcRenderer.invoke("agents:remove-room", id),
   onAgentsChanged: (cb) => {

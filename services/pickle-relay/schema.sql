@@ -27,11 +27,13 @@ CREATE TABLE IF NOT EXISTS agents (
 CREATE TABLE IF NOT EXISTS rooms (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
+  mode TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 
--- author: 'me' or an agent id. kind: text | question | answer
+-- author: 'me', 'lead' (Drift coordinator) or an agent id. kind: text | question | answer
+-- attach: material the lead passes on from other agents (shown as reference, not as the request)
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
   room_id TEXT NOT NULL,
@@ -40,6 +42,7 @@ CREATE TABLE IF NOT EXISTS messages (
   text TEXT NOT NULL,
   targets TEXT,
   job_id TEXT,
+  attach TEXT,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_room ON messages (room_id, created_at);
@@ -53,6 +56,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   status TEXT NOT NULL,
   question TEXT,
   answer TEXT,
+  answer_by TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
