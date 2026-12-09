@@ -71,6 +71,10 @@ export default defineConfig({
     }),
   ],
   build: {
+    // Electron ships a modern Chromium. Vite's default target (chrome87) lowers
+    // `r ||= {}` in xterm's requestMode and drops the `let r` — vim's DECRQM query
+    // then throws ReferenceError and freezes the terminal.
+    target: "chrome130",
     outDir: "dist",
     emptyOutDir: true,
   },
