@@ -3770,6 +3770,40 @@ function applyFlowEvent(event: FlowEvent): void {
 }
 
 api.onFlowEvent((event) => applyFlowEvent(event));
+// Claude's flow_run: show the Flow on the board first so its logs and the
+// approve button are visible, then main starts the run on that card.
+api.onFlowMcpOpen(({ reqId, flowId }) => {
+  void (async () => {
+    const flow = await api.getFlow(flowId);
+    if (!flow) {
+      api.flowMcpOpened(reqId, { error: "Flow not found" });
+      return;
+    }
+    let card = board
+      .getCards()
+      .find((c): c is FlowCard => c.kind === "flow" && c.flowId === flow.id);
+    if (card?.runId) {
+      api.flowMcpOpened(reqId, { error: "This flow is already running." });
+      return;
+    }
+    if (card) {
+      board.updateFlowCard(card.id, {
+        title: flow.name,
+        steps: flowStepsToCardStates(flow),
+        runStatus: "idle",
+      });
+    } else {
+      card = board.addFlow({
+        flowId: flow.id,
+        title: flow.name,
+        steps: flowStepsToCardStates(flow),
+      });
+    }
+    board.focusCard(card.id);
+    renderFlowList();
+    api.flowMcpOpened(reqId, { cardId: card.id });
+  })();
+});
 // 메모가 앱 밖(/daily·/weekly 스킬 등)에서 추가·변경되면 목록을 다시 읽는다.
 api.onJournalChanged(() => {
   if (activeNav === "journal") void journal.refreshJournalList();

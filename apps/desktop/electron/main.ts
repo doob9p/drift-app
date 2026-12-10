@@ -100,6 +100,7 @@ import { createWebAi } from "./web-ai";
 import { createScreenAi } from "./screen-ai";
 import { randomUUID as webAiRequestId } from "node:crypto";
 import { createFlowRunner } from "./flow-runner";
+import { createFlowMcp } from "./flow-mcp";
 import type { FlowStep } from "@drift/core";
 import {
   createClaudeHost,
@@ -167,6 +168,7 @@ let mainWindow: BrowserWindow | null = null;
 let sessionStore: SessionStore;
 let flowsStore: ReturnType<typeof createFlowsStore>;
 let flowRunner: ReturnType<typeof createFlowRunner>;
+let flowMcp: ReturnType<typeof createFlowMcp> | null = null;
 const tabs = new Map<string, Tab>();
 /** Open Claude board cards (for MCP list_sessions / send_to_session). */
 const claudeSessions = new Map<string, ClaudeSessionRecord>();
@@ -192,6 +194,35 @@ ipcMain.on("web:ai-reply", (_e, msg: { reqId?: string; result?: unknown }) => {
   webAiPending.delete(msg.reqId!);
   resolve(msg.result);
 });
+/** Pending renderer replies for MCP flow_run placing a Flow card on the board. */
+const flowOpenPending = new Map<string, (value: { cardId: string } | { error: string }) => void>();
+ipcMain.on(
+  "flows:mcp-opened",
+  (_e, msg: { reqId?: string; result?: { cardId: string } | { error: string } }) => {
+    const resolve = msg?.reqId ? flowOpenPending.get(msg.reqId) : undefined;
+    if (!resolve || !msg.result) return;
+    flowOpenPending.delete(msg.reqId!);
+    resolve(msg.result);
+  }
+);
+function openFlowCardOnBoard(flowId: string): Promise<{ cardId: string } | { error: string }> {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) {
+    return Promise.resolve({ error: "The Drift window is not open." });
+  }
+  const reqId = webAiRequestId();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      flowOpenPending.delete(reqId);
+      resolve({ error: "Drift did not respond." });
+    }, 8000);
+    flowOpenPending.set(reqId, (value) => {
+      clearTimeout(timer);
+      resolve(value);
+    });
+    win.webContents.send("flows:mcp-open", { reqId, flowId });
+  });
+}
 const screenAi = createScreenAi();
 const webAi = createWebAi({
   ask: (type, payload, timeoutMs = 8000) => {
@@ -269,6 +300,8 @@ function ensureClaudeHost(): ClaudeHost {
       const rec = claudeSessions.get(fromCardId);
       return inboxService.askChannel(fromCardId, rec?.title ?? "Claude", body);
     },
+    flowTool: async (fromCardId, tool, args) =>
+      flowMcp ? flowMcp.handle(fromCardId, tool, args) : { error: "Flows are not ready yet" },
     agentTool: async (fromCardId, tool, args) =>
       agentLead ? agentLead.handle(fromCardId, tool, args) : { error: "Agents are not ready yet" },
   });
@@ -3561,9 +3594,11 @@ app.whenReady().then(async () => {
     loadSshPassword,
     localPtyOpts,
     emit: (event) => {
+      flowMcp?.observe(event);
       mainWindow?.webContents.send("flows:event", event);
     },
   });
+  flowMcp = createFlowMcp({ store: flowsStore, runner: flowRunner, openCard: openFlowCardOnBoard });
   registerIpc();
   inboxService = createInboxService({
     dataDir: dataDir(),

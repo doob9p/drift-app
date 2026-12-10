@@ -357,6 +357,14 @@ export type DesktopApi = {
     data: string;
   }) => Promise<{ ok: true } | { error: string }>;
   onFlowEvent: (cb: (event: FlowEvent) => void) => () => void;
+  /** Claude asked (MCP flow_run) to place a Flow card on the board and run it there. */
+  onFlowMcpOpen: (
+    cb: (req: { reqId: string; flowId: string }) => void
+  ) => () => void;
+  flowMcpOpened: (
+    reqId: string,
+    result: { cardId: string } | { error: string }
+  ) => void;
 
   openExternal: (url: string) => Promise<{ ok: boolean }>;
   openPath: (
@@ -1133,6 +1141,17 @@ const api: DesktopApi = {
   approveFlowStep: (input) => ipcRenderer.invoke("flows:approve", input),
   abortFlow: (runId) => ipcRenderer.invoke("flows:abort", runId),
   writeFlowStdin: (input) => ipcRenderer.invoke("flows:stdin", input),
+  onFlowMcpOpen: (cb) => {
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      req: { reqId: string; flowId: string }
+    ) => cb(req);
+    ipcRenderer.on("flows:mcp-open", listener);
+    return () => ipcRenderer.removeListener("flows:mcp-open", listener);
+  },
+  flowMcpOpened: (reqId, result) => {
+    ipcRenderer.send("flows:mcp-opened", { reqId, result });
+  },
   onFlowEvent: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, event: FlowEvent) =>
       cb(event);
