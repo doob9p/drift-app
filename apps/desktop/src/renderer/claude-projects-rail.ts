@@ -47,7 +47,7 @@ export function folderFor(cwd: string, folders: ProjectFolder[]): ProjectFolder 
   return best;
 }
 
-export function gitMarks(f: ProjectFolder, label: string): GitMark[] {
+export function gitMarks(f: ProjectFolder, label: string, compact = false): GitMark[] {
   const marks: GitMark[] = [];
   if (f.branch === "(detached)") {
     marks.push({
@@ -85,12 +85,12 @@ export function gitMarks(f: ProjectFolder, label: string): GitMark[] {
   }
   if (f.changes) {
     marks.push({
-      text: `●${f.changes}`,
+      text: compact ? "●" : `●${f.changes}`,
       tone: "warn",
       title: t("projects.git.changes", { n: String(f.changes) }),
     });
   }
-  if (f.upstream && !ahead && !behind && !f.changes && !f.op) {
+  if (!compact && f.upstream && !ahead && !behind && !f.changes && !f.op) {
     marks.push({ text: "✓", tone: "ok", title: t("projects.git.synced") });
   }
   return marks;

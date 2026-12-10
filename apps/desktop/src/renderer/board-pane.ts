@@ -76,6 +76,16 @@ export const WEB_DND_TYPE = "application/x-drift-web-card";
 
 export type HandoffTarget = { cardId: string } | { x: number; y: number };
 
+export type ClaudeGitPeek = {
+  branch: string;
+  upstream: string | null;
+  /** One sentence: what's to push / pull / commit. */
+  status: string;
+  op?: string;
+  commits: Array<{ hash: string; at: number; subject: string; claude: boolean }>;
+  pr?: { number: number; url: string; state: string; ci: string; title: string } | null;
+};
+
 export type BoardPaneHandlers = {
   onFocus: (focus: BoardFocus) => void;
   /** "카드 정리" enlarged the board so every card fits. */
@@ -129,6 +139,10 @@ export type BoardPaneHandlers = {
   onClaudeInsertFiles?: (cardId: string, files: File[]) => void;
   /** Usage popover: run `/compact` in the card. */
   onClaudeCompact?: (cardId: string) => void;
+  /** Branch popover content for a Claude card (null when it has no repo). */
+  onClaudeGitPeek?: (cardId: string) => Promise<ClaudeGitPeek | null>;
+  /** Branch popover: open the Git drawer for the card's repo. */
+  onClaudeOpenGit?: (cardId: string) => void;
   /** Usage popover: open a file the session edited. */
   onClaudeOpenFile?: (cardId: string, path: string) => void;
   /** 수신함 목록에서 끌어 온 지시서를 놓음. run = ⌘ 누른 채 놓음 */
@@ -904,12 +918,6 @@ function sameCwdPath(a?: string | null, b?: string | null): boolean {
   return normalizeCwdKey(a) === normalizeCwdKey(b);
 }
 
-function shortPathLabel(cwd: string): string {
-  const parts = cwd.replace(/\\/g, "/").split("/").filter(Boolean);
-  if (parts.length <= 2) return cwd;
-  return `…/${parts.slice(-2).join("/")}`;
-}
-
 export function createBoardPane(
   root: HTMLElement,
   handlers: BoardPaneHandlers
@@ -997,7 +1005,8 @@ export function createBoardPane(
         t.closest("[data-claude-mode]") ||
         t.closest("[data-claude-model]") ||
         t.closest("[data-claude-conflict]") ||
-        t.closest("[data-claude-usage]"))
+        t.closest("[data-claude-usage]") ||
+        t.closest("[data-claude-git]"))
     ) {
       return;
     }
@@ -3298,6 +3307,72 @@ export function createBoardPane(
     document.addEventListener("keydown", onOverflowKeydown, true);
   }
 
+  async function openClaudeGitPopover(anchor: HTMLElement, card: ClaudeCard): Promise<void> {
+    closeTerminalOverflowMenu();
+    const peek = await handlers.onClaudeGitPeek?.(card.id);
+    if (!peek || overflowMenuEl) return;
+    const esc = (v: string) =>
+      v.replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`);
+    const rtf = new Intl.RelativeTimeFormat(document.documentElement.lang || undefined, {
+      numeric: "auto",
+      style: "short",
+    });
+    const ago = (at: number) => {
+      const min = Math.round((at - Date.now()) / 60000);
+      if (Math.abs(min) < 60) return rtf.format(min, "minute");
+      const h = Math.round(min / 60);
+      if (Math.abs(h) < 24) return rtf.format(h, "hour");
+      return rtf.format(Math.round(h / 24), "day");
+    };
+    const parts: string[] = [];
+    parts.push(
+      `<div class="cgp-branch"><span class="cgp-name">${esc(peek.branch)}</span>${peek.upstream ? `<span class="cup-sub">→ ${esc(peek.upstream)}</span>` : ""}</div>`
+    );
+    if (peek.op) parts.push(`<div class="cgp-op">${esc(peek.op)}</div>`);
+    if (peek.status) parts.push(`<div class="cup-sub">${esc(peek.status)}</div>`);
+    if (peek.commits.length) {
+      parts.push(
+        `<div class="cgp-commits">${peek.commits
+          .map(
+            (c) =>
+              `<div class="cgp-commit" title="${esc(c.subject)}"><span class="cgp-hash">${esc(c.hash)}</span><span class="cgp-subject">${esc(c.subject)}</span>${c.claude ? `<span class="cgp-claude" title="${esc(t("git.claudeCommit"))}">${icons.bot(11)}</span>` : ""}<span class="cup-sub">${esc(ago(c.at))}</span></div>`
+          )
+          .join("")}</div>`
+      );
+    }
+    if (peek.pr) {
+      const ci = peek.pr.state === "open" && peek.pr.ci !== "none" ? ` · ${t(`git.ci.${peek.pr.ci}`)}` : "";
+      const st = peek.pr.state !== "open" ? ` · ${t(`git.pr.${peek.pr.state}`)}` : "";
+      parts.push(
+        `<button type="button" class="cgp-pr" data-cgp-pr="${esc(peek.pr.url)}" title="${esc(peek.pr.title)}">#${peek.pr.number}${esc(st + ci)}</button>`
+      );
+    }
+    parts.push(`<button type="button" class="cgp-open" data-cgp-open>${t("claude.git.openDrawer")}</button>`);
+
+    const menu = document.createElement("div");
+    menu.className = "board-overflow-menu claude-chrome-menu claude-usage-pop claude-git-pop";
+    menu.setAttribute("role", "dialog");
+    menu.innerHTML = parts.join("");
+    document.body.append(menu);
+    overflowMenuEl = menu;
+    placeClaudeChromeMenu(anchor, menu);
+    menu.addEventListener("click", (e) => {
+      const target = e.target as HTMLElement;
+      const url = (target.closest("[data-cgp-pr]") as HTMLElement | null)?.dataset.cgpPr;
+      if (url) {
+        closeTerminalOverflowMenu();
+        handlers.onOpenExternal(url);
+        return;
+      }
+      if (target.closest("[data-cgp-open]")) {
+        closeTerminalOverflowMenu();
+        handlers.onClaudeOpenGit?.(card.id);
+      }
+    });
+    document.addEventListener("pointerdown", onOverflowOutside, true);
+    document.addEventListener("keydown", onOverflowKeydown, true);
+  }
+
   function syncClaudeChromeUi(card: ClaudeCard): void {
     const el = cardEls.get(card.id);
     if (!el) return;
@@ -3612,7 +3687,6 @@ export function createBoardPane(
       <header class="board-card-head">
         <span class="board-card-ico board-card-ico-claude" aria-hidden="true">${icons.bot(13)}</span>
         <span class="board-card-title"></span>
-        <span class="board-card-cwd" data-claude-cwd></span>
         <span class="board-card-git" data-claude-git></span>
         <button type="button" class="claude-conflict-chip is-hidden" data-claude-conflict aria-haspopup="menu">${icons.alert(11)}<span data-claude-conflict-count></span></button>
         <span class="claude-usage" data-claude-usage role="button" aria-haspopup="dialog" aria-live="polite"></span>
@@ -3647,9 +3721,7 @@ export function createBoardPane(
     `;
     (el.querySelector(".board-card-title") as HTMLElement).textContent =
       card.title;
-    const cwdEl = el.querySelector("[data-claude-cwd]") as HTMLElement;
-    cwdEl.textContent = shortPathLabel(card.cwd);
-    cwdEl.title = card.cwd;
+    (el.querySelector(".board-card-title") as HTMLElement).title = card.cwd;
     syncClaudeUsageUi(card);
     syncClaudeChromeUi(card);
     syncClaudeConflictUi(card);
@@ -3769,7 +3841,7 @@ export function createBoardPane(
       // Chrome chips handle their own pointerdown (stopPropagation).
       if (
         (e.target as HTMLElement).closest(
-          "[data-claude-chrome], .board-card-more, [data-cwd-gather], [data-claude-conflict], [data-claude-usage]"
+          "[data-claude-chrome], .board-card-more, [data-cwd-gather], [data-claude-conflict], [data-claude-usage], [data-claude-git]"
         )
       ) {
         return;
@@ -3828,6 +3900,13 @@ export function createBoardPane(
         onChromePointerDown(e as PointerEvent, (btn, live) =>
           openClaudeUsagePopover(btn, live)
         )
+    );
+    el.querySelector("[data-claude-git]")!.addEventListener(
+      "pointerdown",
+      (e) =>
+        onChromePointerDown(e as PointerEvent, (btn, live) => {
+          void openClaudeGitPopover(btn, live);
+        })
     );
     el.querySelector(".board-card-more")!.addEventListener(
       "pointerdown",
@@ -5923,11 +6002,7 @@ export function createBoardPane(
           el.dataset.tabId = tabId;
           const titleEl = el.querySelector(".board-card-title");
           if (titleEl) titleEl.textContent = title;
-          const cwdEl = el.querySelector("[data-claude-cwd]") as HTMLElement | null;
-          if (cwdEl) {
-            cwdEl.textContent = shortPathLabel(cwd);
-            cwdEl.title = cwd;
-          }
+          if (titleEl) (titleEl as HTMLElement).title = cwd;
           syncClaudeStatusBadge(card);
         }
         markMinimapDirty();
@@ -5957,13 +6032,8 @@ export function createBoardPane(
           if (titleEl) titleEl.textContent = patch.title;
         }
         if (patch.cwd) {
-          const cwdEl = el.querySelector(
-            "[data-claude-cwd]"
-          ) as HTMLElement | null;
-          if (cwdEl) {
-            cwdEl.textContent = shortPathLabel(patch.cwd);
-            cwdEl.title = patch.cwd;
-          }
+          const titleEl = el.querySelector<HTMLElement>(".board-card-title");
+          if (titleEl) titleEl.title = patch.cwd;
         }
         if (patch.agentStatus) syncClaudeStatusBadge(card);
       }

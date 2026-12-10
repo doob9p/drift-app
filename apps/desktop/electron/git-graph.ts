@@ -182,3 +182,36 @@ export async function readGitGraph(
 
   return { root, defaultBranch, remotes, worktrees, commits, truncated };
 }
+
+export type GitPeek = {
+  branch: string | null;
+  upstream: string | null;
+  commits: Array<{ hash: string; at: number; subject: string; claude: boolean }>;
+};
+
+/** The few newest commits of the branch checked out at `cwd`, for the card's branch popover. */
+export async function readGitPeek(cwd: string, limit = 3): Promise<GitPeek> {
+  const [branch, upstream, log] = await Promise.all([
+    git(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]),
+    git(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]),
+    git(cwd, [
+      "log",
+      `-n${limit}`,
+      `--format=${RS}%h${US}%ct${US}%s${US}%(trailers:key=Co-authored-by,valueonly,separator=%x1d)`,
+      "HEAD",
+    ]),
+  ]);
+  const commits = (log ?? "")
+    .split(RS)
+    .filter((r) => r.trim())
+    .map((r) => {
+      const [hash, ct, subject, trailers] = r.split(US);
+      return {
+        hash: hash.trim(),
+        at: Number(ct) * 1000,
+        subject: subject ?? "",
+        claude: /claude/i.test(trailers ?? ""),
+      };
+    });
+  return { branch: branch?.trim() || null, upstream: upstream?.trim() || null, commits };
+}

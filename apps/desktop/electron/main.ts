@@ -95,6 +95,7 @@ import {
 } from "./ssh-secrets";
 import { createFlowsStore } from "./flows-store";
 import { createWebAi } from "./web-ai";
+import { createScreenAi } from "./screen-ai";
 import { randomUUID as webAiRequestId } from "node:crypto";
 import { createFlowRunner } from "./flow-runner";
 import type { FlowStep } from "@drift/core";
@@ -127,7 +128,7 @@ import {
   removeWorktree,
   resolveGitRoot,
 } from "./claude-projects";
-import { readGitGraph } from "./git-graph";
+import { readGitGraph, readGitPeek } from "./git-graph";
 import { findCommitSession, readCommit, readFileDiff } from "./git-commit";
 import { readBranchPrs } from "./git-prs";
 import { createPotomonService, registerPotomonIpc } from "./potomon/service";
@@ -189,6 +190,7 @@ ipcMain.on("web:ai-reply", (_e, msg: { reqId?: string; result?: unknown }) => {
   webAiPending.delete(msg.reqId!);
   resolve(msg.result);
 });
+const screenAi = createScreenAi();
 const webAi = createWebAi({
   ask: (type, payload, timeoutMs = 8000) => {
     const win = mainWindow;
@@ -254,6 +256,7 @@ function ensureClaudeHost(): ClaudeHost {
     listOtherSessions: (fromCardId) =>
       [...claudeSessions.values()].filter((s) => s.cardId !== fromCardId),
     webTool: (fromCardId, tool, args) => webAi.handleTool(fromCardId, tool, args),
+    screenTool: (fromCardId, tool, args) => screenAi.handleTool(fromCardId, tool, args),
     sendToInbox: async (fromCardId, body) => {
       if (!inboxService) return { error: "수신함이 아직 준비되지 않았습니다" };
       const rec = claudeSessions.get(fromCardId);
@@ -2324,6 +2327,13 @@ function registerIpc(): void {
   );
 
   const str = (v: unknown) => (typeof v === "string" ? v : "");
+  ipcMain.handle("git:peek", async (_e, p?: { repo?: unknown }) => {
+    const repo = str(p?.repo);
+    if (!repo) return null;
+    const peek = await readGitPeek(repo);
+    const prs = peek.branch ? await readBranchPrs(repo).catch(() => null) : null;
+    return { ...peek, pr: (peek.branch && prs?.[peek.branch]) || null };
+  });
   ipcMain.handle("git:prs", async (_e, p?: { repo?: unknown; force?: unknown }) => {
     if (!str(p?.repo)) return null;
     return readBranchPrs(str(p?.repo), { force: p?.force === true });

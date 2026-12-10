@@ -2708,6 +2708,33 @@ board = createBoardPane(els.boardStage, {
       api.writeTerminal(card.tabId, "\x15/compact\r")
     );
   },
+  async onClaudeGitPeek(cardId) {
+    const card = board.findCard(cardId);
+    if (!card || card.kind !== "claude" || !card.cwd) return null;
+    const f = folderFor(card.cwd, gitFolders);
+    if (!f?.branch) return null;
+    const peek = await api.readGitPeek({ repo: card.cwd });
+    if (!peek) return null;
+    const bits: string[] = [];
+    if (f.ahead) bits.push(t("claude.git.ahead", { n: String(f.ahead) }));
+    if (f.behind) bits.push(t("claude.git.behind", { n: String(f.behind) }));
+    if (f.changes) bits.push(t("claude.git.changes", { n: String(f.changes) }));
+    const op = f.op
+      ? `${f.op.kind}${f.op.step && f.op.total ? ` ${f.op.step}/${f.op.total}` : ""}`
+      : undefined;
+    return {
+      branch: f.branch === "(detached)" ? f.detachedAt || "HEAD" : f.branch,
+      upstream: peek.upstream,
+      status: bits.length ? bits.join(" · ") : f.upstream ? t("projects.git.synced") : "",
+      op,
+      commits: peek.commits,
+      pr: peek.pr,
+    };
+  },
+  onClaudeOpenGit(cardId) {
+    const card = board.findCard(cardId);
+    if (card && card.kind === "claude" && card.cwd) gitPane?.open(card.cwd);
+  },
   onClaudeOpenFile(_cardId, filePath) {
     void editorPane.openLocal(filePath).then((result) => {
       if (!result.ok && result.error === "too_large") {
@@ -2821,7 +2848,7 @@ function syncCardGit(): void {
   for (const c of board.getCards()) {
     if (c.kind !== "claude") continue;
     const f = c.cwd ? folderFor(c.cwd, gitFolders) : undefined;
-    board.setClaudeGit(c.id, f?.branch ? gitMarks(f, "") : null);
+    board.setClaudeGit(c.id, f?.branch ? gitMarks(f, "", true) : null);
   }
 }
 const mcpPane = createMcpPane(api);

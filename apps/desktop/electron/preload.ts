@@ -102,6 +102,12 @@ export type DesktopApi = {
     scope: "main" | "all";
     limit?: number;
   }) => Promise<import("./git-graph").GitGraph | { error: string }>;
+  readGitPeek: (input: {
+    repo: string;
+  }) => Promise<
+    | (import("./git-graph").GitPeek & { pr: import("./git-prs").BranchPr | null })
+    | null
+  >;
   readGitPrs: (input: {
     repo: string;
     force?: boolean;
@@ -947,6 +953,7 @@ const api: DesktopApi = {
   readGitGraph: (input) => ipcRenderer.invoke("git:graph", input),
   readGitCommit: (input) => ipcRenderer.invoke("git:commit", input),
   readGitPrs: (input) => ipcRenderer.invoke("git:prs", input),
+  readGitPeek: (input) => ipcRenderer.invoke("git:peek", input),
   readGitFileDiff: (input) => ipcRenderer.invoke("git:file-diff", input),
   findGitCommitSession: (input) => ipcRenderer.invoke("git:commit-session", input),
   listClaudeTranscripts: () => ipcRenderer.invoke("claude:list-transcripts"),

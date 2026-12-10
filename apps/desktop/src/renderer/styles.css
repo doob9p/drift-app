@@ -4142,19 +4142,6 @@ body.is-resizing-col {
   color: #d97757;
 }
 
-.board-card-cwd {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 9rem;
-  margin-left: 0.15rem;
-  font-size: 0.62rem;
-  font-weight: 500;
-  color: var(--text-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .claude-usage {
   display: inline-flex;
   align-items: center;
@@ -4687,6 +4674,8 @@ body.is-resizing-col {
 }
 
 .board-card-head {
+  container-type: inline-size;
+  container-name: card-head;
   display: flex;
   align-items: center;
   gap: 0.4rem;
@@ -11503,6 +11492,14 @@ button.git-session:hover {
   white-space: nowrap;
 }
 
+.board-card-git {
+  cursor: pointer;
+}
+
+.board-card-git:hover {
+  color: var(--text-2);
+}
+
 .board-card-git:empty {
   display: none;
 }
@@ -11529,4 +11526,114 @@ button.git-session:hover {
 
 .board-card-git-mark.tone-pull {
   color: var(--accent);
+}
+
+/* Claude 카드 헤더: 좁아지면 덜 중요한 것부터 숨긴다 (git → 게이지 → 상태) */
+.board-card-title {
+  flex: 1 1 3rem;
+}
+
+@container card-head (max-width: 420px) {
+  .board-card-git {
+    display: none;
+  }
+}
+
+@container card-head (max-width: 330px) {
+  .claude-ctx-gauge {
+    display: none;
+  }
+}
+
+@container card-head (max-width: 270px) {
+  .claude-usage,
+  .board-card-status {
+    display: none;
+  }
+}
+
+.board-card.is-minimized .board-card-git,
+.board-card.is-minimized .claude-usage,
+.board-card.is-minimized .claude-conflict-chip {
+  display: none;
+}
+
+/* 브랜치 팝오버 */
+.claude-git-pop {
+  gap: 0.45rem;
+}
+
+.cgp-branch {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  min-width: 0;
+  word-break: break-all;
+}
+
+.cgp-name {
+  font-family: var(--mono);
+  font-weight: 650;
+  color: var(--text);
+}
+
+.cgp-op {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.cgp-commits {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.cgp-commit {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.cgp-hash {
+  flex: none;
+  font-family: var(--mono);
+  color: var(--text-3);
+}
+
+.cgp-subject {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cgp-claude {
+  flex: none;
+  display: grid;
+  color: #d97757;
+}
+
+.cgp-commit .cup-sub {
+  flex: none;
+}
+
+.cgp-pr,
+.cgp-open {
+  align-self: flex-start;
+  border: 0;
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text-2);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  cursor: pointer;
+}
+
+.cgp-pr:hover,
+.cgp-open:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 12%, transparent);
 }
