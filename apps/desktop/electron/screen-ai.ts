@@ -26,7 +26,7 @@ const JXA_WINDOW = `
 ObjC.import('CoreGraphics');
 function run(argv) {
   const want = argv[0].toLowerCase();
-  const alias = /iphone\s*mirroring|iphone\s*미러링|^미러링$/.test(want) ? ['iphone mirroring', 'iphone 미러링'] : [want];
+  const alias = /iphone\\s*mirroring|iphone\\s*미러링|^미러링$/.test(want) ? ['iphone mirroring', 'iphone 미러링'] : [want];
   const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, 0)));
   const ws = list.filter(w => w.kCGWindowLayer === 0 && alias.some(n => String(w.kCGWindowOwnerName).toLowerCase().includes(n)) && w.kCGWindowBounds.Width > 100 && w.kCGWindowBounds.Height > 100)
     .sort((a, b) => b.kCGWindowBounds.Width * b.kCGWindowBounds.Height - a.kCGWindowBounds.Width * a.kCGWindowBounds.Height);
