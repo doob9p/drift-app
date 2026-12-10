@@ -11,6 +11,8 @@ import type {
   SavedSession,
 } from "@drift/core";
 
+export type PermissionStatus = { supported: boolean; screen: boolean; accessibility: boolean };
+
 export type AgentLeadCard = { cwd: string; title: string; prompt: string };
 
 export type DesktopApi = {
@@ -880,6 +882,10 @@ export type DesktopApi = {
   potomon: PotomonBridge;
   inbox: InboxBridge;
   handoff: HandoffBridge;
+  permissions: {
+    status: () => Promise<PermissionStatus>;
+    request: (kind: "screen" | "accessibility") => Promise<PermissionStatus>;
+  };
 };
 
 // 넘기기 (electron/handoff.ts 와 짝)
@@ -1368,6 +1374,10 @@ const api: DesktopApi = {
     draft: (sourceCardId) => ipcRenderer.invoke("handoff:draft", sourceCardId),
     save: (input) => ipcRenderer.invoke("handoff:save", input),
     deliver: (input) => ipcRenderer.invoke("handoff:deliver", input),
+  },
+  permissions: {
+    status: () => ipcRenderer.invoke("permissions:status"),
+    request: (kind) => ipcRenderer.invoke("permissions:request", kind),
   },
   potomon: {
     state: () => ipcRenderer.invoke("potomon:state"),

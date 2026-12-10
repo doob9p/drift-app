@@ -725,6 +725,10 @@ app.innerHTML = `
             <span class="settings-side-ico" aria-hidden="true">${icons.inbox(15)}</span>
             <span>수신함</span>
           </button>
+          <button type="button" class="settings-side-item" data-settings-cat="permissions">
+            <span class="settings-side-ico" aria-hidden="true">${icons.shield(15)}</span>
+            <span data-i18n="settings.cat.permissions">Permissions</span>
+          </button>
           <button type="button" class="settings-side-item" data-settings-cat="updates">
             <span class="settings-side-ico" aria-hidden="true">${icons.refresh(15)}</span>
             <span data-i18n="settings.cat.updates">Updates</span>
@@ -937,6 +941,10 @@ app.innerHTML = `
         </div>
 
         <div class="settings-pane hidden" data-settings-pane="inbox" id="settings-inbox"></div>
+
+        <div class="settings-pane hidden" data-settings-pane="permissions">
+          <div class="settings-about" id="settings-perms"></div>
+        </div>
 
         <div class="settings-pane hidden" data-settings-pane="updates">
           <div class="settings-about" id="settings-about">
@@ -2992,6 +3000,7 @@ gitPane = mountGitPane({
 
 // Commits made in a terminal or another app while Drift was in the background.
 window.addEventListener("focus", () => {
+  if (settingsModalOpen && settingsCategory === "permissions") void renderSettingsPermissions();
   projectsRail?.scheduleRefresh();
   gitPane?.scheduleRefresh();
 });
@@ -4043,12 +4052,45 @@ function refitTerminals(opts?: { force?: boolean }): void {
   }
 }
 
-type SettingsCategory = "general" | "board" | "inbox" | "updates";
+type SettingsCategory = "general" | "board" | "inbox" | "permissions" | "updates";
 
 let activeNav: NavId = "sessions";
 let settingsModalOpen = false;
 let navBeforeSettings: Exclude<NavId, "settings"> = "sessions";
 let settingsCategory: SettingsCategory = "general";
+
+type PermKind = "screen" | "accessibility";
+
+async function renderSettingsPermissions(): Promise<void> {
+  const host = document.getElementById("settings-perms");
+  if (!host) return;
+  const st = await api.permissions.status();
+  if (!st.supported) {
+    host.textContent = t("settings.perm.macOnly");
+    return;
+  }
+  const rows: Array<{ kind: PermKind; label: string; ok: boolean }> = [
+    { kind: "screen", label: t("settings.perm.screen"), ok: st.screen },
+    { kind: "accessibility", label: t("settings.perm.accessibility"), ok: st.accessibility },
+  ];
+  host.innerHTML = rows
+    .map(
+      (r) => `<div class="settings-update-row">
+        <span class="settings-about-label">${r.label}</span>
+        ${
+          r.ok
+            ? `<span class="settings-version">${t("settings.perm.granted")}</span>`
+            : `<button type="button" class="settings-update-check" data-perm="${r.kind}">${t("settings.perm.allow")}</button>`
+        }
+      </div>`
+    )
+    .join("");
+  host.querySelectorAll<HTMLButtonElement>("[data-perm]").forEach((btn) => {
+    btn.onclick = () => {
+      void api.permissions.request(btn.dataset.perm as PermKind).then(() => renderSettingsPermissions());
+    };
+  });
+}
 
 function setSettingsCategory(cat: SettingsCategory): void {
   settingsCategory = cat;
@@ -4062,6 +4104,7 @@ function setSettingsCategory(cat: SettingsCategory): void {
     .forEach((pane) => {
       pane.classList.toggle("hidden", pane.dataset.settingsPane !== cat);
     });
+  if (cat === "permissions") void renderSettingsPermissions();
 }
 
 function openSettingsModal(category?: SettingsCategory): void {

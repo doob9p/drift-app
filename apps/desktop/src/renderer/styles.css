@@ -1095,6 +1095,7 @@ body.is-resizing-col {
 }
 
 .claude-proj-row-top {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 0.35rem;
@@ -1170,10 +1171,15 @@ body.is-resizing-col {
 }
 
 .claude-proj-actions {
+  position: absolute;
+  top: 50%;
+  right: -0.2rem;
+  transform: translateY(-50%);
   display: none;
   align-items: center;
-  gap: 0.12rem;
-  flex-shrink: 0;
+  gap: 0.1rem;
+  padding: 0 0.2rem 0 1.4rem;
+  background: linear-gradient(to right, transparent, var(--elevated) 1.2rem);
 }
 
 .claude-proj-row:hover .claude-proj-actions,
@@ -11636,4 +11642,45 @@ button.git-session:hover {
 .cgp-open:hover {
   color: var(--text);
   background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+.claude-proj-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 9rem;
+  padding: 0.22rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+  display: grid;
+}
+
+.claude-proj-menu button {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  margin: 0;
+  padding: 0.4rem 0.55rem;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.76rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.claude-proj-menu button:hover {
+  background: var(--hover);
+}
+
+.claude-proj-menu button.is-danger {
+  color: var(--danger);
+}
+
+.claude-proj-menu button.is-danger:hover {
+  background: var(--danger-soft);
 }

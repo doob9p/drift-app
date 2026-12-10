@@ -458,6 +458,55 @@ export function createProjectsRail(
     await refresh();
   }
 
+  let rowPopover: HTMLElement | null = null;
+  function closeRowPopover(): void {
+    rowPopover?.remove();
+    rowPopover = null;
+    document.removeEventListener("pointerdown", onPopoverOutside, true);
+    document.removeEventListener("keydown", onPopoverKey, true);
+  }
+  function onPopoverOutside(e: Event): void {
+    if (rowPopover && !rowPopover.contains(e.target as Node)) closeRowPopover();
+  }
+  function onPopoverKey(e: KeyboardEvent): void {
+    if (e.key === "Escape") closeRowPopover();
+  }
+  function openRowPopover(
+    anchor: HTMLElement,
+    items: { label: string; icon: string; danger?: boolean; run: () => void }[]
+  ): void {
+    const wasOpen = rowPopover !== null;
+    closeRowPopover();
+    if (wasOpen) return;
+    const pop = document.createElement("div");
+    pop.className = "claude-proj-menu";
+    pop.setAttribute("role", "menu");
+    for (const it of items) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("role", "menuitem");
+      if (it.danger) b.classList.add("is-danger");
+      b.innerHTML = `${it.icon}<span></span>`;
+      (b.lastElementChild as HTMLElement).textContent = it.label;
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeRowPopover();
+        it.run();
+      });
+      pop.append(b);
+    }
+    document.body.append(pop);
+    const r = anchor.getBoundingClientRect();
+    const w = pop.offsetWidth;
+    const h = pop.offsetHeight;
+    pop.style.left = `${Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))}px`;
+    const below = r.bottom + 4;
+    pop.style.top = `${below + h > window.innerHeight - 8 ? r.top - h - 4 : below}px`;
+    rowPopover = pop;
+    document.addEventListener("pointerdown", onPopoverOutside, true);
+    document.addEventListener("keydown", onPopoverKey, true);
+  }
+
   function renderRow(
     f: ProjectFolder,
     label: string,
@@ -516,45 +565,53 @@ export function createProjectsRail(
     const actions = document.createElement("div");
     actions.className = "claude-proj-actions";
 
+    type MenuItem = { label: string; icon: string; danger?: boolean; run: () => void };
+    const menuItems: MenuItem[] = [];
     if (repoForWt) {
-      const wtBtn = document.createElement("button");
-      wtBtn.type = "button";
-      wtBtn.className = "icon ghost claude-proj-action";
-      wtBtn.title = t("projects.worktree.add");
-      wtBtn.setAttribute("aria-label", t("projects.worktree.add"));
-      wtBtn.innerHTML = icons.gitBranch(13);
-      wtBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        openWorktreeForm(repoForWt);
+      menuItems.push({
+        label: t("projects.worktree.add"),
+        icon: icons.gitBranch(13),
+        run: () => openWorktreeForm(repoForWt),
       });
-      actions.append(wtBtn);
+    }
+    if (handlers.openMcp) {
+      menuItems.push({
+        label: t("mcp.openForFolder"),
+        icon: icons.server(13),
+        run: () => {
+          setActiveCwd(f.path);
+          handlers.openMcp?.(f.path);
+        },
+      });
+    }
+    if (f.worktreeOf) {
+      menuItems.push({
+        label: t("projects.worktree.remove"),
+        icon: icons.trash(13),
+        danger: true,
+        run: () => void removeWt(f.path),
+      });
+    } else if (f.listedInClaude) {
+      menuItems.push({
+        label: t("projects.forget"),
+        icon: icons.close(13),
+        danger: true,
+        run: () => void forgetFolder(f),
+      });
     }
 
-    if (f.worktreeOf) {
-      const rmBtn = document.createElement("button");
-      rmBtn.type = "button";
-      rmBtn.className = "icon ghost claude-proj-action";
-      rmBtn.title = t("projects.worktree.remove");
-      rmBtn.setAttribute("aria-label", t("projects.worktree.remove"));
-      rmBtn.innerHTML = icons.trash(13);
-      rmBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        void removeWt(f.path);
-      });
-      actions.append(rmBtn);
-    } else if (f.listedInClaude) {
-      const forgetBtn = document.createElement("button");
-      forgetBtn.type = "button";
-      forgetBtn.className = "icon ghost claude-proj-action";
-      forgetBtn.title = t("projects.forget");
-      forgetBtn.setAttribute("aria-label", t("projects.forget"));
-      forgetBtn.innerHTML = icons.close(13);
-      forgetBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        void forgetFolder(f);
-      });
-      actions.append(forgetBtn);
-    }
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "icon ghost claude-proj-action claude-proj-action-primary";
+    openBtn.title = t("projects.openClaude");
+    openBtn.setAttribute("aria-label", t("projects.openClaude"));
+    openBtn.innerHTML = icons.bot(13);
+    openBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setActiveCwd(f.path);
+      void handlers.openClaudeAt(f.path);
+    });
+    actions.append(openBtn);
 
     if (handlers.openGit && f.branch) {
       const gitBtn = document.createElement("button");
@@ -570,33 +627,20 @@ export function createProjectsRail(
       actions.append(gitBtn);
     }
 
-    if (handlers.openMcp) {
-      const mcpBtn = document.createElement("button");
-      mcpBtn.type = "button";
-      mcpBtn.className = "icon ghost claude-proj-action";
-      mcpBtn.title = t("mcp.openForFolder");
-      mcpBtn.setAttribute("aria-label", t("mcp.openForFolder"));
-      mcpBtn.innerHTML = icons.server(13);
-      mcpBtn.addEventListener("click", (e) => {
+    if (menuItems.length) {
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "icon ghost claude-proj-action";
+      moreBtn.title = t("projects.import.more");
+      moreBtn.setAttribute("aria-label", t("projects.import.more"));
+      moreBtn.setAttribute("aria-haspopup", "menu");
+      moreBtn.innerHTML = icons.more(14);
+      moreBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        setActiveCwd(f.path);
-        handlers.openMcp?.(f.path);
+        openRowPopover(moreBtn, menuItems);
       });
-      actions.append(mcpBtn);
+      actions.append(moreBtn);
     }
-
-    const openBtn = document.createElement("button");
-    openBtn.type = "button";
-    openBtn.className = "icon ghost claude-proj-action claude-proj-action-primary";
-    openBtn.title = t("projects.openClaude");
-    openBtn.setAttribute("aria-label", t("projects.openClaude"));
-    openBtn.innerHTML = icons.bot(13);
-    openBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      setActiveCwd(f.path);
-      void handlers.openClaudeAt(f.path);
-    });
-    actions.append(openBtn);
 
     top.append(main, actions);
     row.append(top);

@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  desktopCapturer,
   ipcMain,
   Menu,
   nativeImage,
@@ -12,6 +13,7 @@ import {
   dialog,
   session,
   shell,
+  systemPreferences,
   type MenuItemConstructorOptions,
   type NativeImage,
 } from "electron";
@@ -2207,6 +2209,28 @@ function registerIpc(): void {
     unregisterClaudeByTab(tabId);
   });
 
+  // macOS privacy permissions the screen_* tools depend on (Screen Recording, Accessibility).
+  const permissionStatus = () => ({
+    supported: process.platform === "darwin",
+    screen: process.platform === "darwin" && systemPreferences.getMediaAccessStatus("screen") === "granted",
+    accessibility: process.platform === "darwin" && systemPreferences.isTrustedAccessibilityClient(false),
+  });
+  ipcMain.handle("permissions:status", () => permissionStatus());
+  ipcMain.handle("permissions:request", async (_e, kind: unknown) => {
+    if (process.platform !== "darwin") return permissionStatus();
+    if (kind === "accessibility") {
+      // Registers Drift in the list and shows the system prompt.
+      systemPreferences.isTrustedAccessibilityClient(true);
+      await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+    } else if (kind === "screen") {
+      // A capture attempt makes macOS add Drift to the Screen Recording list.
+      await desktopCapturer
+        .getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } })
+        .catch(() => undefined);
+      await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+    }
+    return permissionStatus();
+  });
   ipcMain.handle("claude:detect", async () => ensureClaudeHost().detectClaudeCli());
   ipcMain.handle("claude:get-usage-cache", async () => loadClaudeUsageCache());
 
