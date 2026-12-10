@@ -46,7 +46,7 @@ import type {
   TerminalCard,
 } from "./board-types.js";
 import type { WebCard } from "./board-types.js";
-import { basenamePath, renderArtifactHtml } from "./artifact-preview.js";
+import { basenamePath, highlightArtifactHtml, renderArtifactHtml } from "./artifact-preview.js";
 import { renderMarkdown } from "./markdown.js";
 import {
   mountJournalEditor,
@@ -4441,6 +4441,10 @@ export function createBoardPane(
       return;
     }
     body.innerHTML = renderArtifactHtml(card.path, content);
+    const plain = body.firstElementChild;
+    void highlightArtifactHtml(card.path, content).then((html) => {
+      if (html && body.firstElementChild === plain) body.innerHTML = html;
+    });
   }
 
   function escapeArtifactText(s: string): string {
