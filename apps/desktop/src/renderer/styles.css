@@ -12155,8 +12155,8 @@ button.git-session:hover {
     from var(--ang),
     transparent 0deg,
     transparent 200deg,
-    color-mix(in srgb, var(--accent) 90%, transparent) 320deg,
-    color-mix(in srgb, var(--accent) 40%, #fff) 360deg
+    color-mix(in srgb, var(--claude) 90%, transparent) 320deg,
+    color-mix(in srgb, var(--claude) 40%, #fff) 360deg
   );
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
@@ -12179,12 +12179,12 @@ button.git-session:hover {
   0% {
     box-shadow:
       0 10px 28px rgba(0, 0, 0, 0.28),
-      0 0 0 0 color-mix(in srgb, var(--accent) 70%, transparent);
+      0 0 0 0 color-mix(in srgb, var(--claude) 70%, transparent);
   }
   35% {
     box-shadow:
       0 10px 28px rgba(0, 0, 0, 0.28),
-      0 0 30px 2px color-mix(in srgb, var(--accent) 50%, transparent);
+      0 0 30px 2px color-mix(in srgb, var(--claude) 50%, transparent);
   }
   100% {
     box-shadow:
@@ -12194,8 +12194,8 @@ button.git-session:hover {
 }
 
 .flow-edge-dot {
-  fill: color-mix(in srgb, var(--flow-wire-live) 55%, #fff);
-  filter: drop-shadow(0 0 2px var(--flow-wire-live));
+  fill: color-mix(in srgb, var(--claude) 55%, #fff);
+  filter: drop-shadow(0 0 2px var(--claude));
 }
 
 .flow-edge-dot.is-fail {

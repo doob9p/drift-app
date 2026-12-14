@@ -1447,7 +1447,7 @@ export function createBoardPane(
   let flowRaf = 0;
   let flowTimer = 0;
   let flowLast = 0;
-  let flowRgb: [number, number, number] = [79, 143, 202];
+  let flowRgb: [number, number, number] = [217, 119, 87];
   let flowOrigin = { x: 0, y: 0, w: 1, h: 1 };
 
   function parseCssColor(v: string): [number, number, number] | null {
@@ -1654,7 +1654,7 @@ export function createBoardPane(
           ctx.lineTo(x, y);
           ctx.stroke();
         }
-        ctx.fillStyle = `rgba(190,222,255,${0.9 * fade})`;
+        ctx.fillStyle = `rgba(255,226,208,${0.9 * fade})`;
         ctx.beginPath();
         ctx.arc(x, y, sz * 0.7, 0, Math.PI * 2);
         ctx.fill();
@@ -2044,7 +2044,7 @@ export function createBoardPane(
     flowCanvas.style.width = `${lw}px`;
     flowCanvas.style.height = `${lh}px`;
     if (flowLinks.length > 0) {
-      const col = parseCssColor(getComputedStyle(root).getPropertyValue("--accent"));
+      const col = parseCssColor(getComputedStyle(root).getPropertyValue("--claude"));
       if (col) flowRgb = col;
     } else {
       stopFlow();
