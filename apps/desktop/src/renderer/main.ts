@@ -6103,11 +6103,6 @@ async function askClaudeAboutPdf(
   }
   const sep = pdf.path.includes("\\") && !pdf.path.includes("/") ? "\\" : "/";
   const dir = pdf.path.slice(0, Math.max(1, pdf.path.lastIndexOf(sep))) || "/";
-  const prompt = !quote
-    ? t("board.pdf.prompt", { path: pdf.path })
-    : quote.image
-      ? t("board.pdf.promptArea", { path: pdf.path, page: String(quote.page) })
-      : t("board.pdf.promptQuote", { path: pdf.path, page: String(quote.page), quote: quoted.trim() });
   // Start in the active project (already trusted) and grant the PDF's folder
   // with --add-dir: a session rooted in Downloads/Desktop would first stop at
   // Claude Code's "trust this folder?" prompt.
@@ -6121,11 +6116,12 @@ async function askClaudeAboutPdf(
     homeDirCache ||
     (await api.getHomeDir()) ||
     dir;
+  // Nothing is sent: once the session is ready the PDF reference (and the
+  // selection, if any) is pasted so the user can type their question.
   const card = await openClaudeSession({
     cwd,
     addDirs: [dir],
     title: pdf.title.replace(/\.pdf$/i, ""),
-    initialPrompt: prompt,
     // Empty space beside the PDF: a card dropped on top of another one
     // hides the link line (links are drawn under cards).
     layout: board.freeSpotBeside(pdf.id) ?? { x: pdf.x + pdf.w + 120, y: pdf.y },
@@ -6134,6 +6130,56 @@ async function askClaudeAboutPdf(
   board.linkPdf(pdf.id, card.id);
   board.focusCard(card.id);
   scheduleBoardSave();
+  if (await waitClaudePromptReady(card.id)) {
+    const title = pdf.title.replace(/["\r\n]+/g, " ").trim();
+    const livePdf = board.findCard(pdf.id);
+    const page = quote?.page ?? (livePdf?.kind === "pdf" ? livePdf.page : undefined) ?? 1;
+    const ref = `[pdf "${title}" "${pdf.path}" p.${page}] ${quoted}`;
+    const live = board.findCard(card.id);
+    if (live?.kind === "claude") {
+      await api.writeTerminal(live.tabId, ref);
+      await focusClaudeTab(live.tabId);
+    }
+  }
+}
+
+/**
+ * Resolves true once a Claude card's prompt can take typing, false if it never
+ * does (closed, CLI missing, a trust prompt left unanswered). Claude Code sends
+ * no hook at startup, so watch the screen: the input box (❯) is drawn, no
+ * "Enter to confirm" dialog is up, and the screen has stopped changing.
+ */
+function waitClaudePromptReady(cardId: string, timeoutMs = 180_000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let last = "";
+    let stable = 0;
+    const tick = (): void => {
+      const card = board.findCard(cardId);
+      const tab = card?.kind === "claude" ? state.tabs.get(card.tabId) : undefined;
+      if (!card || Date.now() - started > timeoutMs) {
+        resolve(false);
+        return;
+      }
+      if (tab) {
+        const buf = tab.term.buffer.active;
+        let screen = "";
+        for (let i = 0; i < tab.term.rows; i++) {
+          screen += (buf.getLine(buf.viewportY + i)?.translateToString(true) ?? "") + "\n";
+        }
+        const ready =
+          /^\s*❯/m.test(screen) && !/Enter to confirm|Esc to cancel/.test(screen);
+        stable = ready && screen === last ? stable + 1 : 0;
+        last = screen;
+        if (stable >= 2) {
+          resolve(true);
+          return;
+        }
+      }
+      window.setTimeout(tick, 400);
+    };
+    tick();
+  });
 }
 
 /** Insert quoted absolute paths into a Claude card's prompt (no Enter). */

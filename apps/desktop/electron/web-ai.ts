@@ -272,10 +272,12 @@ export function createWebAi(deps: Deps) {
     const args = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<string, unknown>;
     try {
       if (tool === "pdf_view") {
-        const r = (await deps.ask("pdf", {
-          claudeCardId,
-          pdf: typeof args.pdf === "string" ? args.pdf : undefined,
-        })) as { text?: string; image?: { data: string; mimeType: string }; error?: string } | null;
+        // Rendering an image page for Claude can take a few seconds.
+        const r = (await deps.ask(
+          "pdf",
+          { claudeCardId, pdf: typeof args.pdf === "string" ? args.pdf : undefined },
+          20_000
+        )) as { text?: string; image?: { data: string; mimeType: string }; error?: string } | null;
         if (!r) return { error: "The Drift board did not answer." };
         if (r.error) return { error: r.error };
         return { text: r.text || "", ...(r.image ? { image: r.image } : {}) };

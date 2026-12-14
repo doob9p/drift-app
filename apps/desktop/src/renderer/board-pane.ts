@@ -993,7 +993,13 @@ export function createBoardPane(
   /** PDF card id → live viewer (pdf.js) + last selection, for pdf_view. */
   const pdfViewers = new Map<
     string,
-    { viewer: PdfViewer; selection: PdfSelection | null }
+    {
+      viewer: PdfViewer;
+      /** Live selection (cleared when the user clicks elsewhere). */
+      selection: PdfSelection | null;
+      /** Last selection sent with "Claude에게" — pdf_view keeps showing it. */
+      shared?: PdfSelection;
+    }
   >();
   /** PDF card id → zoom by factor (pinch / ctrl+wheel inside the page). */
   const pdfZoomHooks = new Map<string, (factor: number) => void>();
@@ -5381,6 +5387,8 @@ export function createBoardPane(
     quoteChip.addEventListener("click", (e) => {
       e.stopPropagation();
       const quote = pendingQuote;
+      const entry = pdfViewers.get(card.id);
+      if (entry && quote) entry.shared = quote;
       hideQuote();
       window.getSelection()?.removeAllRanges();
       if (quote) handlers.onPdfAsk?.(card.id, quote);
@@ -6845,7 +6853,7 @@ export function createBoardPane(
         `path: ${pdf!.path}`,
         `The user is viewing page ${page}${total ? ` of ${total}` : ""}.`,
       ];
-      const sel = live?.selection;
+      const sel = live?.selection ?? live?.shared;
       let image: string | undefined;
       if (sel?.image) {
         lines.push(`The user selected an area on page ${sel.page}; the attached image is that area.`);
