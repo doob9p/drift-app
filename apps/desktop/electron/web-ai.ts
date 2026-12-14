@@ -275,9 +275,10 @@ export function createWebAi(deps: Deps) {
         const r = (await deps.ask("pdf", {
           claudeCardId,
           pdf: typeof args.pdf === "string" ? args.pdf : undefined,
-        })) as { text?: string; error?: string } | null;
+        })) as { text?: string; image?: { data: string; mimeType: string }; error?: string } | null;
         if (!r) return { error: "The Drift board did not answer." };
-        return r.error ? { error: r.error } : { text: r.text || "" };
+        if (r.error) return { error: r.error };
+        return { text: r.text || "", ...(r.image ? { image: r.image } : {}) };
       }
 
       if (tool === "web_list") {

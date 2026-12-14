@@ -553,10 +553,18 @@ export type BoardPane = {
   }) => PdfCard;
   /** Link a PDF card to a Claude card (soft link + pdf_view default). */
   linkPdf: (pdfCardId: string, claudeCardId: string) => void;
+  /**
+   * Top-left for a w×h card beside `cardId` that overlaps no other card
+   * (so the link line between them stays visible).
+   */
+  freeSpotBeside: (cardId: string, w?: number, h?: number) => { x: number; y: number } | null;
   /** Claude cards linked to this PDF (newest first). */
   linkedClaudeForPdf: (pdfCardId: string) => ClaudeCard | undefined;
   /** Claude pdf_view: what the user is looking at in a PDF card. */
-  pdfViewForAi: (claudeCardId: string, cardArg?: string) => Promise<{ text?: string; error?: string }>;
+  pdfViewForAi: (
+    claudeCardId: string,
+    cardArg?: string
+  ) => Promise<{ text?: string; image?: { data: string; mimeType: string }; error?: string }>;
   /** Open (or focus) a live web card for a URL. */
   addWeb: (url: string, opts?: { sourceCardId?: string }) => WebCard;
   /** Reflect a page zoom change made inside a web card guest (keyboard). */
@@ -1679,7 +1687,7 @@ export function createBoardPane(
       }
       const active =
         focus?.cardId === pdf.id || focus?.cardId === source.id;
-      pushBezierLink(parts, source, pdf, active, "cwd");
+      pushBezierLink(parts, source, pdf, active, "term");
     }
     linksSvg.innerHTML = parts.join("");
   }
@@ -5254,6 +5262,7 @@ export function createBoardPane(
     const hideQuote = (): void => {
       pendingQuote = null;
       quoteChip.hidden = true;
+      viewer?.clearBox();
       const entry = pdfViewers.get(card.id);
       if (entry) entry.selection = null;
     };
@@ -5715,6 +5724,71 @@ export function createBoardPane(
     cardEls.get(cardId)?.remove();
     cardEls.delete(cardId);
     markMinimapDirty();
+  }
+
+  function freeSpotBeside(
+    anchor: BoardCard,
+    w: number,
+    h: number
+  ): { x: number; y: number } {
+    const GAP = 120;
+    const PAD = 24;
+    const a = cardRect(anchor);
+    const overlapsAny = (x: number, y: number, rw: number, rh: number, pad: number): boolean =>
+      cards.some((c) => {
+        if (c.id === anchor.id) return false;
+        const r = cardRect(c);
+        return (
+          x < r.x + r.w + pad &&
+          r.x < x + rw + pad &&
+          y < r.y + r.h + pad &&
+          r.y < y + rh + pad
+        );
+      });
+    const hits = (x: number, y: number): boolean => {
+      // Right/bottom may run past the world: the auto board grows to fit.
+      if (
+        x < WORLD.x ||
+        y < WORLD.y ||
+        (boardSizeId !== "auto" &&
+          (x + w > WORLD.x + WORLD.w || y + h > WORLD.y + WORLD.h)) ||
+        overlapsAny(x, y, w, h, PAD)
+      ) {
+        return true;
+      }
+      // The link runs between the facing edges' midpoints: keep that clear too.
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      const acx = a.x + a.w / 2;
+      const acy = a.y + a.h / 2;
+      let p1: { x: number; y: number };
+      let p2: { x: number; y: number };
+      if (Math.abs(cx - acx) >= Math.abs(cy - acy)) {
+        p1 = { x: cx >= acx ? a.x + a.w : a.x, y: acy };
+        p2 = { x: cx >= acx ? x : x + w, y: cy };
+      } else {
+        p1 = { x: acx, y: cy >= acy ? a.y + a.h : a.y };
+        p2 = { x: cx, y: cy >= acy ? y : y + h };
+      }
+      const lx = Math.min(p1.x, p2.x);
+      const ly = Math.min(p1.y, p2.y);
+      return overlapsAny(lx, ly, Math.abs(p2.x - p1.x), Math.abs(p2.y - p1.y), 4);
+    };
+    const candidates: Array<{ x: number; y: number }> = [
+      { x: a.x + a.w + GAP, y: a.y },
+      { x: a.x, y: a.y + a.h + GAP },
+      { x: a.x - GAP - w, y: a.y },
+      { x: a.x, y: a.y - GAP - h },
+    ];
+    // Then further out to the right / below, in card-sized steps.
+    for (let i = 1; i <= 8; i++) {
+      const dy = i * (h / 2);
+      candidates.push({ x: a.x + a.w + GAP, y: a.y + dy });
+      candidates.push({ x: a.x + a.w + GAP, y: a.y - dy });
+      candidates.push({ x: a.x - GAP - w, y: a.y + dy });
+      candidates.push({ x: a.x - GAP - w, y: a.y - dy });
+    }
+    return candidates.find((c) => !hits(c.x, c.y)) ?? candidates[0]!;
   }
 
   /** Spawn near the current camera view (not world 0,0). */
@@ -6726,6 +6800,10 @@ export function createBoardPane(
       updateLinks();
       schedulePersist();
     },
+    freeSpotBeside(cardId, w = TERM_W, h = TERM_H) {
+      const anchor = cards.find((c) => c.id === cardId);
+      return anchor ? freeSpotBeside(anchor, w, h) : null;
+    },
     linkedClaudeForPdf(pdfCardId) {
       const pdf = cards.find((c): c is PdfCard => c.kind === "pdf" && c.id === pdfCardId);
       if (!pdf?.sourceCardId) return undefined;
@@ -6768,17 +6846,36 @@ export function createBoardPane(
         `The user is viewing page ${page}${total ? ` of ${total}` : ""}.`,
       ];
       const sel = live?.selection;
-      if (sel?.text) lines.push(`Selected text (page ${sel.page}): "${sel.text.slice(0, 2000)}"`);
-      else lines.push("No text is selected.");
+      let image: string | undefined;
+      if (sel?.image) {
+        lines.push(`The user selected an area on page ${sel.page}; the attached image is that area.`);
+        image = sel.image;
+      } else if (sel?.text) {
+        lines.push(`Selected text (page ${sel.page}): "${sel.text.slice(0, 2000)}"`);
+      } else {
+        lines.push("Nothing is selected.");
+      }
       if (live) {
         const text = await live.viewer.pageText(page, 3000);
-        lines.push("", `--- Text of page ${page} ---`, text || "(no extractable text; it may be a scanned page — use Read for the image)");
+        if (text) {
+          lines.push("", `--- Text of page ${page} ---`, text);
+        } else {
+          lines.push("", `Page ${page} has no text layer (it is an image).`);
+          if (!image) {
+            image = await live.viewer.pageImage(page);
+            lines.push("The attached image is the whole page.");
+          }
+        }
       }
       lines.push(
         "",
-        `For figures, layout or other pages, use the Read tool: file_path "${pdf!.path}", pages "${page}".`
+        `For other pages, use the Read tool: file_path "${pdf!.path}", pages "${page}".`
       );
-      return { text: lines.join("\n") };
+      const m = image?.match(/^data:(image\/[a-z]+);base64,(.+)$/);
+      return {
+        text: lines.join("\n"),
+        ...(m ? { image: { mimeType: m[1]!, data: m[2]! } } : {}),
+      };
     },
     addWeb(url, opts) {
       return openWebCard(url, opts);

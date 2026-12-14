@@ -6083,13 +6083,16 @@ function absolutePathsFromFiles(files: File[]): string[] {
  */
 async function askClaudeAboutPdf(
   pdfCardId: string,
-  quote?: { text: string; page: number }
+  quote?: { text: string; page: number; image?: string }
 ): Promise<void> {
   const pdf = board.findCard(pdfCardId);
   if (!pdf || pdf.kind !== "pdf") return;
-  const quoted = quote
-    ? `"${quote.text.replace(/["\r\n]+/g, " ").trim().slice(0, 1500)}" (${pdf.title} p.${quote.page}) `
-    : "";
+  // A box on an image page travels as an image through pdf_view.
+  const quoted = !quote
+    ? ""
+    : quote.image
+      ? `${t("board.pdf.areaRef", { title: pdf.title, page: String(quote.page) })} `
+      : `"${quote.text.replace(/["\r\n]+/g, " ").trim().slice(0, 1500)}" (${pdf.title} p.${quote.page}) `;
   const linked = board.linkedClaudeForPdf(pdf.id);
   if (linked) {
     board.setFocus({ kind: "claude", cardId: linked.id, tabId: linked.tabId });
@@ -6100,23 +6103,36 @@ async function askClaudeAboutPdf(
   }
   const sep = pdf.path.includes("\\") && !pdf.path.includes("/") ? "\\" : "/";
   const dir = pdf.path.slice(0, Math.max(1, pdf.path.lastIndexOf(sep))) || "/";
-  const prompt = quote
-    ? t("board.pdf.promptQuote", { path: pdf.path, page: String(quote.page), quote: quoted.trim() })
-    : t("board.pdf.prompt", { path: pdf.path });
+  const prompt = !quote
+    ? t("board.pdf.prompt", { path: pdf.path })
+    : quote.image
+      ? t("board.pdf.promptArea", { path: pdf.path, page: String(quote.page) })
+      : t("board.pdf.promptQuote", { path: pdf.path, page: String(quote.page), quote: quoted.trim() });
   // Start in the active project (already trusted) and grant the PDF's folder
   // with --add-dir: a session rooted in Downloads/Desktop would first stop at
   // Claude Code's "trust this folder?" prompt.
+  const boardClaudeCwd = board
+    .getCards()
+    .filter((c): c is ClaudeCard => c.kind === "claude" && !!c.cwd)
+    .sort((a, b) => b.z - a.z)[0]?.cwd;
   const cwd =
-    projectsRail?.getActiveCwd() || homeDirCache || (await api.getHomeDir()) || dir;
+    projectsRail?.getActiveCwd() ||
+    boardClaudeCwd ||
+    homeDirCache ||
+    (await api.getHomeDir()) ||
+    dir;
   const card = await openClaudeSession({
     cwd,
     addDirs: [dir],
     title: pdf.title.replace(/\.pdf$/i, ""),
     initialPrompt: prompt,
-    layout: { x: pdf.x + pdf.w + 48, y: pdf.y },
+    // Empty space beside the PDF: a card dropped on top of another one
+    // hides the link line (links are drawn under cards).
+    layout: board.freeSpotBeside(pdf.id) ?? { x: pdf.x + pdf.w + 120, y: pdf.y },
   });
   if (!card) return;
   board.linkPdf(pdf.id, card.id);
+  board.focusCard(card.id);
   scheduleBoardSave();
 }
 

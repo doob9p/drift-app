@@ -11835,3 +11835,14 @@ button.git-session:hover {
 .board-card-pdf .textLayer.selecting .endOfContent {
   top: 0;
 }
+/* Image-only pages (no text layer): drag a box to pick an area for Claude. */
+.board-card-pdf .pdf-page.is-image-page {
+  cursor: crosshair;
+}
+.board-card-pdf .pdf-box {
+  position: absolute;
+  z-index: 2;
+  border: 1.5px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  pointer-events: none;
+}
