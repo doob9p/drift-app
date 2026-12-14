@@ -1,6 +1,6 @@
 # 시작하기
 
-Drift는 터미널과 Claude Code 세션을 카드로 펼쳐 두는 데스크톱 앱입니다.
+Drift는 터미널, Claude Code 세션, PDF, 웹 페이지를 카드로 펼쳐 두는 데스크톱 앱입니다.
 
 ## 설치
 
@@ -25,7 +25,11 @@ Drift는 터미널과 Claude Code 세션을 카드로 펼쳐 두는 데스크톱
 
 - [보드와 셸](/board): 카드 배치, 로컬·SSH 셸
 - [Claude Code 카드](/claude): 상태 표시, 컨텍스트·비용, 파일 충돌, 다른 카드로 넘기기
+- [PDF 카드](/pdf): PDF를 열어 Claude와 읽고 버전 비교
+- [Git 서랍](/git): 커밋 그래프와 Claude 카드의 작업
+- [Claude가 쓰는 도구](/claude-tools): 웹 카드 제어, Flows, 다른 Mac 앱, 보드의 움직임
 - [자동화](/automations): 정해진 시각에 Claude 실행
 - [팀 수신함](/inbox): 작업 지시서 주고받기
+- [에이전트와 팀](/agents): 개인 에이전트 대화, 팀에 작업 맡기기
 - [메모](/memo): 폴더 저널, 검색, 요약
 - [설정과 업데이트](/settings)

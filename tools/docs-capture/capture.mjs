@@ -8,6 +8,7 @@ const b = await puppeteer.launch({ executablePath: "/Applications/Google Chrome.
 for (const [name, sc] of Object.entries(scenes)) {
   if (only && only !== "all" && only !== name) continue;
   const p = await b.newPage();
+  if (sc.viewport) await p.setViewport({ ...sc.viewport, deviceScaleFactor: 2 });
   const errs = [];
   p.on("pageerror", (e) => errs.push(e.message));
   await p.evaluateOnNewDocument((s) => { window.__scene = s; }, sc.scene || {});
@@ -17,7 +18,7 @@ for (const [name, sc] of Object.entries(scenes)) {
   if (sc.arrange) { await p.click("#btn-board-arrange"); await new Promise((r) => setTimeout(r, 1000)); }
   for (const fn of sc.steps || []) await fn(p);
   await new Promise((r) => setTimeout(r, 600));
-  await p.screenshot({ path: `${out}/${sc.file}.png` });
+  await p.screenshot({ path: `${out}/${sc.file}.png`, ...(sc.clip ? { clip: sc.clip } : {}) });
   console.log(name, "→", `${out}/${sc.file}.png`, errs.length ? "ERR: " + [...new Set(errs)].join("; ") : "");
   await p.close();
 }

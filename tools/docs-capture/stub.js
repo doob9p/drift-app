@@ -30,7 +30,7 @@ const data = {
   getSettings: () => ({ locale: "ko", ...(scene.settings || {}) }),
   listLocalShells: () => ({ platform: "darwin", shells: [{ id: "zsh", label: "zsh", path: "/bin/zsh" }], defaultId: "zsh" }),
   listPipelines: () => [],
-  listClaudeProjects: () => scene.claudeProjects || [],
+  listClaudeProjects: () => ({ folders: scene.claudeProjects || [] }),
   getAppVersion: () => "0.2.1",
   getHomeDir: () => "/Users/demo",
   getClaudeUsageCache: () => null,
@@ -58,8 +58,16 @@ const data = {
   listTabDir: (_t, p) => ({ path: p || "~", home: "/home/deploy", entries: [
     { name: "app", path: "/home/deploy/app", kind: "dir" }, { name: "logs", path: "/home/deploy/logs", kind: "dir" } ] }),
   getTabCwd: () => "/Users/demo/proj/web-app",
+  readPdf: async () => { const r = await fetch(scene.pdfUrl || "/@fs/Users/dongwook/Github/side/drift-app/tools/docs-capture/demo.pdf"); return { data: new Uint8Array(await r.arrayBuffer()) }; },
+  readGitGraph: () => scene.gitGraph || { error: "none" },
+  readGitPrs: () => scene.gitPrs || null,
+  readGitPeek: () => null,
+  "permissions.status": () => scene.permissions || { supported: true, screen: true, accessibility: true },
+  agentsRoom: (id) => (scene.agentRooms || {})[id?.id || id],
   "potomon.hiddenPc": () => true,
-  "inbox.state": () => scene.inbox || { conn: "unconfigured", checkedAt: 0 },
+  "inbox.state": () => scene.inbox || { conn: "unconfigured", connError: null, server: { source: "none", url: null, tokenSaved: false, version: null }, prefs: { name: "", channels: [], prefix: "", notify: true, badge: true, hidden: false, answerFolders: [], lastCwdByChannel: {} }, entries: [], presence: [], loading: false, listError: null, checkedAt: 0, qa: [], qaError: null, sent: [] },
+  agentsState: () => scene.agents || { configured: false, url: "", intervals: {}, roles: {}, agents: [], rooms: [], jobs: [], error: null, lastSyncAt: null },
+  agentsSync: () => scene.agents || { configured: false, url: "", intervals: {}, roles: {}, agents: [], rooms: [], jobs: [], error: null, lastSyncAt: null },
   ...(scene.data || {}),
 };
 
