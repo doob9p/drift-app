@@ -7,8 +7,10 @@ describe("Drift MCP server script", () => {
     expect(() => new Script(MCP_SESSIONS_SOURCE)).not.toThrow();
   });
 
-  it("lists pdf_view and routes it to the board", () => {
-    expect(MCP_SESSIONS_SOURCE).toContain('name: "pdf_view"');
-    expect(MCP_SESSIONS_SOURCE).toContain('params.name === "pdf_view"');
+  it("lists the pdf_* tools and routes them to the board", () => {
+    for (const name of ["pdf_view", "pdf_annotate", "pdf_goto", "pdf_clear", "pdf_compare"]) {
+      expect(MCP_SESSIONS_SOURCE).toContain(`name: "${name}"`);
+    }
+    expect(MCP_SESSIONS_SOURCE).toContain('params.name.startsWith("pdf_")');
   });
 });

@@ -194,6 +194,21 @@ export type PdfCard = BoardCardBase & {
   /** Claude card this PDF is linked to (draws a soft link, pdf_view default). */
   sourceCardId?: string;
   minimized?: boolean;
+  /** Page list (thumbnails) shown on the left. */
+  sidebar?: boolean;
+  /** Marks on pages: version-diff boxes and Claude's notes. */
+  notes?: PdfCardNote[];
+  /** Previous version this PDF was last compared with. */
+  comparedWith?: string;
+};
+
+export type PdfCardNote = {
+  id: string;
+  page: number;
+  note: string;
+  /** Page fractions (0–1), origin top-left. */
+  box?: { x: number; y: number; w: number; h: number };
+  source?: "diff" | "claude";
 };
 
 export type BoardCard =

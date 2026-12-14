@@ -1,6 +1,33 @@
 import { defineConfig } from "vite";
 import electron from "vite-plugin-electron/simple";
 import path from "node:path";
+import { cpSync, createReadStream, existsSync, statSync } from "node:fs";
+import type { Plugin } from "vite";
+
+/**
+ * pdf.js CJK CMaps + standard fonts, served at ./pdfjs/ (dev) and copied into
+ * dist/pdfjs (build). PDFs that don't embed their Korean fonts need them.
+ */
+function pdfjsAssets(): Plugin {
+  const src = path.dirname(require.resolve("pdfjs-dist/package.json"));
+  const dirs = ["cmaps", "standard_fonts"];
+  return {
+    name: "drift-pdfjs-assets",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const m = req.url?.match(/\/pdfjs\/(cmaps|standard_fonts)\/([^?#]+)/);
+        if (!m) return next();
+        const file = path.join(src, m[1]!, path.basename(decodeURIComponent(m[2]!)));
+        if (!existsSync(file) || !statSync(file).isFile()) return next();
+        createReadStream(file).pipe(res);
+      });
+    },
+    writeBundle(options) {
+      const out = options.dir ?? path.resolve(__dirname, "dist");
+      for (const d of dirs) cpSync(path.join(src, d), path.join(out, "pdfjs", d), { recursive: true });
+    },
+  };
+}
 
 export default defineConfig({
   root: path.resolve(__dirname),
@@ -20,6 +47,7 @@ export default defineConfig({
     },
   },
   plugins: [
+    pdfjsAssets(),
     electron({
       main: {
         entry: "electron/main.ts",

@@ -44,6 +44,7 @@ import type {
   FlowInspectCard,
   JournalCard,
   PdfCard,
+  PdfCardNote,
   TerminalCard,
 } from "./board-types.js";
 import type { WebCard } from "./board-types.js";
@@ -56,7 +57,15 @@ import {
 import { askFsText } from "./files-tree.js";
 import { createEditTracker, type EditHunk } from "./claude-conflicts.js";
 import { openConflictDiff } from "./claude-conflict-diff.js";
-import { mountPdfViewer, type PdfSelection, type PdfViewer } from "./pdf-view.js";
+import {
+  mountPdfViewer,
+  openPdfDocument,
+  type OcrLine,
+  type PdfSearchHit,
+  type PdfSelection,
+  type PdfViewer,
+} from "./pdf-view.js";
+import { diffPdfs } from "./pdf-diff.js";
 
 /** Extensible overflow actions on each terminal card (⋯ menu). */
 export type TerminalOverflowAction =
@@ -157,6 +166,10 @@ export type BoardPaneHandlers = {
   onClaudeHandoff?: (sourceCardId: string, target: HandoffTarget) => void;
   /** PDF bytes for a PDF card (main process reads the file). */
   readPdf?: (path: string) => Promise<{ data: Uint8Array } | { error: string }>;
+  /** Absolute path of a dropped file (Electron webUtils). */
+  pathForFile?: (file: File) => string;
+  /** OCR a rendered PDF page; null when OCR isn't available (non-macOS). */
+  ocrPdfPage?: (path: string, page: number, png: string) => Promise<OcrLine[] | null>;
   /** PDF files dropped on empty board space (world coords). */
   onDropPdfFiles?: (files: File[], at: { x: number; y: number }) => void;
   /** Talk to Claude about this PDF: focus the linked Claude card or open one. quote = selected text. */
@@ -560,10 +573,11 @@ export type BoardPane = {
   freeSpotBeside: (cardId: string, w?: number, h?: number) => { x: number; y: number } | null;
   /** Claude cards linked to this PDF (newest first). */
   linkedClaudeForPdf: (pdfCardId: string) => ClaudeCard | undefined;
-  /** Claude pdf_view: what the user is looking at in a PDF card. */
-  pdfViewForAi: (
+  /** Claude pdf_* tools: view / annotate / clear / goto / compare on a PDF card. */
+  pdfAi: (
+    op: string,
     claudeCardId: string,
-    cardArg?: string
+    args: unknown
   ) => Promise<{ text?: string; image?: { data: string; mimeType: string }; error?: string }>;
   /** Open (or focus) a live web card for a URL. */
   addWeb: (url: string, opts?: { sourceCardId?: string }) => WebCard;
@@ -827,7 +841,7 @@ function cardScrollSurface(target: Element): HTMLElement | null {
   if (flowInspect instanceof HTMLElement) return flowInspect;
   const artifactBody = target.closest(".artifact-body");
   if (artifactBody instanceof HTMLElement) return artifactBody;
-  const pdfBody = target.closest(".pdf-body");
+  const pdfBody = target.closest(".pdf-body, .pdf-side");
   if (pdfBody instanceof HTMLElement) return pdfBody;
   const journalEdit =
     target.closest(".journal-editor-shell") ||
@@ -999,6 +1013,15 @@ export function createBoardPane(
       selection: PdfSelection | null;
       /** Last selection sent with "Claude에게" — pdf_view keeps showing it. */
       shared?: PdfSelection;
+    }
+  >();
+  /** PDF card id → card-level actions for Claude's pdf_* tools. */
+  const pdfCardHooks = new Map<
+    string,
+    {
+      setNotes: (notes: PdfCardNote[]) => void;
+      compare: (oldPath: string) => Promise<{ text?: string; error?: string }>;
+      setSidebar: (open: boolean) => void;
     }
   >();
   /** PDF card id → zoom by factor (pinch / ctrl+wheel inside the page). */
@@ -5231,6 +5254,8 @@ export function createBoardPane(
         <span class="board-card-title"></span>
         <div class="board-card-actions">
           <span class="pdf-page-ind" hidden></span>
+          <button type="button" class="icon ghost pdf-side-toggle" title="${t("board.pdf.pages")}" aria-label="${t("board.pdf.pages")}" aria-pressed="false">${icons.panelLeft(12)}</button>
+          <button type="button" class="icon ghost pdf-search-toggle" title="${t("board.pdf.search")}" aria-label="${t("board.pdf.search")}">${icons.search(12)}</button>
           <button type="button" class="icon ghost pdf-zoom-out" title="${t("board.pdf.zoomOut")}" aria-label="${t("board.pdf.zoomOut")}">${icons.minus(12)}</button>
           <button type="button" class="ghost pdf-zoom-level" title="${t("board.pdf.fitWidth")}" aria-label="${t("board.pdf.fitWidth")}"></button>
           <button type="button" class="icon ghost pdf-zoom-in" title="${t("board.pdf.zoomIn")}" aria-label="${t("board.pdf.zoomIn")}">${icons.plus(12)}</button>
@@ -5239,24 +5264,53 @@ export function createBoardPane(
           <button type="button" class="icon ghost board-card-close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
         </div>
       </header>
-      <div class="board-card-body pdf-body">
-        <p class="pdf-status">${t("board.artifactLoading")}</p>
+      <div class="pdf-search" hidden>
+        <input type="text" class="pdf-search-input" spellcheck="false" autocomplete="off" placeholder="${t("board.pdf.search")}" />
+        <span class="pdf-search-count"></span>
+        <button type="button" class="icon ghost pdf-search-prev" aria-label="${t("board.pdf.searchPrev")}">${icons.chevronUp(12)}</button>
+        <button type="button" class="icon ghost pdf-search-next" aria-label="${t("board.pdf.searchNext")}">${icons.chevronDown(12)}</button>
+        <button type="button" class="icon ghost pdf-search-close" aria-label="${t("board.close")}">×</button>
+      </div>
+      <div class="pdf-banner" hidden>
+        <span class="pdf-banner-text"></span>
+        <button type="button" class="ghost pdf-banner-clear">${t("board.pdf.clearMarks")}</button>
+      </div>
+      <div class="pdf-main">
+        <div class="pdf-side" hidden></div>
+        <div class="board-card-body pdf-body">
+          <p class="pdf-status">${t("board.artifactLoading")}</p>
+        </div>
       </div>
       <button type="button" class="pdf-quote-chip" hidden>${icons.bot(12)}<span>${t("board.pdf.quote")}</span></button>
+      <div class="pdf-note-pop" hidden>
+        <div class="pdf-note-pop-head"><span class="pdf-note-pop-meta"></span><button type="button" class="icon ghost pdf-note-pop-del" title="${t("board.pdf.deleteMark")}" aria-label="${t("board.pdf.deleteMark")}">${icons.trash(12)}</button></div>
+        <div class="pdf-note-pop-text"></div>
+      </div>
+      <div class="pdf-drop-hint" hidden>${t("board.pdf.dropCompare")}</div>
       ${CARD_RESIZE_EDGES_HTML}
     `;
     const titleEl = el.querySelector(".board-card-title") as HTMLElement;
     titleEl.textContent = card.title;
     titleEl.title = card.path;
     const body = el.querySelector(".pdf-body") as HTMLElement;
+    const side = el.querySelector(".pdf-side") as HTMLElement;
     const status = el.querySelector(".pdf-status") as HTMLElement;
     const pageInd = el.querySelector(".pdf-page-ind") as HTMLElement;
     const zoomLevel = el.querySelector(".pdf-zoom-level") as HTMLButtonElement;
     const quoteChip = el.querySelector(".pdf-quote-chip") as HTMLButtonElement;
     const aiBtn = el.querySelector(".board-card-pdf-ai") as HTMLButtonElement;
+    const sideBtn = el.querySelector(".pdf-side-toggle") as HTMLButtonElement;
+    const searchBar = el.querySelector(".pdf-search") as HTMLElement;
+    const searchInput = el.querySelector(".pdf-search-input") as HTMLInputElement;
+    const searchCount = el.querySelector(".pdf-search-count") as HTMLElement;
+    const banner = el.querySelector(".pdf-banner") as HTMLElement;
+    const bannerText = el.querySelector(".pdf-banner-text") as HTMLElement;
+    const notePop = el.querySelector(".pdf-note-pop") as HTMLElement;
+    const dropHint = el.querySelector(".pdf-drop-hint") as HTMLElement;
 
     let viewer: PdfViewer | null = null;
     let pendingQuote: PdfSelection | null = null;
+    let total = 0;
     const showZoom = (): void => {
       if (!viewer) {
         zoomLevel.textContent = "";
@@ -5272,6 +5326,305 @@ export function createBoardPane(
       const entry = pdfViewers.get(card.id);
       if (entry) entry.selection = null;
     };
+    /** Place a floating element (chip / popover) under a screen rect. */
+    const placeUnder = (node: HTMLElement, rect: DOMRect, width: number): void => {
+      const box = el.getBoundingClientRect();
+      const z = camera.zoom || 1;
+      const left = (rect.left + rect.width / 2 - box.left) / z - width / 2;
+      const top = (rect.bottom - box.top) / z + 6;
+      node.style.left = `${Math.max(8, Math.min(card.w - width - 8, left))}px`;
+      node.style.top = `${Math.max(36, Math.min(card.h - 40, top))}px`;
+    };
+
+    // ── Page list ──────────────────────────────────────────────────
+    const THUMB_W = 84;
+    let thumbsBuilt = false;
+    const thumbObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const btn = entry.target as HTMLElement;
+          thumbObserver.unobserve(btn);
+          const page = Number(btn.dataset.page);
+          void viewer?.thumbnail(page, THUMB_W).then((canvas) => {
+            if (canvas) btn.querySelector(".pdf-thumb-img")?.replaceChildren(canvas);
+          });
+        }
+      },
+      { root: side, rootMargin: "300px" }
+    );
+    const buildThumbs = (): void => {
+      if (thumbsBuilt || !viewer || !total) return;
+      thumbsBuilt = true;
+      for (let p = 1; p <= total; p++) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "pdf-thumb";
+        btn.dataset.page = String(p);
+        btn.innerHTML = `<span class="pdf-thumb-img"></span><span class="pdf-thumb-num">${p}</span><span class="pdf-thumb-badge" hidden></span>`;
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const first = (card.notes ?? []).find((n) => n.page === p);
+          if (first) viewer?.focusNote(first.id);
+          else viewer?.goToPage(p);
+        });
+        side.append(btn);
+        thumbObserver.observe(btn);
+      }
+      syncThumbs();
+    };
+    const syncThumbs = (): void => {
+      const byPage = new Map<number, PdfCardNote[]>();
+      for (const n of card.notes ?? []) {
+        byPage.set(n.page, [...(byPage.get(n.page) ?? []), n]);
+      }
+      for (const btn of side.querySelectorAll<HTMLElement>(".pdf-thumb")) {
+        const p = Number(btn.dataset.page);
+        const list = byPage.get(p) ?? [];
+        const badge = btn.querySelector(".pdf-thumb-badge") as HTMLElement;
+        badge.hidden = !list.length;
+        badge.textContent = String(list.length);
+        badge.classList.toggle("is-claude", list.some((n) => n.source !== "diff"));
+        btn.classList.toggle("has-notes", list.length > 0);
+        btn.classList.toggle("is-current", p === (card.page ?? 1));
+        btn.title = list.map((n) => n.note).join("\n");
+      }
+    };
+    const setSidebar = (open: boolean): void => {
+      card.sidebar = open || undefined;
+      side.hidden = !open;
+      sideBtn.classList.toggle("is-active", open);
+      sideBtn.setAttribute("aria-pressed", open ? "true" : "false");
+      if (open) buildThumbs();
+      schedulePersist();
+    };
+    sideBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setSidebar(side.hidden);
+    });
+
+    // ── Marks (diff boxes + Claude notes) ──────────────────────────
+    const syncBanner = (): void => {
+      const notes = card.notes ?? [];
+      if (!notes.length) {
+        banner.hidden = true;
+        return;
+      }
+      const pages = new Set(notes.map((n) => n.page)).size;
+      const diff = notes.some((n) => n.source === "diff");
+      bannerText.textContent = diff && card.comparedWith
+        ? t("board.pdf.bannerDiff", {
+            old: basenamePath(card.comparedWith),
+            n: String(notes.length),
+            pages: String(pages),
+          })
+        : t("board.pdf.bannerNotes", { n: String(notes.length), pages: String(pages) });
+      banner.hidden = false;
+    };
+    const applyNotes = (): void => {
+      viewer?.setNotes(card.notes ?? []);
+      syncThumbs();
+      syncBanner();
+      markMinimapDirty();
+      schedulePersist();
+    };
+    const setNotes = (notes: PdfCardNote[]): void => {
+      card.notes = notes.length ? notes : undefined;
+      if (!notes.length) delete card.comparedWith;
+      notePop.hidden = true;
+      applyNotes();
+      if (notes.length && side.hidden) setSidebar(true);
+    };
+    el.querySelector(".pdf-banner-clear")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setNotes([]);
+    });
+    let popNoteId: string | null = null;
+    el.querySelector(".pdf-note-pop-del")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (popNoteId) setNotes((card.notes ?? []).filter((n) => n.id !== popNoteId));
+    });
+
+    // ── Search ─────────────────────────────────────────────────────
+    let hits: PdfSearchHit[] = [];
+    let hitIdx = -1;
+    let searchSeq = 0;
+    const showHit = (i: number): void => {
+      if (!hits.length || !viewer) return;
+      hitIdx = (i + hits.length) % hits.length;
+      const hit = hits[hitIdx]!;
+      const nth = hits.slice(0, hitIdx).filter((h) => h.page === hit.page).length;
+      viewer.revealHit(hit.page, nth);
+      searchCount.textContent = `${hitIdx + 1}/${hits.length}`;
+    };
+    const runSearch = async (): Promise<void> => {
+      const q = searchInput.value.trim();
+      const seq = ++searchSeq;
+      viewer?.setHighlight(q);
+      if (!q || !viewer) {
+        hits = [];
+        searchCount.textContent = "";
+        return;
+      }
+      searchCount.textContent = "…";
+      const found = await viewer.search(q, (done, all) => {
+        if (seq === searchSeq) searchCount.textContent = `${Math.round((done / all) * 100)}%`;
+      });
+      if (seq !== searchSeq) return;
+      hits = found;
+      if (!hits.length) {
+        searchCount.textContent = t("board.pdf.searchNone");
+        return;
+      }
+      // Start at the first match from the current page on.
+      const from = hits.findIndex((h) => h.page >= (card.page ?? 1));
+      showHit(from < 0 ? 0 : from);
+    };
+    const openSearch = (): void => {
+      searchBar.hidden = false;
+      searchInput.focus();
+      searchInput.select();
+    };
+    const closeSearch = (): void => {
+      searchBar.hidden = true;
+      searchSeq++;
+      hits = [];
+      searchCount.textContent = "";
+      viewer?.setHighlight("");
+      el.focus({ preventScroll: true });
+    };
+    let lastQuery = "";
+    searchInput.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeSearch();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (searchInput.value.trim() !== lastQuery || !hits.length) {
+          lastQuery = searchInput.value.trim();
+          void runSearch();
+        } else {
+          showHit(hitIdx + (e.shiftKey ? -1 : 1));
+        }
+      }
+    });
+    el.querySelector(".pdf-search-toggle")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (searchBar.hidden) openSearch();
+      else closeSearch();
+    });
+    el.querySelector(".pdf-search-next")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      showHit(hitIdx + 1);
+    });
+    el.querySelector(".pdf-search-prev")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      showHit(hitIdx - 1);
+    });
+    el.querySelector(".pdf-search-close")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeSearch();
+    });
+
+    // ── Compare with a previous version ────────────────────────────
+    const compare = async (oldPath: string): Promise<{ text?: string; error?: string }> => {
+      if (!viewer?.getDocument()) return { error: "The PDF is still loading." };
+      if (!handlers.readPdf) return { error: "unavailable" };
+      const res = await handlers.readPdf(oldPath);
+      if ("error" in res) return { error: `Could not read ${oldPath}: ${res.error}` };
+      bannerText.textContent = t("board.pdf.comparing", { pct: "0" });
+      banner.hidden = false;
+      const task = openPdfDocument(res.data);
+      try {
+        const oldDoc = await task.promise;
+        const result = await diffPdfs(oldDoc, viewer.getDocument()!, (done, all) => {
+          bannerText.textContent = t("board.pdf.comparing", {
+            pct: String(Math.round((done / all) * 100)),
+          });
+        });
+        const notes: PdfCardNote[] = [];
+        let n = 0;
+        for (const p of result.pages) {
+          if (p.oldPage == null) {
+            notes.push({ id: `d${++n}`, page: p.page, note: t("board.pdf.diffNewPage"), source: "diff" });
+            continue;
+          }
+          for (const box of p.boxes) {
+            notes.push({
+              id: `d${++n}`,
+              page: p.page,
+              note: t("board.pdf.diffChanged", { old: String(p.oldPage) }),
+              box,
+              source: "diff",
+            });
+          }
+        }
+        for (const o of result.removed) {
+          // Pin removed pages on the page that now sits where they were.
+          const at = Math.min(Math.max(1, o), result.newTotal);
+          notes.push({ id: `d${++n}`, page: at, note: t("board.pdf.diffRemoved", { old: String(o) }), source: "diff" });
+        }
+        card.comparedWith = oldPath;
+        const keep = (card.notes ?? []).filter((x) => x.source !== "diff");
+        setNotes([...keep, ...notes]);
+        if (!notes.length) {
+          bannerText.textContent = t("board.pdf.diffSame", { old: basenamePath(oldPath) });
+          banner.hidden = false;
+        }
+        const first = notes[0];
+        if (first) viewer.focusNote(first.id);
+        const lines = [
+          `Compared "${card.title}" (new, ${result.newTotal} pages) with "${basenamePath(oldPath)}" (old, ${result.oldTotal} pages).`,
+          notes.length
+            ? `${notes.length} changed areas are now marked on the PDF card (ids below; boxes are page fractions x,y,w,h).`
+            : "No visual differences found.",
+          ...notes.map((x) =>
+            `- ${x.id} page ${x.page}: ${x.note}${x.box ? ` box ${x.box.x.toFixed(3)},${x.box.y.toFixed(3)},${x.box.w.toFixed(3)},${x.box.h.toFixed(3)}` : ""}`
+          ),
+          "",
+          "Next: look at each changed page with pdf_view (page N) and describe what changed with pdf_annotate, passing the same id so the mark gets your description.",
+        ];
+        return { text: lines.join("\n") };
+      } catch (err) {
+        syncBanner();
+        return { error: err instanceof Error ? err.message : String(err) };
+      } finally {
+        void task.destroy();
+      }
+    };
+
+    // Drop another PDF on this card → compare it as the previous version.
+    const isPdfFileDrag = (dt: DataTransfer | null): boolean =>
+      !!dt && [...dt.types].includes("Files");
+    let dropDepth = 0;
+    el.addEventListener("dragenter", (e) => {
+      if (!isPdfFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      dropDepth++;
+      dropHint.hidden = false;
+    });
+    el.addEventListener("dragover", (e) => {
+      if (!isPdfFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    });
+    el.addEventListener("dragleave", () => {
+      dropDepth = Math.max(0, dropDepth - 1);
+      if (!dropDepth) dropHint.hidden = true;
+    });
+    el.addEventListener("drop", (e) => {
+      if (!isPdfFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dropDepth = 0;
+      dropHint.hidden = true;
+      const file = [...(e.dataTransfer?.files ?? [])].find((f) => /\.pdf$/i.test(f.name));
+      const path = file ? handlers.pathForFile?.(file) : "";
+      if (path && normalizeArtifactPath(path) !== normalizeArtifactPath(card.path)) {
+        void compare(path);
+      }
+    });
 
     void (async () => {
       const res = handlers.readPdf
@@ -5293,13 +5646,26 @@ export function createBoardPane(
         data: res.data,
         page: card.page,
         zoom: card.zoom,
-        onReady: () => showZoom(),
-        onPage: (page, total) => {
+        ocr: handlers.ocrPdfPage
+          ? (page, png) => handlers.ocrPdfPage!(card.path, page, png)
+          : undefined,
+        onReady: (n) => {
+          total = n;
+          showZoom();
+          viewer?.setNotes(card.notes ?? []);
+          syncBanner();
+          if (card.sidebar) setSidebar(true);
+        },
+        onPage: (page, all) => {
           pageInd.hidden = false;
-          pageInd.textContent = `${page} / ${total}`;
+          pageInd.textContent = `${page} / ${all}`;
           if (card.page !== page) {
             card.page = page;
             schedulePersist();
+            syncThumbs();
+            side
+              .querySelector<HTMLElement>(`.pdf-thumb[data-page="${page}"]`)
+              ?.scrollIntoView({ block: "nearest" });
           }
         },
         onZoom: (z) => {
@@ -5316,13 +5682,20 @@ export function createBoardPane(
             return;
           }
           pendingQuote = sel;
-          const box = el.getBoundingClientRect();
-          const z = camera.zoom || 1;
-          const left = (rect.right - box.left) / z;
-          const top = (rect.bottom - box.top) / z + 6;
-          quoteChip.style.left = `${Math.max(8, Math.min(card.w - 130, left - 60))}px`;
-          quoteChip.style.top = `${Math.max(36, Math.min(card.h - 34, top))}px`;
+          notePop.hidden = true;
+          placeUnder(quoteChip, rect, 110);
           quoteChip.hidden = false;
+        },
+        onNoteClick: (id, rect) => {
+          const note = (card.notes ?? []).find((n) => n.id === id);
+          if (!note) return;
+          popNoteId = id;
+          quoteChip.hidden = true;
+          (notePop.querySelector(".pdf-note-pop-meta") as HTMLElement).textContent =
+            `p.${note.page} · ${note.source === "diff" ? t("board.pdf.markDiff") : "Claude"}`;
+          (notePop.querySelector(".pdf-note-pop-text") as HTMLElement).textContent = note.note;
+          placeUnder(notePop, rect, 260);
+          notePop.hidden = false;
         },
         onError: (message) => {
           const msg =
@@ -5334,6 +5707,7 @@ export function createBoardPane(
         },
       });
       pdfViewers.set(card.id, { viewer, selection: null });
+      pdfCardHooks.set(card.id, { setNotes, compare, setSidebar });
       showZoom();
     })();
 
@@ -5342,9 +5716,9 @@ export function createBoardPane(
       // No DOM reparent: it would cancel a text selection being started.
       bringToFront(card.id, { skipDomMove: true });
       setFocus({ kind: "pdf", cardId: card.id });
-      if (!(e.target as HTMLElement).closest(".pdf-quote-chip")) {
-        quoteChip.hidden = true;
-      }
+      const target = e.target as HTMLElement;
+      if (!target.closest(".pdf-quote-chip")) quoteChip.hidden = true;
+      if (!target.closest(".pdf-note-pop, .pdf-note-box, .pdf-note-pin")) notePop.hidden = true;
     });
     const stepZoom = (dir: 1 | -1): void => {
       if (!viewer) return;
@@ -5366,9 +5740,16 @@ export function createBoardPane(
       else viewer.setFitWidth();
     });
     el.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !searchBar.hidden) {
+        closeSearch();
+        return;
+      }
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       const key = e.key.toLowerCase();
-      if (key === "=" || key === "+") {
+      if (key === "f") {
+        e.preventDefault();
+        openSearch();
+      } else if (key === "=" || key === "+") {
         e.preventDefault();
         stepZoom(1);
       } else if (key === "-" || key === "_") {
@@ -5419,6 +5800,7 @@ export function createBoardPane(
     });
     el.querySelector(".board-card-close")!.addEventListener("click", (e) => {
       e.stopPropagation();
+      thumbObserver.disconnect();
       handlers.onCloseCard(card.id);
     });
     wireDrag(el, card.id);
@@ -5722,6 +6104,7 @@ export function createBoardPane(
     pdfViewers.get(cardId)?.viewer.destroy();
     pdfViewers.delete(cardId);
     pdfZoomHooks.delete(cardId);
+    pdfCardHooks.delete(cardId);
     journalFlushers.get(cardId)?.();
     journalFlushers.delete(cardId);
     const journal = journalEditors.get(cardId);
@@ -6818,72 +7201,156 @@ export function createBoardPane(
       const claude = cards.find((c) => c.id === pdf.sourceCardId);
       return claude?.kind === "claude" ? claude : undefined;
     },
-    async pdfViewForAi(claudeCardId, cardArg) {
+    async pdfAi(op, claudeCardId, rawArgs) {
+      const args = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<string, unknown>;
       const pdfs = cards.filter((c): c is PdfCard => c.kind === "pdf");
       const describe = (c: PdfCard): string => `- ${c.id} "${c.title}" ${c.path}`;
       if (!pdfs.length) return { error: "No PDF cards on the Drift board." };
+      // Which PDF: explicit id/title, else the one linked to this session, else the only one.
       let pdf: PdfCard | undefined;
-      const q = typeof cardArg === "string" ? cardArg.trim().toLowerCase() : "";
+      const q = typeof args.pdf === "string" ? args.pdf.trim().toLowerCase() : "";
       if (q) {
         pdf =
           pdfs.find((c) => c.id.toLowerCase() === q) ||
           pdfs.find((c) => c.title.toLowerCase().includes(q)) ||
           pdfs.find((c) => c.path.toLowerCase().includes(q));
         if (!pdf) {
-          return { error: `PDF card not found: ${cardArg}\n${pdfs.map(describe).join("\n")}` };
+          return { error: `PDF card not found: ${args.pdf}\n${pdfs.map(describe).join("\n")}` };
         }
       } else {
         const linked = pdfs.filter((c) => c.sourceCardId === claudeCardId);
-        if (linked.length === 1) pdf = linked[0];
-        else if (linked.length > 1) {
-          // Several linked: the one the user looked at last.
-          pdf = [...linked].sort((a, b) => b.z - a.z)[0];
-        } else if (pdfs.length === 1) pdf = pdfs[0];
+        if (linked.length) pdf = [...linked].sort((a, b) => b.z - a.z)[0];
+        else if (pdfs.length === 1) pdf = pdfs[0];
         else {
           return {
             error: `Several PDF cards are open; pass "pdf" (id or title).\n${pdfs.map(describe).join("\n")}`,
           };
         }
       }
-      const live = pdfViewers.get(pdf!.id);
-      const page = live?.viewer.getPage() ?? pdf!.page ?? 1;
-      const total = live?.viewer.getTotal() ?? 0;
-      const lines = [
-        `PDF card ${pdf!.id} "${pdf!.title}"`,
-        `path: ${pdf!.path}`,
-        `The user is viewing page ${page}${total ? ` of ${total}` : ""}.`,
-      ];
-      const sel = live?.selection ?? live?.shared;
-      let image: string | undefined;
-      if (sel?.image) {
-        lines.push(`The user selected an area on page ${sel.page}; the attached image is that area.`);
-        image = sel.image;
-      } else if (sel?.text) {
-        lines.push(`Selected text (page ${sel.page}): "${sel.text.slice(0, 2000)}"`);
-      } else {
-        lines.push("Nothing is selected.");
-      }
-      if (live) {
+      const target = pdf!;
+      const live = pdfViewers.get(target.id);
+      const hooks = pdfCardHooks.get(target.id);
+      if (!live || !hooks) return { error: `PDF card "${target.title}" is still loading. Try again in a moment.` };
+      const total = live.viewer.getTotal();
+      const notes = target.notes ?? [];
+      const fmtNote = (n: PdfCardNote): string =>
+        `- ${n.id} page ${n.page} [${n.source === "diff" ? "diff" : "note"}]: ${n.note}${n.box ? ` (box ${n.box.x.toFixed(3)},${n.box.y.toFixed(3)},${n.box.w.toFixed(3)},${n.box.h.toFixed(3)})` : ""}`;
+      const clampPage = (v: unknown): number | null => {
+        const n = Math.round(Number(v));
+        return Number.isFinite(n) && n >= 1 && n <= total ? n : null;
+      };
+
+      if (op === "view") {
+        const asked = args.page != null ? clampPage(args.page) : null;
+        if (args.page != null && asked == null) return { error: `page must be 1–${total}` };
+        const page = asked ?? live.viewer.getPage();
+        const lines = [
+          `PDF card ${target.id} "${target.title}"`,
+          `path: ${target.path}`,
+          `The user is viewing page ${live.viewer.getPage()} of ${total}.${asked ? ` Showing page ${page}.` : ""}`,
+        ];
+        let image: string | undefined;
+        const sel = live.selection ?? live.shared;
+        if (!asked || sel?.page === page) {
+          if (sel?.image) {
+            lines.push(`The user selected an area on page ${sel.page}; the attached image is that area.`);
+            image = sel.image;
+          } else if (sel?.text) {
+            lines.push(`Selected text (page ${sel.page}): "${sel.text.slice(0, 2000)}"`);
+          } else {
+            lines.push("Nothing is selected.");
+          }
+        }
+        const pageNotes = notes.filter((n) => n.page === page);
+        if (pageNotes.length) lines.push("", `Marks on page ${page}:`, ...pageNotes.map(fmtNote));
+        if (notes.length > pageNotes.length) {
+          const counts = new Map<number, number>();
+          for (const n of notes) counts.set(n.page, (counts.get(n.page) ?? 0) + 1);
+          lines.push(`Pages with marks: ${[...counts].map(([p, c]) => `${p}(${c})`).join(", ")}`);
+        }
+        const imagePage = await live.viewer.isImagePage(page);
         const text = await live.viewer.pageText(page, 3000);
-        if (text) {
-          lines.push("", `--- Text of page ${page} ---`, text);
-        } else {
-          lines.push("", `Page ${page} has no text layer (it is an image).`);
+        if (imagePage) {
+          lines.push("", `Page ${page} is an image (no text layer).${text ? " OCR text:" : ""}`);
+          if (text) lines.push(text);
           if (!image) {
             image = await live.viewer.pageImage(page);
             lines.push("The attached image is the whole page.");
           }
+        } else if (text) {
+          lines.push("", `--- Text of page ${page} ---`, text);
         }
+        const m = image?.match(/^data:(image\/[a-z]+);base64,(.+)$/);
+        return {
+          text: lines.join("\n"),
+          ...(m ? { image: { mimeType: m[1]!, data: m[2]! } } : {}),
+        };
       }
-      lines.push(
-        "",
-        `For other pages, use the Read tool: file_path "${pdf!.path}", pages "${page}".`
-      );
-      const m = image?.match(/^data:(image\/[a-z]+);base64,(.+)$/);
-      return {
-        text: lines.join("\n"),
-        ...(m ? { image: { mimeType: m[1]!, data: m[2]! } } : {}),
-      };
+
+      if (op === "annotate") {
+        const items = Array.isArray(args.notes) ? args.notes : [];
+        if (!items.length) return { error: "notes must be a non-empty array of {page, note, box?, id?}" };
+        let next: PdfCardNote[] = args.replace === true
+          ? notes.filter((n) => n.source === "diff")
+          : [...notes];
+        const done: string[] = [];
+        let seq = next.reduce((m, n) => Math.max(m, Number(n.id.replace(/\D/g, "")) || 0), 0);
+        for (const raw of items) {
+          const it = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+          const text = typeof it.note === "string" ? it.note.trim() : "";
+          if (!text) continue;
+          const b = it.box as Record<string, unknown> | undefined;
+          const box =
+            b && [b.x, b.y, b.w, b.h].every((v) => typeof v === "number")
+              ? {
+                  x: Math.min(1, Math.max(0, b.x as number)),
+                  y: Math.min(1, Math.max(0, b.y as number)),
+                  w: Math.min(1, Math.max(0.005, b.w as number)),
+                  h: Math.min(1, Math.max(0.005, b.h as number)),
+                }
+              : undefined;
+          const existing = typeof it.id === "string" ? next.find((n) => n.id === it.id) : undefined;
+          if (existing) {
+            existing.note = text;
+            if (box) existing.box = box;
+            done.push(existing.id);
+            continue;
+          }
+          const page = clampPage(it.page);
+          if (page == null) return { error: `page must be 1–${total} (got ${String(it.page)})` };
+          const id = `n${++seq}`;
+          next.push({ id, page, note: text, box, source: "claude" });
+          done.push(id);
+        }
+        hooks.setNotes(next);
+        return { text: `Marked ${done.length} notes on "${target.title}": ${done.join(", ")}. The user sees them in the page list and on the pages.` };
+      }
+
+      if (op === "clear") {
+        const which = typeof args.source === "string" ? args.source : "all";
+        const keep = which === "all" ? [] : notes.filter((n) => (which === "diff" ? n.source !== "diff" : n.source === "diff"));
+        hooks.setNotes(keep);
+        return { text: `Cleared ${notes.length - keep.length} marks.` };
+      }
+
+      if (op === "goto") {
+        if (typeof args.note === "string" && notes.some((n) => n.id === args.note)) {
+          live.viewer.focusNote(args.note);
+          return { text: `Showing mark ${args.note} to the user.` };
+        }
+        const page = clampPage(args.page);
+        if (page == null) return { error: `page must be 1–${total}` };
+        live.viewer.goToPage(page);
+        return { text: `The PDF card now shows page ${page}.` };
+      }
+
+      if (op === "compare") {
+        const against = typeof args.against === "string" ? args.against.trim() : "";
+        if (!against) return { error: "against: path of the previous version PDF is required" };
+        return hooks.compare(against);
+      }
+
+      return { error: `Unknown PDF operation: ${op}` };
     },
     addWeb(url, opts) {
       return openWebCard(url, opts);

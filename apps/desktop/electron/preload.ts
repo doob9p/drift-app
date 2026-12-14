@@ -494,6 +494,16 @@ export type DesktopApi = {
     | { path: string; kind: "image"; mime: string; dataUrl: string }
     | { error: string }
   >;
+  /** OCR one rendered PDF page (macOS Vision); cached per file + page. */
+  ocrPdfPage: (input: {
+    path: string;
+    page: number;
+    png: string;
+  }) => Promise<
+    | { lines: Array<{ t: string; x: number; y: number; w: number; h: number }> }
+    | { unsupported: true }
+    | { error: string }
+  >;
   /** Raw bytes of a local PDF (board PDF cards). */
   readPdf: (
     filePath: string
@@ -1210,6 +1220,7 @@ const api: DesktopApi = {
     ipcRenderer.invoke("fs:list-tab", { tabId, dirPath }),
   readFile: (filePath) => ipcRenderer.invoke("fs:read-file", filePath),
   readPdf: (filePath) => ipcRenderer.invoke("fs:read-pdf", filePath),
+  ocrPdfPage: (input) => ipcRenderer.invoke("pdf:ocr", input),
   writeFile: (filePath, content) =>
     ipcRenderer.invoke("fs:write-file", { path: filePath, content }),
   readTabFile: (tabId, filePath) =>

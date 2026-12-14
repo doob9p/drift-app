@@ -4,6 +4,11 @@
  * Continuous vertical pages. Only pages near the viewport get a canvas and a
  * text layer (for selection); pages far away are released. Bytes come from
  * the main process over IPC, so no file:// fetch / CSP changes are needed.
+ *
+ * Image-only pages (decks printed as pictures) get an OCR text layer when the
+ * host provides `ocr` (macOS Vision), so text selection and search work there
+ * too; a dragged box (or Alt+drag on any page) picks an area as an image.
+ * Notes (from Claude or a version diff) are drawn as boxes over the pages.
  */
 import {
   GlobalWorkerOptions,
@@ -26,12 +31,45 @@ const RENDER_MARGIN_PX = 1200;
 /** Pages further than this from the viewport drop their canvas. */
 const RELEASE_MARGIN_PX = 4000;
 const PAGE_GAP = 10;
+/** Width a page is rendered at for OCR. */
+const OCR_RENDER_W = 1800;
 
 /**
- * What the user picked: selected text, or (on image-only pages, which have no
- * text to select) a dragged box captured as a PNG data URL.
+ * Open PDF bytes with the options every Drift PDF uses (CJK CMaps and the
+ * standard fonts, bundled next to the app, so PDFs that don't embed their
+ * Korean fonts still show text).
+ */
+export function openPdfDocument(data: Uint8Array) {
+  const base = document.baseURI;
+  return getDocument({
+    data,
+    cMapUrl: new URL("pdfjs/cmaps/", base).href,
+    cMapPacked: true,
+    standardFontDataUrl: new URL("pdfjs/standard_fonts/", base).href,
+  });
+}
+
+/**
+ * What the user picked: selected text, or a dragged box captured as a PNG
+ * data URL (image pages, or Alt+drag anywhere).
  */
 export type PdfSelection = { text: string; page: number; image?: string };
+
+/** Box in page fractions (0–1), origin top-left. */
+export type PdfBox = { x: number; y: number; w: number; h: number };
+
+export type PdfNote = {
+  id: string;
+  page: number;
+  note: string;
+  box?: PdfBox;
+  /** "diff" = found by comparing versions; "claude" = written by Claude. */
+  source?: "diff" | "claude";
+};
+
+export type OcrLine = { t: string; x: number; y: number; w: number; h: number };
+
+export type PdfSearchHit = { page: number; snippet: string };
 
 export type PdfViewer = {
   setZoom: (zoom: number) => void;
@@ -42,18 +80,33 @@ export type PdfViewer = {
   goToPage: (page: number) => void;
   getPage: () => number;
   getTotal: () => number;
-  /** Visible page text (for Claude), trimmed. */
+  /** Page text (native, or OCR on image pages), trimmed. */
   pageText: (page: number, maxChars?: number) => Promise<string>;
-  /** Remove the box selection drawn on an image page. */
+  /** True when the page has no native text (it is a picture). */
+  isImagePage: (page: number) => Promise<boolean>;
+  /** Remove the box selection drawn on a page. */
   clearBox: () => void;
   /** Page rendered to a JPEG data URL (for Claude on image-only pages). */
   pageImage: (page: number, maxWidth?: number) => Promise<string>;
+  /** Small render of a page for the page list. */
+  thumbnail: (page: number, width: number) => Promise<HTMLCanvasElement | null>;
+  setNotes: (notes: PdfNote[]) => void;
+  /** Scroll to a note and flash it. */
+  focusNote: (id: string) => void;
+  /** Find text on every page (OCRs image pages as needed). */
+  search: (query: string, onProgress?: (done: number, total: number) => void) => Promise<PdfSearchHit[]>;
+  /** Highlight query matches on rendered pages ("" clears). */
+  setHighlight: (query: string) => void;
+  /** Scroll to the n-th highlighted match on a page. */
+  revealHit: (page: number, nth: number) => void;
+  getDocument: () => PDFDocumentProxy | null;
   destroy: () => void;
 };
 
 type PageSlot = {
   index: number; // 1-based
   el: HTMLElement;
+  notesEl: HTMLElement;
   w: number; // pt at scale 1
   h: number;
   page?: PDFPageProxy;
@@ -69,9 +122,12 @@ export function mountPdfViewer(
     page?: number;
     /** undefined = fit width */
     zoom?: number;
+    /** OCR a rendered page (PNG data URL); null when unavailable. */
+    ocr?: (page: number, png: string) => Promise<OcrLine[] | null>;
     onPage?: (page: number, total: number) => void;
     onZoom?: (zoom: number | undefined) => void;
     onSelection?: (sel: PdfSelection | null, rect: DOMRect | null) => void;
+    onNoteClick?: (id: string, rect: DOMRect) => void;
     onError?: (message: string) => void;
     onReady?: (total: number) => void;
   }
@@ -88,6 +144,12 @@ export function mountPdfViewer(
   let currentPage = Math.max(1, opts.page ?? 1);
   let scheduled = 0;
   let relayoutTimer: number | undefined;
+  let notes: PdfNote[] = [];
+  let highlight = "";
+  /** Native text per page ("" = image page). */
+  const nativeText = new Map<number, string>();
+  /** OCR lines per page, or a pending promise. */
+  const ocrLines = new Map<number, OcrLine[] | Promise<OcrLine[] | null>>();
 
   const scaleOf = (): number => zoom * PX_PER_PT;
 
@@ -100,9 +162,11 @@ export function mountPdfViewer(
   function layoutSlots(): void {
     const scale = scaleOf();
     for (const s of slots) {
+      const ph = Math.floor(s.h * scale);
       s.el.style.width = `${Math.floor(s.w * scale)}px`;
-      s.el.style.height = `${Math.floor(s.h * scale)}px`;
+      s.el.style.height = `${ph}px`;
       s.el.style.setProperty("--total-scale-factor", String(scale));
+      s.el.style.setProperty("--page-h", `${ph}px`);
     }
   }
 
@@ -113,8 +177,90 @@ export function mountPdfViewer(
     s.textLayer = undefined;
     s.el.querySelector("canvas")?.remove();
     s.el.querySelector(".textLayer")?.remove();
+    s.el.querySelector(".ocrLayer")?.remove();
     s.rendered = 0;
     s.page?.cleanup();
+  }
+
+  async function getNativeText(page: number): Promise<string> {
+    const known = nativeText.get(page);
+    if (known != null) return known;
+    if (!doc) return "";
+    const p = await doc.getPage(page);
+    const content = await p.getTextContent();
+    let out = "";
+    for (const item of content.items) {
+      if ("str" in item) {
+        out += item.str;
+        if (item.hasEOL) out += "\n";
+        else if (item.str && !item.str.endsWith(" ")) out += " ";
+      }
+    }
+    out = out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    nativeText.set(page, out);
+    return out;
+  }
+
+  async function renderPng(page: number, width: number, type = "image/png", quality?: number): Promise<string> {
+    if (!doc) return "";
+    const p = await doc.getPage(page);
+    const base = p.getViewport({ scale: 1 });
+    const viewport = p.getViewport({ scale: Math.min(4, width / base.width) });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await p.render({ canvas, viewport }).promise;
+    return canvas.toDataURL(type, quality);
+  }
+
+  /** OCR lines for an image page (cached; null when OCR is unavailable). */
+  async function getOcr(page: number): Promise<OcrLine[] | null> {
+    if (!opts.ocr) return null;
+    const known = ocrLines.get(page);
+    if (known) return known;
+    const job = (async () => {
+      const png = await renderPng(page, OCR_RENDER_W);
+      if (!png || destroyed) return null;
+      const lines = await opts.ocr!(page, png);
+      if (lines) ocrLines.set(page, lines);
+      else ocrLines.delete(page);
+      return lines;
+    })();
+    ocrLines.set(page, job);
+    return job;
+  }
+
+  function sortedLines(lines: OcrLine[]): OcrLine[] {
+    return [...lines].sort((a, b) => (Math.abs(a.y - b.y) < 0.008 ? a.x - b.x : a.y - b.y));
+  }
+
+  /** Transparent, selectable spans over an image page from OCR lines. */
+  function paintOcrLayer(s: PageSlot, lines: OcrLine[]): void {
+    s.el.querySelector(".ocrLayer")?.remove();
+    const layer = document.createElement("div");
+    layer.className = "ocrLayer";
+    for (const l of sortedLines(lines)) {
+      const span = document.createElement("span");
+      span.textContent = l.t;
+      span.style.left = `${l.x * 100}%`;
+      span.style.top = `${l.y * 100}%`;
+      span.style.setProperty("--h", String(l.h));
+      span.dataset.w = String(l.w);
+      layer.append(span);
+      layer.append(document.createElement("br"));
+    }
+    s.el.append(layer);
+    // Stretch each line to its box width (ratio holds at every zoom).
+    const pw = s.el.offsetWidth;
+    for (const span of layer.querySelectorAll<HTMLElement>("span")) {
+      const want = Number(span.dataset.w) * pw;
+      const have = span.offsetWidth;
+      if (have > 0 && want > 0) span.style.setProperty("--sx", String(want / have));
+    }
+    applyHighlight(s);
   }
 
   async function renderSlot(s: PageSlot): Promise<void> {
@@ -167,11 +313,21 @@ export function mountPdfViewer(
     } catch {
       /* cancelled */
     }
-    // No text on this page (scanned / printed as pictures): box-select instead.
-    s.el.classList.toggle(
-      "is-image-page",
-      !textDiv.querySelector("span:not(.markedContent)")
-    );
+    const image = !textDiv.querySelector("span:not(.markedContent)");
+    s.el.classList.toggle("is-image-page", image);
+    if (!image) {
+      applyHighlight(s);
+      return;
+    }
+    // No native text (scanned / printed as pictures): OCR it if we can.
+    const known = ocrLines.get(s.index);
+    if (Array.isArray(known)) {
+      paintOcrLayer(s, known);
+    } else if (opts.ocr && !s.el.querySelector(".ocrLayer")) {
+      void getOcr(s.index).then((lines) => {
+        if (lines && s.rendered && !destroyed) paintOcrLayer(s, lines);
+      });
+    }
   }
 
   function updateVisible(): void {
@@ -241,7 +397,67 @@ export function mountPdfViewer(
     return Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, z));
   }
 
-  // Selection → "send to Claude" chip.
+  // ── Notes ────────────────────────────────────────────────────────
+  function paintNotes(): void {
+    const byPage = new Map<number, PdfNote[]>();
+    for (const n of notes) {
+      const list = byPage.get(n.page) ?? [];
+      list.push(n);
+      byPage.set(n.page, list);
+    }
+    let num = 0;
+    const numbers = new Map<string, number>();
+    for (const n of [...notes].sort((a, b) => a.page - b.page || (a.box?.y ?? 0) - (b.box?.y ?? 0))) {
+      numbers.set(n.id, ++num);
+    }
+    for (const s of slots) {
+      s.notesEl.replaceChildren();
+      const list = byPage.get(s.index) ?? [];
+      let pinRow = 0;
+      for (const n of list) {
+        const el = document.createElement("div");
+        el.dataset.noteId = n.id;
+        el.title = n.note;
+        if (n.box) {
+          el.className = `pdf-note-box is-${n.source ?? "claude"}`;
+          Object.assign(el.style, {
+            left: `${n.box.x * 100}%`,
+            top: `${n.box.y * 100}%`,
+            width: `${n.box.w * 100}%`,
+            height: `${n.box.h * 100}%`,
+          });
+        } else {
+          el.className = `pdf-note-pin is-${n.source ?? "claude"}`;
+          el.style.top = `${8 + pinRow++ * 28}px`;
+        }
+        const badge = document.createElement("span");
+        badge.className = "pdf-note-num";
+        badge.textContent = String(numbers.get(n.id) ?? "");
+        el.append(badge);
+        el.addEventListener("mousedown", (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+        });
+        el.addEventListener("click", (e) => {
+          e.stopPropagation();
+          opts.onNoteClick?.(n.id, el.getBoundingClientRect());
+        });
+        s.notesEl.append(el);
+      }
+    }
+  }
+
+  // ── Search highlight ─────────────────────────────────────────────
+  function applyHighlight(s: PageSlot): void {
+    const q = highlight.toLowerCase();
+    for (const span of s.el.querySelectorAll<HTMLElement>(".textLayer span, .ocrLayer span")) {
+      const hit = !!q && (span.textContent ?? "").toLowerCase().includes(q);
+      span.classList.toggle("is-hit", hit);
+      if (!hit) span.classList.remove("is-hit-current");
+    }
+  }
+
+  // ── Selection → "send to Claude" chip ───────────────────────────
   const onSelectionEnd = (): void => {
     const sel = window.getSelection();
     const text = sel?.toString().replace(/\s+/g, " ").trim() ?? "";
@@ -267,7 +483,7 @@ export function mountPdfViewer(
     setTimeout(onSelectionEnd, 0);
   });
 
-  // Image-only pages: drag a box; the region is cropped from the page canvas.
+  // Box selection: image pages (outside OCR text), or Alt+drag on any page.
   let boxDrag: { slotEl: HTMLElement; x0: number; y0: number; box: HTMLElement } | null = null;
   const pagePoint = (slotEl: HTMLElement, e: MouseEvent): { x: number; y: number } => {
     const r = slotEl.getBoundingClientRect();
@@ -282,9 +498,13 @@ export function mountPdfViewer(
   };
   pagesEl.addEventListener("mousedown", (e) => {
     if (e.button !== 0) return;
-    const slotEl = (e.target as HTMLElement).closest(".pdf-page.is-image-page") as HTMLElement | null;
+    const target = e.target as HTMLElement;
+    const slotEl = target.closest(".pdf-page") as HTMLElement | null;
     clearBox();
     if (!slotEl) return;
+    const onOcrText = !!target.closest(".ocrLayer span");
+    const boxMode = e.altKey || (slotEl.classList.contains("is-image-page") && !onOcrText);
+    if (!boxMode) return;
     e.preventDefault();
     window.getSelection()?.removeAllRanges();
     const p = pagePoint(slotEl, e);
@@ -400,9 +620,7 @@ export function mountPdfViewer(
   });
   ro.observe(scroller);
 
-  const loadingTask = getDocument({
-    data: opts.data,
-  });
+  const loadingTask = openPdfDocument(opts.data);
   loadingTask.promise.then(
     async (loaded) => {
       if (destroyed) {
@@ -422,11 +640,15 @@ export function mountPdfViewer(
         const el = document.createElement("div");
         el.className = "pdf-page";
         el.dataset.page = String(i + 1);
+        const notesEl = document.createElement("div");
+        notesEl.className = "pdf-notes";
+        el.append(notesEl);
         pagesEl.append(el);
-        return { index: i + 1, el, w: sz.w, h: sz.h, rendered: 0 };
+        return { index: i + 1, el, notesEl, w: sz.w, h: sz.h, rendered: 0 };
       });
       if (fitWidth) zoom = computeFitZoom();
       layoutSlots();
+      paintNotes();
       currentPage = Math.min(Math.max(1, currentPage), slots.length);
       scrollToPage(currentPage);
       opts.onReady?.(slots.length);
@@ -445,6 +667,13 @@ export function mountPdfViewer(
       );
     }
   );
+
+  async function textOf(page: number): Promise<string> {
+    const native = await getNativeText(page);
+    if (native) return native;
+    const lines = await getOcr(page);
+    return lines ? sortedLines(lines).map((l) => l.t).join("\n") : "";
+  }
 
   return {
     setZoom(next) {
@@ -475,31 +704,103 @@ export function mountPdfViewer(
     getTotal: () => slots.length,
     async pageImage(page, maxWidth = 1400) {
       if (!doc || page < 1 || page > doc.numPages) return "";
+      return renderPng(page, maxWidth, "image/jpeg", 0.85);
+    },
+    async thumbnail(page, width) {
+      if (!doc || page < 1 || page > doc.numPages || destroyed) return null;
       const p = await doc.getPage(page);
       const base = p.getViewport({ scale: 1 });
-      const viewport = p.getViewport({ scale: Math.min(3, maxWidth / base.width) });
+      const dpr = window.devicePixelRatio || 1;
+      const viewport = p.getViewport({ scale: (width * dpr) / base.width });
       const canvas = document.createElement("canvas");
       canvas.width = Math.floor(viewport.width);
       canvas.height = Math.floor(viewport.height);
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${Math.round(viewport.height / dpr)}px`;
       await p.render({ canvas, viewport }).promise;
-      return canvas.toDataURL("image/jpeg", 0.85);
+      return canvas;
     },
     clearBox: () => clearBox(),
+    async isImagePage(page) {
+      if (!doc || page < 1 || page > doc.numPages) return false;
+      return !(await getNativeText(page));
+    },
     async pageText(page, maxChars = 4000) {
       if (!doc || page < 1 || page > doc.numPages) return "";
-      const p = await doc.getPage(page);
-      const content = await p.getTextContent();
-      let out = "";
-      for (const item of content.items) {
-        if ("str" in item) {
-          out += item.str;
-          if (item.hasEOL) out += "\n";
-          else if (item.str && !item.str.endsWith(" ")) out += " ";
-        }
-      }
-      out = out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+      const out = await textOf(page);
       return out.length > maxChars ? `${out.slice(0, maxChars)}…` : out;
     },
+    setNotes(next) {
+      notes = next;
+      paintNotes();
+    },
+    focusNote(id) {
+      const n = notes.find((x) => x.id === id);
+      if (!n) return;
+      const s = slots[n.page - 1];
+      if (!s) return;
+      currentPage = n.page;
+      const y = n.box ? n.box.y * s.el.offsetHeight : 0;
+      scroller.scrollTop = Math.max(0, s.el.offsetTop + y - scroller.clientHeight / 4);
+      opts.onPage?.(currentPage, slots.length);
+      const el = s.notesEl.querySelector(`[data-note-id="${CSS.escape(id)}"]`);
+      el?.classList.remove("is-flash");
+      void (el as HTMLElement | null)?.offsetWidth;
+      el?.classList.add("is-flash");
+    },
+    async search(query, onProgress) {
+      const q = query.trim().toLowerCase();
+      if (!q || !doc) return [];
+      const hits: PdfSearchHit[] = [];
+      for (let p = 1; p <= doc.numPages && !destroyed; p++) {
+        const text = await textOf(p);
+        const low = text.toLowerCase();
+        let at = low.indexOf(q);
+        while (at >= 0) {
+          const from = Math.max(0, at - 24);
+          hits.push({
+            page: p,
+            snippet: text.slice(from, at + q.length + 24).replace(/\s+/g, " "),
+          });
+          at = low.indexOf(q, at + q.length);
+        }
+        onProgress?.(p, doc.numPages);
+      }
+      return hits;
+    },
+    setHighlight(query) {
+      highlight = query.trim();
+      for (const s of slots) if (s.rendered) applyHighlight(s);
+    },
+    revealHit(page, nth) {
+      const s = slots[page - 1];
+      if (!s) return;
+      const find = (): HTMLElement | null =>
+        s.el.querySelectorAll<HTMLElement>(".is-hit")[nth] ??
+        s.el.querySelector<HTMLElement>(".is-hit");
+      pagesEl.querySelectorAll(".is-hit-current").forEach((el) => el.classList.remove("is-hit-current"));
+      const go = (): void => {
+        const span = find();
+        if (span) {
+          span.classList.add("is-hit-current");
+          const r = span.getBoundingClientRect();
+          const pr = s.el.getBoundingClientRect();
+          const k = s.el.offsetHeight / (pr.height || 1);
+          scroller.scrollTop = Math.max(
+            0,
+            s.el.offsetTop + (r.top - pr.top) * k - scroller.clientHeight / 3
+          );
+        } else {
+          scrollToPage(page);
+        }
+      };
+      scrollToPage(page);
+      currentPage = page;
+      opts.onPage?.(page, slots.length);
+      // The page may need to render (and OCR) before its spans exist.
+      void renderSlot(s).then(() => setTimeout(go, 60));
+    },
+    getDocument: () => doc,
     destroy() {
       destroyed = true;
       if (scheduled) cancelAnimationFrame(scheduled);

@@ -2711,6 +2711,11 @@ board = createBoardPane(els.boardStage, {
   onClaudeInsertFiles(cardId, files) {
     void insertPathsIntoClaude(cardId, files);
   },
+  pathForFile: (file) => api.getPathForFile(file),
+  async ocrPdfPage(path, page, png) {
+    const res = await api.ocrPdfPage({ path, page, png });
+    return "lines" in res ? res.lines : null;
+  },
   async readPdf(path) {
     const res = await api.readPdf(path);
     return "error" in res ? res : { data: res.data };
@@ -3859,9 +3864,10 @@ api.onWebAiRequest(({ reqId, type, payload }) => {
       } else if (type === "scan") {
         board.webAiScan(String(payload?.cardId || ""));
       } else if (type === "pdf") {
-        result = await board.pdfViewForAi(
+        result = await board.pdfAi(
+          String(payload?.op || "view"),
           String(payload?.claudeCardId || ""),
-          typeof payload?.pdf === "string" ? payload.pdf : undefined
+          payload?.args
         );
       } else if (type === "confirm") {
         const ok = await askFsConfirm({

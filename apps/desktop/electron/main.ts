@@ -97,6 +97,7 @@ import {
 } from "./ssh-secrets";
 import { createFlowsStore } from "./flows-store";
 import { createWebAi } from "./web-ai";
+import { createPdfOcr } from "./pdf-ocr";
 import { createScreenAi } from "./screen-ai";
 import { randomUUID as webAiRequestId } from "node:crypto";
 import { createFlowRunner } from "./flow-runner";
@@ -3185,6 +3186,15 @@ function registerIpc(): void {
   ipcMain.handle("fs:read-pdf", async (_e, filePath?: string) => {
     return readLocalPdf(filePath);
   });
+
+  const pdfOcr = createPdfOcr(path.join(dataDir(), "pdf-ocr"));
+  ipcMain.handle(
+    "pdf:ocr",
+    async (_e, input: { path?: string; page?: number; png?: string }) => {
+      if (!input?.path || !input.png || !input.page) return { error: "bad input" };
+      return pdfOcr.recognize({ path: input.path, page: input.page, png: input.png });
+    }
+  );
 
   ipcMain.handle(
     "fs:write-file",
