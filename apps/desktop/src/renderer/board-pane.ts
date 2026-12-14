@@ -2558,7 +2558,8 @@ export function createBoardPane(
     }
     // Skip DOM reparent while clicking inside a memo editor — moving the card
     // node clears the caret / selection mid-edit.
-    if (opts?.skipDomMove || card.kind === "web") return;
+    // PDF too: reparenting resets the scroller's scrollTop (page jumps back).
+    if (opts?.skipDomMove || card.kind === "web" || card.kind === "pdf") return;
     // Defer reparent — synchronous surface.append during pointerdown cancels
     // the following click, so mode/model chrome chips appear dead.
     if (el && el.parentElement === surface && surface.lastElementChild !== el) {

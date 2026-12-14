@@ -152,6 +152,9 @@ export function mountPdfViewer(
    */
   let reading = { page: currentPage, frac: 0 };
   let wasHidden = false;
+  let lastTop = 0;
+  /** Set by wheel / key / pointer input so a real scroll to the top is kept. */
+  let userScrolled = false;
   const isHidden = (): boolean => !scroller.isConnected || scroller.clientHeight === 0;
   let notes: PdfNote[] = [];
   let highlight = "";
@@ -342,7 +345,15 @@ export function mountPdfViewer(
   function updateVisible(): void {
     scheduled = 0;
     if (!doc || destroyed || isHidden()) return;
+    // A DOM reparent resets scrollTop to 0 without any user scroll; put the
+    // reading position back instead of adopting page 1.
+    if (scroller.scrollTop === 0 && lastTop > 0 && reading.page > 1 && !userScrolled) {
+      lastTop = 0;
+      restoreReading();
+    }
+    userScrolled = false;
     const top = scroller.scrollTop;
+    lastTop = top;
     const bottom = top + scroller.clientHeight;
     const mid = top + scroller.clientHeight / 3;
     let best = currentPage;
@@ -622,6 +633,9 @@ export function mountPdfViewer(
   document.addEventListener("selectionchange", onSelChange);
 
   scroller.addEventListener("scroll", schedule, { passive: true });
+  for (const type of ["wheel", "keydown", "pointerdown", "touchmove"]) {
+    scroller.addEventListener(type, () => (userScrolled = true), { passive: true, capture: true });
+  }
   const ro = new ResizeObserver(() => {
     if (!doc) return;
     if (isHidden()) {
