@@ -12102,8 +12102,9 @@ button.git-session:hover {
   transform-origin: 0 0;
   transform: scaleX(var(--sx, 1));
 }
+/* Rendered (not display:none) so a selection across lines keeps its line breaks. */
 .board-card-pdf .ocrLayer br {
-  display: none;
+  position: absolute;
 }
 .board-card-pdf .ocrLayer ::selection {
   background: rgb(0 84 255 / 0.28);

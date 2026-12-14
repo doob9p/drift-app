@@ -67,7 +67,8 @@ export type PdfNote = {
   source?: "diff" | "claude";
 };
 
-export type OcrLine = { t: string; x: number; y: number; w: number; h: number };
+import { orderOcrLines, type OcrLine } from "./pdf-ocr-order.js";
+export type { OcrLine };
 
 export type PdfSearchHit = { page: number; snippet: string };
 
@@ -144,6 +145,14 @@ export function mountPdfViewer(
   let currentPage = Math.max(1, opts.page ?? 1);
   let scheduled = 0;
   let relayoutTimer: number | undefined;
+  /**
+   * Where the user is reading (page + how far into it). Kept while the card is
+   * hidden (minimized / board hidden): a hidden scroller loses its scrollTop,
+   * and re-deriving the page from that would jump back to page 1.
+   */
+  let reading = { page: currentPage, frac: 0 };
+  let wasHidden = false;
+  const isHidden = (): boolean => !scroller.isConnected || scroller.clientHeight === 0;
   let notes: PdfNote[] = [];
   let highlight = "";
   /** Native text per page ("" = image page). */
@@ -234,7 +243,7 @@ export function mountPdfViewer(
   }
 
   function sortedLines(lines: OcrLine[]): OcrLine[] {
-    return [...lines].sort((a, b) => (Math.abs(a.y - b.y) < 0.008 ? a.x - b.x : a.y - b.y));
+    return orderOcrLines(lines);
   }
 
   /** Transparent, selectable spans over an image page from OCR lines. */
@@ -332,7 +341,7 @@ export function mountPdfViewer(
 
   function updateVisible(): void {
     scheduled = 0;
-    if (!doc || destroyed) return;
+    if (!doc || destroyed || isHidden()) return;
     const top = scroller.scrollTop;
     const bottom = top + scroller.clientHeight;
     const mid = top + scroller.clientHeight / 3;
@@ -358,6 +367,18 @@ export function mountPdfViewer(
       currentPage = best;
       opts.onPage?.(currentPage, slots.length);
     }
+    const anchor = slots[currentPage - 1];
+    if (anchor?.el.offsetHeight) {
+      reading = { page: currentPage, frac: (top - anchor.el.offsetTop) / anchor.el.offsetHeight };
+    }
+  }
+
+  /** Scroll back to `reading` after a re-layout or after being hidden. */
+  function restoreReading(): void {
+    const anchor = slots[reading.page - 1];
+    if (!anchor) return;
+    currentPage = reading.page;
+    scroller.scrollTop = anchor.el.offsetTop + reading.frac * anchor.el.offsetHeight;
   }
 
   function schedule(): void {
@@ -367,16 +388,13 @@ export function mountPdfViewer(
 
   function scrollToPage(page: number): void {
     const s = slots[page - 1];
-    if (s) scroller.scrollTop = s.el.offsetTop - PAGE_GAP;
+    if (!s) return;
+    reading = { page, frac: s.el.offsetHeight ? -PAGE_GAP / s.el.offsetHeight : 0 };
+    scroller.scrollTop = s.el.offsetTop - PAGE_GAP;
   }
 
   /** Re-lay out at the current zoom, keeping the reading position. */
   function relayout(): void {
-    const anchor = slots[currentPage - 1];
-    const frac =
-      anchor && anchor.el.offsetHeight
-        ? (scroller.scrollTop - anchor.el.offsetTop) / anchor.el.offsetHeight
-        : 0;
     for (const s of slots) {
       if (s.rendered) {
         s.task?.cancel();
@@ -385,9 +403,7 @@ export function mountPdfViewer(
       }
     }
     layoutSlots();
-    if (anchor) {
-      scroller.scrollTop = anchor.el.offsetTop + frac * anchor.el.offsetHeight;
-    }
+    if (!isHidden()) restoreReading();
     // Pinch fires many zoom steps; render once it settles.
     window.clearTimeout(relayoutTimer);
     relayoutTimer = window.setTimeout(schedule, 140);
@@ -608,6 +624,18 @@ export function mountPdfViewer(
   scroller.addEventListener("scroll", schedule, { passive: true });
   const ro = new ResizeObserver(() => {
     if (!doc) return;
+    if (isHidden()) {
+      wasHidden = true; // ignore the 0×0 size; nothing to lay out
+      return;
+    }
+    if (wasHidden) {
+      wasHidden = false;
+      if (fitWidth) zoom = computeFitZoom();
+      layoutSlots();
+      restoreReading();
+      schedule();
+      return;
+    }
     if (fitWidth) {
       const next = computeFitZoom();
       if (Math.abs(next - zoom) > 0.01) {
@@ -814,3 +842,4 @@ export function mountPdfViewer(
     },
   };
 }
+

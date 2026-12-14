@@ -5739,10 +5739,48 @@ export function createBoardPane(
       if (viewer.isFitWidth()) viewer.setZoom(1);
       else viewer.setFitWidth();
     });
+    /** Go to a page and keep the page list's selection on it. */
+    const stepPage = (to: number, focusThumb: boolean): void => {
+      if (!viewer || !total) return;
+      const page = Math.min(total, Math.max(1, to));
+      viewer.goToPage(page);
+      const thumb = side.querySelector<HTMLElement>(`.pdf-thumb[data-page="${page}"]`);
+      thumb?.scrollIntoView({ block: "nearest" });
+      if (focusThumb) thumb?.focus({ preventScroll: true });
+    };
     el.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && !searchBar.hidden) {
         closeSearch();
         return;
+      }
+      // Plain keys page through the PDF (not while typing in the search box).
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && !isTypingTarget(e.target) && viewer) {
+        const inSide = side.contains(e.target as Node);
+        const cur = viewer.getPage();
+        const next =
+          e.key === "PageDown" || (e.key === " " && !e.shiftKey) ||
+          (inSide && (e.key === "ArrowDown" || e.key === "ArrowRight"))
+            ? cur + 1
+            : e.key === "PageUp" || (e.key === " " && e.shiftKey) ||
+                (inSide && (e.key === "ArrowUp" || e.key === "ArrowLeft"))
+              ? cur - 1
+              : e.key === "Home"
+                ? 1
+                : e.key === "End"
+                  ? total
+                  : null;
+        if (next != null) {
+          e.preventDefault();
+          e.stopPropagation();
+          stepPage(next, inSide);
+          return;
+        }
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          e.stopPropagation();
+          body.scrollBy({ top: e.key === "ArrowDown" ? 80 : -80 });
+          return;
+        }
       }
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       const key = e.key.toLowerCase();
