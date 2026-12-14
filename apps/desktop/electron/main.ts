@@ -1784,7 +1784,7 @@ function toImageResult(
   };
 }
 
-const PDF_MAX_BYTES = 50 * 1024 * 1024;
+const PDF_MAX_BYTES = 200 * 1024 * 1024;
 
 /** Bytes of a local PDF for the board's pdf.js viewer. */
 async function readLocalPdf(
