@@ -494,6 +494,10 @@ export type DesktopApi = {
     | { path: string; kind: "image"; mime: string; dataUrl: string }
     | { error: string }
   >;
+  /** Raw bytes of a local PDF (board PDF cards). */
+  readPdf: (
+    filePath: string
+  ) => Promise<{ path: string; data: Uint8Array } | { error: string }>;
   writeFile: (
     filePath: string,
     content: string
@@ -1205,6 +1209,7 @@ const api: DesktopApi = {
   listTabDir: (tabId, dirPath) =>
     ipcRenderer.invoke("fs:list-tab", { tabId, dirPath }),
   readFile: (filePath) => ipcRenderer.invoke("fs:read-file", filePath),
+  readPdf: (filePath) => ipcRenderer.invoke("fs:read-pdf", filePath),
   writeFile: (filePath, content) =>
     ipcRenderer.invoke("fs:write-file", { path: filePath, content }),
   readTabFile: (tabId, filePath) =>

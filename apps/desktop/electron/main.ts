@@ -1783,6 +1783,29 @@ function toImageResult(
   };
 }
 
+const PDF_MAX_BYTES = 50 * 1024 * 1024;
+
+/** Bytes of a local PDF for the board's pdf.js viewer. */
+async function readLocalPdf(
+  filePath?: string
+): Promise<{ path: string; data: Uint8Array } | { error: string }> {
+  const raw = (filePath || "").trim();
+  if (!raw) return { error: "No path" };
+  const target = path.resolve(raw);
+  if (!/\.pdf$/i.test(target)) return { error: "Not a PDF" };
+  try {
+    const st = await stat(target);
+    if (!st.isFile()) return { error: "Not a file" };
+    if (st.size > PDF_MAX_BYTES) return { error: "too_large" };
+    const buf = await readFile(target);
+    return { path: target, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") return { error: "not_found" };
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 async function readLocalTextFile(
   filePath?: string
 ): Promise<EditorReadResult> {
@@ -3157,6 +3180,10 @@ function registerIpc(): void {
 
   ipcMain.handle("fs:read-file", async (_e, filePath?: string) => {
     return readLocalTextFile(filePath);
+  });
+
+  ipcMain.handle("fs:read-pdf", async (_e, filePath?: string) => {
+    return readLocalPdf(filePath);
   });
 
   ipcMain.handle(

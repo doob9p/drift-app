@@ -179,6 +179,23 @@ export type WebCard = BoardCardBase & {
   aiAllowed?: boolean;
 };
 
+/**
+ * PDF opened on the board (pdf.js). Only the path and reading position are
+ * persisted; bytes are read again on restore.
+ */
+export type PdfCard = BoardCardBase & {
+  kind: "pdf";
+  path: string;
+  title: string;
+  /** Last page the user was reading (1-based). */
+  page?: number;
+  /** Zoom factor; omitted = fit to card width. */
+  zoom?: number;
+  /** Claude card this PDF is linked to (draws a soft link, pdf_view default). */
+  sourceCardId?: string;
+  minimized?: boolean;
+};
+
 export type BoardCard =
   | TerminalCard
   | ClaudeCard
@@ -186,7 +203,8 @@ export type BoardCard =
   | FlowInspectCard
   | ArtifactCard
   | JournalCard
-  | WebCard;
+  | WebCard
+  | PdfCard;
 
 export type BoardCamera = {
   x: number;
@@ -207,7 +225,8 @@ export type BoardFocus = {
     | "flowInspect"
     | "artifact"
     | "journal"
-    | "web";
+    | "web"
+    | "pdf";
   cardId: string;
   tabId?: string;
 } | null;

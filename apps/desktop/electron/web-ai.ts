@@ -271,6 +271,15 @@ export function createWebAi(deps: Deps) {
   ): Promise<WebAiResult> {
     const args = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<string, unknown>;
     try {
+      if (tool === "pdf_view") {
+        const r = (await deps.ask("pdf", {
+          claudeCardId,
+          pdf: typeof args.pdf === "string" ? args.pdf : undefined,
+        })) as { text?: string; error?: string } | null;
+        if (!r) return { error: "The Drift board did not answer." };
+        return r.error ? { error: r.error } : { text: r.text || "" };
+      }
+
       if (tool === "web_list") {
         const cards = await listCards();
         if (!cards.length) return { text: "No web cards on the Drift board." };

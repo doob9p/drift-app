@@ -11684,3 +11684,154 @@ button.git-session:hover {
 .claude-proj-menu button.is-danger:hover {
   background: var(--danger-soft);
 }
+
+/* ── PDF card (pdf.js) ─────────────────────────────────────────── */
+.board-card-pdf {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.board-card.board-card-pdf > .pdf-body.board-card-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: block;
+  /* Must beat the `.board-card > :last-child { overflow: hidden }` corner rule */
+  overflow: auto;
+  padding: 0;
+  background: color-mix(in srgb, var(--bg) 82%, #000 18%);
+}
+.board-card-pdf .pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  width: max-content;
+  min-width: 100%;
+  box-sizing: border-box;
+}
+.board-card-pdf .pdf-page {
+  position: relative;
+  flex: none;
+  background: #fff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+}
+.board-card-pdf .pdf-page canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+.board-card-pdf .pdf-status {
+  margin: 0;
+  padding: 0.8rem;
+  color: var(--text-2);
+  font-size: 0.78rem;
+}
+.board-card-pdf .pdf-status.is-error {
+  color: var(--danger, #e5534b);
+}
+.board-card-pdf .pdf-page-ind {
+  font-size: 0.68rem;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding: 0 0.25rem;
+}
+.board-card-pdf .pdf-zoom-level {
+  min-width: 2.6rem;
+  padding: 0 0.2rem;
+  font-size: 0.68rem;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.board-card-pdf .pdf-zoom-level.is-fit {
+  color: var(--text);
+}
+.board-card-pdf .pdf-quote-chip {
+  position: absolute;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.55rem;
+  border: none;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.72rem;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+  cursor: pointer;
+}
+.board-card-pdf .pdf-quote-chip[hidden] {
+  display: none;
+}
+.board-card-pdf.is-minimized .pdf-body,
+.board-card-pdf.is-minimized .pdf-quote-chip,
+.board-card-pdf.is-minimized .pdf-page-ind,
+.board-card-pdf.is-minimized .pdf-zoom-out,
+.board-card-pdf.is-minimized .pdf-zoom-level,
+.board-card-pdf.is-minimized .pdf-zoom-in {
+  display: none;
+}
+
+/* pdf.js text layer (subset of pdfjs-dist/web/pdf_viewer.css) */
+.board-card-pdf .textLayer {
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 0;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.board-card-pdf .textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+.board-card-pdf .textLayer > :not(.markedContent),
+.board-card-pdf .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.board-card-pdf .textLayer .markedContent {
+  display: contents;
+}
+.board-card-pdf .textLayer span[role="img"] {
+  user-select: none;
+  cursor: default;
+}
+.board-card-pdf .textLayer ::selection {
+  background: rgb(0 84 255 / 0.28);
+}
+.board-card-pdf .textLayer br::selection {
+  background: transparent;
+}
+.board-card-pdf .textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+.board-card-pdf .textLayer.selecting .endOfContent {
+  top: 0;
+}

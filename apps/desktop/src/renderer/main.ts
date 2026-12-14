@@ -2609,7 +2609,8 @@ board = createBoardPane(els.boardStage, {
       focus.kind === "flow" ||
       focus.kind === "artifact" ||
       focus.kind === "journal" ||
-      focus.kind === "web"
+      focus.kind === "web" ||
+      focus.kind === "pdf"
     ) {
       filesFollowTabId = null;
       void syncFilesPanel();
@@ -2650,7 +2651,8 @@ board = createBoardPane(els.boardStage, {
     if (
       card.kind === "artifact" ||
       card.kind === "journal" ||
-      card.kind === "web"
+      card.kind === "web" ||
+      card.kind === "pdf"
     ) {
       board.setMinimized(cardId, !card.minimized);
       return;
@@ -2708,6 +2710,18 @@ board = createBoardPane(els.boardStage, {
   },
   onClaudeInsertFiles(cardId, files) {
     void insertPathsIntoClaude(cardId, files);
+  },
+  async readPdf(path) {
+    const res = await api.readPdf(path);
+    return "error" in res ? res : { data: res.data };
+  },
+  onDropPdfFiles(files, at) {
+    absolutePathsFromFiles(files).forEach((path, i) => {
+      board.addPdf({ path, x: at.x + i * 32, y: at.y + i * 32, activate: true });
+    });
+  },
+  onPdfAsk(pdfCardId, quote) {
+    void askClaudeAboutPdf(pdfCardId, quote);
   },
   onClaudeCompact(cardId) {
     const card = board.findCard(cardId);
@@ -3844,6 +3858,11 @@ api.onWebAiRequest(({ reqId, type, payload }) => {
         );
       } else if (type === "scan") {
         board.webAiScan(String(payload?.cardId || ""));
+      } else if (type === "pdf") {
+        result = await board.pdfViewForAi(
+          String(payload?.claudeCardId || ""),
+          typeof payload?.pdf === "string" ? payload.pdf : undefined
+        );
       } else if (type === "confirm") {
         const ok = await askFsConfirm({
           title: t("board.webAi.confirmTitle"),
@@ -6057,6 +6076,50 @@ function absolutePathsFromFiles(files: File[]): string[] {
   return out;
 }
 
+/**
+ * PDF card → Claude. Focus the Claude card linked to this PDF (typing the
+ * selected passage into its prompt), or open a new linked Claude session in
+ * the PDF's folder that reads the PDF first.
+ */
+async function askClaudeAboutPdf(
+  pdfCardId: string,
+  quote?: { text: string; page: number }
+): Promise<void> {
+  const pdf = board.findCard(pdfCardId);
+  if (!pdf || pdf.kind !== "pdf") return;
+  const quoted = quote
+    ? `"${quote.text.replace(/["\r\n]+/g, " ").trim().slice(0, 1500)}" (${pdf.title} p.${quote.page}) `
+    : "";
+  const linked = board.linkedClaudeForPdf(pdf.id);
+  if (linked) {
+    board.setFocus({ kind: "claude", cardId: linked.id, tabId: linked.tabId });
+    board.focusCard(linked.id);
+    await focusClaudeTab(linked.tabId);
+    if (quoted) await api.writeTerminal(linked.tabId, quoted);
+    return;
+  }
+  const sep = pdf.path.includes("\\") && !pdf.path.includes("/") ? "\\" : "/";
+  const dir = pdf.path.slice(0, Math.max(1, pdf.path.lastIndexOf(sep))) || "/";
+  const prompt = quote
+    ? t("board.pdf.promptQuote", { path: pdf.path, page: String(quote.page), quote: quoted.trim() })
+    : t("board.pdf.prompt", { path: pdf.path });
+  // Start in the active project (already trusted) and grant the PDF's folder
+  // with --add-dir: a session rooted in Downloads/Desktop would first stop at
+  // Claude Code's "trust this folder?" prompt.
+  const cwd =
+    projectsRail?.getActiveCwd() || homeDirCache || (await api.getHomeDir()) || dir;
+  const card = await openClaudeSession({
+    cwd,
+    addDirs: [dir],
+    title: pdf.title.replace(/\.pdf$/i, ""),
+    initialPrompt: prompt,
+    layout: { x: pdf.x + pdf.w + 48, y: pdf.y },
+  });
+  if (!card) return;
+  board.linkPdf(pdf.id, card.id);
+  scheduleBoardSave();
+}
+
 /** Insert quoted absolute paths into a Claude card's prompt (no Enter). */
 async function insertPathsIntoClaude(
   cardId: string,
@@ -6406,6 +6469,10 @@ const filesBrowser = createFilesBrowser({
     tab.term.focus();
   },
   onLocalOpenFile: async (filePath) => {
+    if (/\.pdf$/i.test(filePath)) {
+      board.addPdf({ path: filePath });
+      return;
+    }
     const result = await editorPane.openLocal(filePath);
     if (!result.ok && result.error === "too_large") {
       await openLargeFileInPager("local", filePath);
@@ -6598,6 +6665,20 @@ async function pinArtifact(opts: {
   const path = opts.path.trim();
   if (!path) {
     showToast(t("board.artifactPinFail"), "error");
+    return;
+  }
+  const fromSsh =
+    !!opts.sourceTabId && state.tabs.get(opts.sourceTabId)?.kind === "ssh";
+  if (/\.pdf$/i.test(path) && !fromSsh) {
+    const src = opts.sourceCardId
+      ? board.findCard(opts.sourceCardId)
+      : opts.sourceTabId
+        ? ptyCardForTab(opts.sourceTabId)
+        : undefined;
+    board.addPdf({
+      path,
+      sourceCardId: src?.kind === "claude" ? src.id : undefined,
+    });
     return;
   }
   const sourceCard =

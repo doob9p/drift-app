@@ -18,7 +18,7 @@ import {
 } from "@drift/host-local";
 
 /** Written to userData so ELECTRON_RUN_AS_NODE can load it without packaging gymnastics. */
-const MCP_SESSIONS_SOURCE = `/**
+export const MCP_SESSIONS_SOURCE = `/**
  * Drift MCP (stdio) — list_sessions / send_to_session
  * Env: DRIFT_HOOK_PORT, DRIFT_CARD_ID
  */
@@ -83,6 +83,7 @@ const TOOLS = [
   { name: "web_click", description: "Click an element in a web card, by ref from web_snapshot (preferred) or by x/y from web_screenshot. A visible AI cursor shows the click. Risky buttons (payment, delete, transfer) ask the user first.", inputSchema: { type: "object", properties: { card: { type: "string" }, ref: { type: "number" }, x: { type: "number" }, y: { type: "number" } } } },
   { name: "web_type", description: "Type text into a web card. Pass ref to click that field first; otherwise types into the focused field. clear replaces existing text; submit presses Enter. Password fields are refused: ask the user.", inputSchema: { type: "object", properties: { card: { type: "string" }, ref: { type: "number" }, text: { type: "string" }, clear: { type: "boolean" }, submit: { type: "boolean" } }, required: ["text"] } },
   { name: "web_key", description: "Press a key in a web card: enter, tab, escape, backspace, delete, space, up, down, left, right, pageup, pagedown, home, end.", inputSchema: { type: "object", properties: { card: { type: "string" }, key: { type: "string" } }, required: ["key"] } },
+  { name: "pdf_view", description: "See what the user is looking at in a PDF card on the Drift board: file path, current page, the text they selected, and the text of that page. Call this when the user refers to 'this page', 'this part', or a passage they selected. For figures or other pages, Read the PDF path with pages.", inputSchema: { type: "object", properties: { pdf: { type: "string", description: "PDF card id or title; defaults to the PDF linked to this session" } } } },
   { name: "web_scroll", description: "Scroll a web card. dy is pixels (positive = down, default 600), or to = top / bottom.", inputSchema: { type: "object", properties: { card: { type: "string" }, dy: { type: "number" }, to: { type: "string" } } } },
 ];
 const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
@@ -132,7 +133,7 @@ async function handle(msg) {
       const r = await call("POST", "flows", { tool: params.name, args });
       return reply(id, r.error ? text(r.error, true) : text(r.result || "ok"));
     }
-    if (typeof params?.name === "string" && (params.name.startsWith("web_") || params.name.startsWith("screen_"))) {
+    if (typeof params?.name === "string" && (params.name.startsWith("web_") || params.name.startsWith("screen_") || params.name === "pdf_view")) {
       const r = await call("POST", params.name.startsWith("screen_") ? "screen" : "web", { tool: params.name, args });
       if (r.error) return reply(id, text(r.error, true));
       const content = [];
