@@ -105,8 +105,18 @@ export function mountAutomationsPane(deps: {
   const missedCount = () => state.items.filter((i) => i.enabled && i.missedDueAt).length;
 
   function applyState(next: AutomationsState): void {
+    const wasRunning = new Set(state.running);
     state = next;
     render();
+    // Start ripple / finish glow on the rows whose run just began or ended.
+    const flash = (id: string, cls: string, ms: number) => {
+      const li = host.querySelector<HTMLElement>(`.au-item[data-id="${CSS.escape(id)}"]`);
+      if (!li) return;
+      li.classList.add(cls);
+      window.setTimeout(() => li.classList.remove(cls), ms);
+    };
+    for (const id of next.running) if (!wasRunning.has(id)) flash(id, "is-start", 1200);
+    for (const id of wasRunning) if (!next.running.includes(id)) flash(id, "is-done", 1600);
     deps.onMissedChange(missedCount());
   }
 
@@ -131,7 +141,7 @@ export function mountAutomationsPane(deps: {
   function rowEl(item: Item): HTMLLIElement {
     const running = state.running.includes(item.id);
     const li = document.createElement("li");
-    li.className = "au-item";
+    li.className = running ? "au-item is-running" : "au-item";
     li.dataset.id = item.id;
     const missed = item.enabled && item.missedDueAt;
     const sub = missed

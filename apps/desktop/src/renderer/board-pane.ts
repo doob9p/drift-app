@@ -452,8 +452,35 @@ const TERMINAL_OVERFLOW_ITEMS: Array<{
   },
 ];
 
+const FLOW_EDGE_D = "M 2 20 C 20 8, 36 32, 54 20";
+
+/** Particles streaming into the step that is running. */
+function flowEdgeStream(): string {
+  let out = "";
+  for (let i = 0; i < 5; i++) {
+    const b = (-i * 0.24).toFixed(2);
+    out += `<circle class="flow-edge-dot" r="${i % 2 ? 1.5 : 2}"><animateMotion dur="1.2s" begin="${b}s" repeatCount="indefinite" path="${FLOW_EDGE_D}" /><animate attributeName="opacity" dur="1.2s" begin="${b}s" repeatCount="indefinite" values="0;1;1;0" keyTimes="0;.15;.85;1" /></circle>`;
+  }
+  return out;
+}
+
+/** Edge after a failed step: particles run into a wall and scatter. */
+function flowEdgeBlocked(): string {
+  let out = "";
+  for (let i = 0; i < 2; i++) {
+    const b = (-i * 1.1).toFixed(2);
+    out += `<circle class="flow-edge-dot is-fail" r="1.8"><animateMotion dur="2.2s" begin="${b}s" repeatCount="indefinite" path="${FLOW_EDGE_D}" keyPoints="0;0.8;0.8" keyTimes="0;.7;1" calcMode="linear" /><animate attributeName="opacity" dur="2.2s" begin="${b}s" repeatCount="indefinite" values="0;1;1;0;0" keyTimes="0;.1;.68;.74;1" /></circle>`;
+  }
+  out += `<circle class="flow-edge-ring" cx="44" cy="22" r="2"><animate attributeName="r" dur="1.1s" repeatCount="indefinite" values="2;9;9" keyTimes="0;.8;1" /><animate attributeName="opacity" dur="1.1s" repeatCount="indefinite" values="0.8;0;0" keyTimes="0;.8;1" /></circle>`;
+  return out;
+}
+
 export type BoardPane = {
   root: HTMLElement;
+  /** One Claude card sent work/messages to another: a burst flies between them. */
+  pulseHandoff: (fromCardId: string, toCardId: string) => void;
+  /** Claude used a card built on it: stream particles along the link. */
+  pulseAiActivity: (fromCardId: string, tool: string, hint?: string) => void;
   surface: HTMLElement;
   getCards: () => BoardCard[];
   getFocus: () => BoardFocus;
@@ -1164,6 +1191,7 @@ export function createBoardPane(
       <div class="board-grid" id="board-grid" aria-hidden="true"></div>
       <div class="board-surface" id="board-surface">
         <svg class="board-links" id="board-links" aria-hidden="true"></svg>
+        <canvas class="board-flow" id="board-flow" aria-hidden="true"></canvas>
       </div>
       <div class="board-chrome" id="board-chrome">
         <div class="board-tools-hud" id="board-tools-hud" role="group" aria-label="Board tools">
@@ -1203,6 +1231,7 @@ export function createBoardPane(
   const grid = root.querySelector("#board-grid") as HTMLElement;
   const surface = root.querySelector("#board-surface") as HTMLElement;
   const linksSvg = root.querySelector("#board-links") as SVGSVGElement;
+  const flowCanvas = root.querySelector("#board-flow") as HTMLCanvasElement;
 
   /** Browser focus/scrollIntoView can shift overflow:hidden viewports. */
   function pinBoardViewportScroll(): void {
@@ -1387,6 +1416,281 @@ export function createBoardPane(
     return { x1: acx, y1: a.y, x2: bcx, y2: b.y + b.h };
   }
 
+  /** Links where one card was built on another (key = "sourceId>targetId"). */
+  type FlowPt = [number, number];
+  const flowLinks: Array<{ key: string; p: [FlowPt, FlowPt, FlowPt, FlowPt] }> = [];
+  type FlowParticle = {
+    t: number;
+    v: number;
+    off: number;
+    r: number;
+    a: number;
+    rev: boolean;
+    px: number | null;
+    py: number | null;
+  };
+  type FlowLinkState = {
+    parts: FlowParticle[];
+    glowEnd: number;
+    glowStart: number;
+    acc: number;
+  };
+  const flowState = new Map<string, FlowLinkState>();
+  /** Active pulses: Claude is using the card right now. */
+  const flowPulse = new Map<
+    string,
+    { reverse: boolean; until: number; rate?: number }
+  >();
+  /** One-off links (card → card handoff) that have no permanent line. */
+  const flowTransient = new Map<string, { key: string; p: [FlowPt, FlowPt, FlowPt, FlowPt] }>();
+  const FLOW_PULSE_MS = 1900;
+  let flowRaf = 0;
+  let flowTimer = 0;
+  let flowLast = 0;
+  let flowRgb: [number, number, number] = [79, 143, 202];
+  let flowOrigin = { x: 0, y: 0, w: 1, h: 1 };
+
+  function parseCssColor(v: string): [number, number, number] | null {
+    const s = v.trim();
+    const hex = /^#([0-9a-f]{6})$/i.exec(s);
+    if (hex) {
+      const n = parseInt(hex[1], 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    const rgb = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(s);
+    return rgb ? [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])] : null;
+  }
+
+  function bezierAt(p: FlowPt[], t: number): FlowPt {
+    const u = 1 - t;
+    return [
+      u * u * u * p[0][0] + 3 * u * u * t * p[1][0] + 3 * u * t * t * p[2][0] + t * t * t * p[3][0],
+      u * u * u * p[0][1] + 3 * u * u * t * p[1][1] + 3 * u * t * t * p[2][1] + t * t * t * p[3][1],
+    ];
+  }
+
+  function bezierNormal(p: FlowPt[], t: number): FlowPt {
+    const a = bezierAt(p, Math.max(0, t - 0.001));
+    const b = bezierAt(p, Math.min(1, t + 0.001));
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const l = Math.hypot(dx, dy) || 1;
+    return [-dy / l, dx / l];
+  }
+
+  function flowGauss(): number {
+    return (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
+  }
+
+  function stopFlow(): void {
+    if (flowRaf) cancelAnimationFrame(flowRaf);
+    if (flowTimer) window.clearTimeout(flowTimer);
+    flowRaf = 0;
+    flowTimer = 0;
+    const ctx = flowCanvas.getContext("2d");
+    ctx?.setTransform(1, 0, 0, 1, 0, 0);
+    ctx?.clearRect(0, 0, flowCanvas.width, flowCanvas.height);
+  }
+
+  function startFlow(): void {
+    if (flowRaf || flowTimer) return;
+    flowLast = performance.now();
+    flowRaf = requestAnimationFrame(drawFlow);
+  }
+
+  /**
+   * Claude just used a card that was built on it (read a PDF, looked at a
+   * web page…). Particles pour from that card into Claude for reads, and from
+   * Claude into the card for things it does to it (marking, clicking).
+   */
+  function pulseAiActivity(fromCardId: string, tool: string, hint?: string): void {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const kind = tool.startsWith("pdf_") ? "pdf" : tool.startsWith("web_") ? "web" : null;
+    if (!kind) return;
+    const reverse = !/^(pdf_(annotate|goto|clear)|web_(open|click|type|key|scroll))$/.test(tool);
+    let targets = cards.filter(
+      (c) => c.kind === kind && !c.minimized && "sourceCardId" in c && c.sourceCardId === fromCardId
+    );
+    const h = (hint || "").trim().toLowerCase();
+    if (h && targets.length > 1) {
+      const named = targets.filter(
+        (c) =>
+          c.id.toLowerCase() === h ||
+          String((c as { title?: string }).title || "").toLowerCase().includes(h)
+      );
+      if (named.length) targets = named;
+    }
+    for (const c of targets) {
+      flowPulse.set(`${fromCardId}>${c.id}`, {
+        reverse,
+        until: performance.now() + FLOW_PULSE_MS,
+      });
+    }
+    if (targets.length) startFlow();
+  }
+
+  function pulseHandoff(fromCardId: string, toCardId: string): void {
+    const a = cards.find((c) => c.id === fromCardId);
+    const b = cards.find((c) => c.id === toCardId);
+    if (!a || !b || a.id === b.id) return;
+    const rcv = cardEls.get(b.id);
+    if (rcv) {
+      rcv.classList.remove("is-received");
+      void rcv.offsetWidth;
+      rcv.classList.add("is-received");
+      window.setTimeout(() => rcv.classList.remove("is-received"), 1400);
+    }
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const { x1, y1, x2, y2 } = linkAnchors(a, b);
+    const dx = Math.max(48, Math.abs(x2 - x1) * 0.45);
+    const dy = Math.max(48, Math.abs(y2 - y1) * 0.45);
+    const horizontal = Math.abs(x2 - x1) >= Math.abs(y2 - y1);
+    const sx = Math.sign(x2 - x1 || 1);
+    const sy = Math.sign(y2 - y1 || 1);
+    const key = `h:${fromCardId}>${toCardId}`;
+    flowTransient.set(key, {
+      key,
+      p: [
+        [x1, y1],
+        [horizontal ? x1 + sx * dx : x1, horizontal ? y1 : y1 + sy * dy],
+        [horizontal ? x2 - sx * dx : x2, horizontal ? y2 : y2 - sy * dy],
+        [x2, y2],
+      ],
+    });
+    flowPulse.set(key, { reverse: false, until: performance.now() + 750, rate: 110 });
+    startFlow();
+  }
+
+  /** Particles streaming between a card and the Claude card that uses it. */
+  function drawFlow(now: number): void {
+    flowRaf = 0;
+    if (!root.isConnected) return;
+    if (document.hidden || root.offsetParent === null) {
+      flowPulse.clear();
+      flowState.clear();
+      return;
+    }
+    const dt = Math.min(0.05, (now - flowLast) / 1000);
+    flowLast = now;
+    const dpr = window.devicePixelRatio || 1;
+    const maxSide = Math.max(flowOrigin.w, flowOrigin.h, 1);
+    const bs = Math.min(Math.max(camera.zoom * dpr, 0.75), 2, 4096 / maxSide);
+    const bw = Math.max(1, Math.round(flowOrigin.w * bs));
+    const bh = Math.max(1, Math.round(flowOrigin.h * bs));
+    if (flowCanvas.width !== bw || flowCanvas.height !== bh) {
+      flowCanvas.width = bw;
+      flowCanvas.height = bh;
+    }
+    const ctx = flowCanvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, bw, bh);
+    ctx.setTransform(bs, 0, 0, bs, -flowOrigin.x * bs, -flowOrigin.y * bs);
+    const rgb = flowRgb.join(",");
+    ctx.globalCompositeOperation = "lighter";
+    ctx.lineCap = "round";
+    let busy = false;
+    for (const link of [...flowLinks, ...flowTransient.values()]) {
+      const pulse = flowPulse.get(link.key);
+      let st = flowState.get(link.key);
+      if (!st && !pulse) continue;
+      if (!st) {
+        st = { parts: [], glowEnd: 0, glowStart: 0, acc: 0 };
+        flowState.set(link.key, st);
+      }
+      const p = link.p;
+      if (link.key.startsWith("h:") && pulse && now < pulse.until + 400) {
+        // Faint wire for the duration of a handoff, so the burst has a path.
+        ctx.globalCompositeOperation = "source-over";
+        const fade = Math.min(1, (pulse.until + 400 - now) / 400);
+        ctx.strokeStyle = `rgba(${rgb},${0.22 * fade})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(p[0][0], p[0][1]);
+        ctx.bezierCurveTo(p[1][0], p[1][1], p[2][0], p[2][1], p[3][0], p[3][1]);
+        ctx.stroke();
+        ctx.globalCompositeOperation = "lighter";
+      }
+      if (pulse && now < pulse.until) {
+        // Ease the stream out over the last half second.
+        const ease = Math.min(1, (pulse.until - now) / 500);
+        st.acc += dt * (pulse.rate ?? 46) * ease;
+        while (st.acc >= 1) {
+          st.acc -= 1;
+          st.parts.push({
+            t: 0,
+            v: 0.28 + Math.random() * 0.22,
+            off: flowGauss() * 15,
+            r: 0.8 + Math.random() * 1.1,
+            a: 0.5 + Math.random() * 0.5,
+            rev: pulse.reverse,
+            px: null,
+            py: null,
+          });
+        }
+      }
+      for (let i = st.parts.length - 1; i >= 0; i--) {
+        const q = st.parts[i];
+        q.t += q.v * dt * (0.55 + q.t * 1.5);
+        if (q.t >= 1) {
+          if (q.rev) st.glowStart = Math.min(1, st.glowStart + 0.07);
+          else st.glowEnd = Math.min(1, st.glowEnd + 0.07);
+          st.parts.splice(i, 1);
+          continue;
+        }
+        const s = q.rev ? 1 - q.t : q.t;
+        const f = Math.pow(1 - q.t, 1.6);
+        const n = bezierNormal(p, s);
+        const c = bezierAt(p, s);
+        const x = c[0] + n[0] * q.off * f;
+        const y = c[1] + n[1] * q.off * f;
+        const fade = Math.min(1, q.t / 0.12) * q.a;
+        const sz = q.r * (1 + q.t * 0.6);
+        if (q.px != null && q.py != null) {
+          ctx.strokeStyle = `rgba(${rgb},${0.55 * fade})`;
+          ctx.lineWidth = sz * 1.6;
+          ctx.beginPath();
+          ctx.moveTo(q.px, q.py);
+          ctx.lineTo(x, y);
+          ctx.stroke();
+        }
+        ctx.fillStyle = `rgba(190,222,255,${0.9 * fade})`;
+        ctx.beginPath();
+        ctx.arc(x, y, sz * 0.7, 0, Math.PI * 2);
+        ctx.fill();
+        q.px = x;
+        q.py = y;
+      }
+      st.glowEnd *= Math.pow(0.02, dt);
+      st.glowStart *= Math.pow(0.02, dt);
+      for (const [g, e] of [
+        [st.glowEnd, p[3]],
+        [st.glowStart, p[0]],
+      ] as Array<[number, FlowPt]>) {
+        if (g < 0.01) continue;
+        const R = 24 + g * 22;
+        const rg = ctx.createRadialGradient(e[0], e[1], 0, e[0], e[1], R);
+        rg.addColorStop(0, `rgba(${rgb},${g * 0.6})`);
+        rg.addColorStop(1, `rgba(${rgb},0)`);
+        ctx.fillStyle = rg;
+        ctx.beginPath();
+        ctx.arc(e[0], e[1], R, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const emitting = pulse != null && now < pulse.until + (link.key.startsWith("h:") ? 400 : 0);
+      if (emitting || st.parts.length > 0 || st.glowEnd > 0.01 || st.glowStart > 0.01) {
+        busy = true;
+      } else {
+        flowState.delete(link.key);
+        flowPulse.delete(link.key);
+        flowTransient.delete(link.key);
+      }
+    }
+    ctx.globalCompositeOperation = "source-over";
+    if (busy) flowRaf = requestAnimationFrame(drawFlow);
+    else stopFlow();
+  }
+
   function pushBezierPath(
     parts: string[],
     x1: number,
@@ -1394,7 +1698,8 @@ export function createBoardPane(
     x2: number,
     y2: number,
     active: boolean,
-    kind: "term" | "sub" | "cwd" | "web"
+    kind: "term" | "sub" | "cwd" | "web",
+    flowKey: string | null = null
   ): void {
     const dx = Math.max(48, Math.abs(x2 - x1) * 0.45);
     const dy = Math.max(48, Math.abs(y2 - y1) * 0.45);
@@ -1420,8 +1725,20 @@ export function createBoardPane(
           : kind === "web"
             ? " is-web"
             : "";
+    const d = `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`;
+    if (flowKey) {
+      flowLinks.push({
+        key: flowKey,
+        p: [
+          [x1, y1],
+          [c1x, c1y],
+          [c2x, c2y],
+          [x2, y2],
+        ],
+      });
+    }
     parts.push(
-      `<path class="${cls}" d="M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}" />`,
+      `<path class="${cls}" d="${d}" />`,
       `<circle class="board-link-dot${active ? " is-active" : ""}${dotExtra}" cx="${x1}" cy="${y1}" r="3.5" />`,
       `<circle class="board-link-dot${active ? " is-active" : ""}${dotExtra}" cx="${x2}" cy="${y2}" r="3.5" />`
     );
@@ -1432,10 +1749,11 @@ export function createBoardPane(
     from: BoardCard,
     to: BoardCard,
     active: boolean,
-    kind: "term" | "sub" | "cwd" | "web"
+    kind: "term" | "sub" | "cwd" | "web",
+    flowKey: string | null = null
   ): void {
     const { x1, y1, x2, y2 } = linkAnchors(from, to);
-    pushBezierPath(parts, x1, y1, x2, y2, active, kind);
+    pushBezierPath(parts, x1, y1, x2, y2, active, kind, flowKey);
   }
 
   function cwdForPtyCard(card: BoardCard): string | null {
@@ -1638,6 +1956,7 @@ export function createBoardPane(
     linksSvg.setAttribute("viewBox", `${lx} ${ly} ${lw} ${lh}`);
 
     const parts: string[] = [];
+    flowLinks.length = 0;
     for (const inspect of cards) {
       if (inspect.kind !== "flowInspect") continue;
       const flow = cards.find(
@@ -1701,7 +2020,7 @@ export function createBoardPane(
       }
       const active =
         focus?.cardId === web.id || focus?.cardId === source.id;
-      pushBezierLink(parts, source, web, active, "web");
+      pushBezierLink(parts, source, web, active, "web", `${source.id}>${web.id}`);
     }
     // PDF card linked to a Claude card.
     for (const pdf of cards) {
@@ -1716,9 +2035,24 @@ export function createBoardPane(
       }
       const active =
         focus?.cardId === pdf.id || focus?.cardId === source.id;
-      pushBezierLink(parts, source, pdf, active, "term");
+      pushBezierLink(parts, source, pdf, active, "term", `${source.id}>${pdf.id}`);
     }
     linksSvg.innerHTML = parts.join("");
+    flowOrigin = { x: lx, y: ly, w: lw, h: lh };
+    flowCanvas.style.left = `${lx}px`;
+    flowCanvas.style.top = `${ly}px`;
+    flowCanvas.style.width = `${lw}px`;
+    flowCanvas.style.height = `${lh}px`;
+    if (flowLinks.length > 0) {
+      const col = parseCssColor(getComputedStyle(root).getPropertyValue("--accent"));
+      if (col) flowRgb = col;
+    } else {
+      stopFlow();
+      flowState.clear();
+      flowPulse.clear();
+      flowCanvas.width = 1;
+      flowCanvas.height = 1;
+    }
   }
 
   function schedulePersist(): void {
@@ -2729,6 +3063,12 @@ export function createBoardPane(
     const w = minimized ? CHIP_W : card.w;
     const h = minimized ? CHIP_H : card.h;
     el.style.transform = `translate(${card.x}px, ${card.y}px)`;
+    // Where this card sits and what it was built on — used to fly it out of
+    // (and back into) its source card.
+    el.dataset.cx = String(card.x + w / 2);
+    el.dataset.cy = String(card.y + h / 2);
+    if ("sourceCardId" in card && card.sourceCardId) el.dataset.srcCard = card.sourceCardId;
+    else delete el.dataset.srcCard;
     el.style.width = `${w}px`;
     el.style.height = `${h}px`;
     el.style.zIndex = String(card.z);
@@ -4435,7 +4775,7 @@ export function createBoardPane(
           parts.push(`
             <div class="flow-edge${edgeOn ? " is-on" : ""}${edgeFail ? " is-fail" : ""}${edgeLive ? " is-live" : ""}" aria-hidden="true">
               <svg class="flow-edge-svg" viewBox="0 0 56 40" preserveAspectRatio="none">
-                <path class="flow-edge-path" d="M 2 20 C 20 8, 36 32, 54 20" />
+                <path class="flow-edge-path" d="${FLOW_EDGE_D}" />${edgeLive ? flowEdgeStream() : edgeFail ? flowEdgeBlocked() : ""}
               </svg>
             </div>`);
         }
@@ -4705,6 +5045,7 @@ export function createBoardPane(
     cardEls.set(card.id, el);
     surface.append(el);
     layoutCard(card);
+    playSpawn(card);
     markMinimapDirty();
     setFocus({ kind: "web", cardId: card.id });
     ensureCardVisible(card);
@@ -5234,6 +5575,7 @@ export function createBoardPane(
     clampCardInWorld(card);
     cards = [...cards, card];
     mountCard(card);
+    playSpawn(card);
     if (input.activate !== false) {
       setFocus({ kind: "pdf", cardId: card.id });
       ensureCardVisible(card);
@@ -5373,18 +5715,29 @@ export function createBoardPane(
         thumbObserver.observe(btn);
       }
       syncThumbs();
+      thumbsSeen = true;
     };
+    let thumbsSeen = false;
     const syncThumbs = (): void => {
       const byPage = new Map<number, PdfCardNote[]>();
       for (const n of card.notes ?? []) {
         byPage.set(n.page, [...(byPage.get(n.page) ?? []), n]);
       }
+      let popped = 0;
       for (const btn of side.querySelectorAll<HTMLElement>(".pdf-thumb")) {
         const p = Number(btn.dataset.page);
         const list = byPage.get(p) ?? [];
         const badge = btn.querySelector(".pdf-thumb-badge") as HTMLElement;
+        const fresh = list.length > 0 && (badge.hidden || badge.textContent !== String(list.length));
         badge.hidden = !list.length;
         badge.textContent = String(list.length);
+        if (fresh && thumbsSeen) {
+          // Badges light up one after another, top to bottom.
+          badge.style.animationDelay = `${Math.min(popped++ * 0.12, 1.5)}s`;
+          badge.classList.remove("is-pop");
+          void badge.offsetWidth;
+          badge.classList.add("is-pop");
+        }
         badge.classList.toggle("is-claude", list.some((n) => n.source !== "diff"));
         btn.classList.toggle("has-notes", list.length > 0);
         btn.classList.toggle("is-current", p === (card.page ?? 1));
@@ -6139,6 +6492,26 @@ export function createBoardPane(
     markMinimapDirty();
   }
 
+  /** A card built on another one grows out of it. */
+  function playSpawn(card: BoardCard): void {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const srcId = "sourceCardId" in card ? card.sourceCardId : undefined;
+    const src = srcId ? cards.find((c) => c.id === srcId) : undefined;
+    const el = cardEls.get(card.id);
+    if (!src || !el || typeof el.animate !== "function") return;
+    const a = cardRect(src);
+    const b = cardRect(card);
+    const dx = a.x + a.w / 2 - (b.x + b.w / 2);
+    const dy = a.y + a.h / 2 - (b.y + b.h / 2);
+    el.animate(
+      [
+        { translate: `${dx}px ${dy}px`, scale: "0.3", opacity: 0, filter: "blur(4px)" },
+        { translate: "0px 0px", scale: "1", opacity: 1, filter: "blur(0px)" },
+      ],
+      { duration: 520, easing: "cubic-bezier(.3,.7,.2,1)" }
+    );
+  }
+
   function removeCardEl(cardId: string): void {
     pdfViewers.get(cardId)?.viewer.destroy();
     pdfViewers.delete(cardId);
@@ -6151,8 +6524,32 @@ export function createBoardPane(
       journal.destroy();
       journalEditors.delete(cardId);
     }
-    cardEls.get(cardId)?.remove();
+    const gone = cardEls.get(cardId);
     cardEls.delete(cardId);
+    const srcCard = gone?.dataset.srcCard ? cards.find((c) => c.id === gone.dataset.srcCard) : undefined;
+    if (
+      gone &&
+      srcCard &&
+      typeof gone.animate === "function" &&
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      // Closing a card built on another: it flows back into its source.
+      const r = cardRect(srcCard);
+      const dx = r.x + r.w / 2 - Number(gone.dataset.cx || 0);
+      const dy = r.y + r.h / 2 - Number(gone.dataset.cy || 0);
+      gone.style.pointerEvents = "none";
+      const anim = gone.animate(
+        [
+          { translate: "0px 0px", scale: "1", opacity: 1, filter: "blur(0px)" },
+          { translate: `${dx}px ${dy}px`, scale: "0.2", opacity: 0, filter: "blur(5px)" },
+        ],
+        { duration: 380, easing: "cubic-bezier(.5,0,.8,.4)", fill: "forwards" }
+      );
+      anim.onfinish = () => gone.remove();
+      anim.oncancel = () => gone.remove();
+    } else {
+      gone?.remove();
+    }
     markMinimapDirty();
   }
 
@@ -6973,6 +7370,7 @@ export function createBoardPane(
       const prev = card.agentStatus;
       card.agentStatus = status;
       syncClaudeStatusBadge(card);
+      cardEls.get(card.id)?.classList.toggle("is-working", status === "running");
       // Needs the user (finished / failed / asking) while they were elsewhere
       // → glow until the card is focused. A focused card counts as unseen too
       // when the app window itself is in the background.
@@ -7191,6 +7589,7 @@ export function createBoardPane(
       clampCardInWorld(card);
       cards = [...cards, card];
       mountCard(card);
+      playSpawn(card);
       if (input.activate !== false) {
         setFocus({
           kind: "artifact",
@@ -7829,6 +8228,8 @@ export function createBoardPane(
     raiseElement(el: HTMLElement) {
       el.style.zIndex = String(nextZ());
     },
+    pulseAiActivity,
+    pulseHandoff,
     focusCard,
     openClaudeConflictDiff(file) {
       showConflictDiff(file);

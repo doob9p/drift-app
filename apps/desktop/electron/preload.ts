@@ -215,6 +215,14 @@ export type DesktopApi = {
   } | null>;
   /** OS notification clicked → focus that Claude card. */
   onClaudeFocusCard: (cb: (cardId: string) => void) => () => void;
+  /** Claude used a board card (PDF/web tool): animate the link. */
+  onBoardAiActivity: (
+    cb: (payload: { fromCardId: string; tool: string; hint?: string }) => void
+  ) => () => void;
+  /** One Claude session sent a message to another: animate the handoff. */
+  onBoardHandoff: (
+    cb: (payload: { fromCardId: string; toCardId: string }) => void
+  ) => () => void;
   onClaudeUsage: (
     cb: (payload: {
       cardId: string;
@@ -1047,6 +1055,22 @@ const api: DesktopApi = {
     ) => cb(payload);
     ipcRenderer.on("claude:usage", listener);
     return () => ipcRenderer.removeListener("claude:usage", listener);
+  },
+  onBoardAiActivity: (cb) => {
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      payload: { fromCardId: string; tool: string; hint?: string }
+    ) => cb(payload);
+    ipcRenderer.on("board:ai-activity", listener);
+    return () => ipcRenderer.removeListener("board:ai-activity", listener);
+  },
+  onBoardHandoff: (cb) => {
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      payload: { fromCardId: string; toCardId: string }
+    ) => cb(payload);
+    ipcRenderer.on("board:handoff", listener);
+    return () => ipcRenderer.removeListener("board:handoff", listener);
   },
   closeTab: (tabId) => ipcRenderer.invoke("term:close", tabId),
   isTabBusy: (tabId) => ipcRenderer.invoke("term:is-busy", tabId),

@@ -668,14 +668,35 @@ export function mountInboxPane(opts: {
   }
 
   // ── 상태 받기 ──
+  let inboxLoaded = false;
   function apply(next: State) {
+    const knownIds = new Set((st?.entries ?? []).map((e) => e.id));
+    const arrived = inboxLoaded ? next.entries.filter((e) => !knownIds.has(e.id)).map((e) => e.id) : [];
+    inboxLoaded = true;
     st = next;
     opts.onBadge(next.entries.filter((e) => e.unread).length);
     if (selId && !next.entries.some((e) => e.id === selId)) selId = null;
     if (sentSel && !(next.sent ?? []).some((e) => e.id === sentSel)) sentSel = null;
     renderList();
+    if (arrived.length) announceArrival(arrived);
     if (active) renderStage();
     settingsRenderers.forEach((f) => f());
+  }
+  /** New items glow in on the list, and the rail icon sends a ripple. */
+  function announceArrival(ids: string[]) {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    for (const id of ids) {
+      const row = $l<HTMLElement>("[data-ib-list]").querySelector<HTMLElement>(`.ib-row[data-id="${CSS.escape(id)}"]`);
+      row?.classList.add("ib-new");
+      window.setTimeout(() => row?.classList.remove("ib-new"), 1800);
+    }
+    const rail = document.querySelector<HTMLElement>('.rail-btn[data-nav="inbox"]');
+    if (rail) {
+      rail.classList.remove("is-ping");
+      void rail.offsetWidth;
+      rail.classList.add("is-ping");
+      window.setTimeout(() => rail.classList.remove("is-ping"), 1500);
+    }
   }
   api.onEvent((ev, data) => {
     if (ev === "state") apply(data as State);

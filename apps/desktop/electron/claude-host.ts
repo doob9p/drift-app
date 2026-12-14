@@ -248,6 +248,8 @@ type ClaudeHostDeps = {
     tool: string,
     args: unknown
   ) => Promise<{ text?: string; image?: { data: string; mimeType: string }; error?: string }>;
+  /** A session sent a message into another session (board handoff animation). */
+  onSessionSend?: (fromCardId: string, toCardId: string) => void;
   /** MCP send_to_inbox: 이 카드의 폴더 기준으로 수신함에 보낸다 (electron/inbox/service.ts) */
   sendToInbox?: (fromCardId: string, body: unknown) => Promise<{ result: string } | { error: string }>;
   /** MCP ask_channel: 다른 팀 채널에 묻고 답을 기다린다 */
@@ -869,6 +871,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
           sendJson(res, 500, { error: "Target session PTY is not available" });
           return;
         }
+        deps.onSessionSend?.(cardId, hit.cardId);
         sendJson(res, 200, { result: "sent" });
         return;
       }

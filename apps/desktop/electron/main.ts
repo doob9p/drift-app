@@ -289,7 +289,15 @@ function ensureClaudeHost(): ClaudeHost {
     },
     listOtherSessions: (fromCardId) =>
       [...claudeSessions.values()].filter((s) => s.cardId !== fromCardId),
-    webTool: (fromCardId, tool, args) => webAi.handleTool(fromCardId, tool, args),
+    onSessionSend: (fromCardId, toCardId) => {
+      mainWindow?.webContents.send("board:handoff", { fromCardId, toCardId });
+    },
+    webTool: (fromCardId, tool, args) => {
+      const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+      const hint = typeof a.pdf === "string" ? a.pdf : typeof a.card === "string" ? a.card : "";
+      mainWindow?.webContents.send("board:ai-activity", { fromCardId, tool, hint });
+      return webAi.handleTool(fromCardId, tool, args);
+    },
     screenTool: (fromCardId, tool, args) => screenAi.handleTool(fromCardId, tool, args),
     sendToInbox: async (fromCardId, body) => {
       if (!inboxService) return { error: "수신함이 아직 준비되지 않았습니다" };

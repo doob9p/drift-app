@@ -2804,6 +2804,7 @@ board = createBoardPane(els.boardStage, {
             targetCardId: destCard.id,
             text: `${t("handoff.pasteHead", { title: source.title })}\n\n${brief}`,
           });
+          if (!("error" in r)) board.pulseHandoff(sourceCardId, destCard.id);
           return "error" in r ? fail(r.error) : r;
         }
         const pos = "x" in target ? target : { x: source.x + 40, y: source.y + 40 };
@@ -7009,6 +7010,8 @@ api.onClaudeFocusCard((cardId) => {
   if (activeNav === "meetings") setNav("sessions");
   board.focusCard(cardId);
 });
+api.onBoardAiActivity((p) => board.pulseAiActivity(p.fromCardId, p.tool, p.hint));
+api.onBoardHandoff((p) => board.pulseHandoff(p.fromCardId, p.toCardId));
 api.onClaudeUsage((payload) => {
   if (payload.fiveHour || payload.sevenDay) {
     applyClaudeStripUsage(

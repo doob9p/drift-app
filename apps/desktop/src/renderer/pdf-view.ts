@@ -425,7 +425,13 @@ export function mountPdfViewer(
   }
 
   // ── Notes ────────────────────────────────────────────────────────
+  let noteIdsSeen: Set<string> | null = null;
   function paintNotes(): void {
+    // The first paint is the card opening with saved marks; later new marks ink in.
+    const fresh = new Set<string>();
+    if (noteIdsSeen) for (const n of notes) if (!noteIdsSeen.has(n.id)) fresh.add(n.id);
+    noteIdsSeen = new Set(notes.map((n) => n.id));
+    let inkRank = 0;
     const byPage = new Map<number, PdfNote[]>();
     for (const n of notes) {
       const list = byPage.get(n.page) ?? [];
@@ -456,6 +462,10 @@ export function mountPdfViewer(
         } else {
           el.className = `pdf-note-pin is-${n.source ?? "claude"}`;
           el.style.top = `${8 + pinRow++ * 28}px`;
+        }
+        if (fresh.has(n.id)) {
+          el.classList.add("is-new");
+          el.style.animationDelay = `${Math.min(inkRank++ * 0.12, 1.5)}s`;
         }
         const badge = document.createElement("span");
         badge.className = "pdf-note-num";
