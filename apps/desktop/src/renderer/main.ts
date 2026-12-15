@@ -8136,7 +8136,12 @@ void (async () => {
     board.setFirefliesTheme(state.firefliesTheme);
     refreshStatusStrip();
     void refreshStripMetrics();
-    window.setInterval(() => void refreshStripMetrics(), 2500);
+    window.setInterval(() => {
+      if (!document.hidden) void refreshStripMetrics();
+    }, 2500);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) void refreshStripMetrics();
+    });
 
     setSplashProgress(SPLASH_AT.ready, t("splash.ready"));
     // 업데이트 확인은 시작을 막지 않는다. 새 버전이 있으면 위쪽 바로 알리고, 받기는 사용자가 누를 때

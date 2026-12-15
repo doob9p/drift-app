@@ -18,7 +18,7 @@ import {
   type NativeImage,
 } from "electron";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createReadStream, createWriteStream, existsSync, mkdirSync } from "node:fs";
 import {
   mkdir,
@@ -1204,6 +1204,7 @@ function disposeAllTabs(): void {
     unregisterClaudeByTab(tabId);
   }
   tabs.clear();
+  remoteMetricsCache.clear();
 }
 
 function emitTabCwd(tabId: string, cwd: string): void {
@@ -1222,29 +1223,39 @@ function emitTabCwd(tabId: string, cwd: string): void {
 }
 
 /** Local interactive shell has a foreground/background child (command running). */
-function localShellHasChildren(pid: number): boolean {
-  if (!Number.isFinite(pid) || pid <= 0) return false;
-  try {
-    if (process.platform === "win32") {
-      const ps = spawnSync(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-Command",
-          `(Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}").Count -gt 0`,
-        ],
-        { encoding: "utf8", windowsHide: true, timeout: 1500 }
+function localShellHasChildren(pid: number): Promise<boolean> {
+  if (!Number.isFinite(pid) || pid <= 0) return Promise.resolve(false);
+  // Async: a sync powershell launch on Windows froze the main process (and
+  // every terminal) for up to 1.5s.
+  return new Promise((resolve) => {
+    const done = (err: Error | null, stdout: string, win: boolean): void => {
+      if (win) resolve((stdout || "").trim().toLowerCase() === "true");
+      else resolve(!err && (stdout || "").trim().length > 0);
+    };
+    try {
+      if (process.platform === "win32") {
+        execFile(
+          "powershell.exe",
+          [
+            "-NoProfile",
+            "-Command",
+            `(Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}").Count -gt 0`,
+          ],
+          { encoding: "utf8", windowsHide: true, timeout: 1500 },
+          (err, stdout) => done(err, stdout, true)
+        );
+        return;
+      }
+      execFile(
+        "pgrep",
+        ["-P", String(pid)],
+        { encoding: "utf8", timeout: 800 },
+        (err, stdout) => done(err, stdout, false)
       );
-      return (ps.stdout || "").trim().toLowerCase() === "true";
+    } catch {
+      resolve(false);
     }
-    const out = spawnSync("pgrep", ["-P", String(pid)], {
-      encoding: "utf8",
-      timeout: 800,
-    });
-    return out.status === 0 && (out.stdout || "").trim().length > 0;
-  } catch {
-    return false;
-  }
+  });
 }
 
 /** OSC 7: \x1b]7;file://host/path\x07 or ST-terminated. */
@@ -1302,7 +1313,20 @@ function attachBackend(tabId: string, backend: Backend): void {
   const tab = tabs.get(tabId);
   if (!tab) return;
 
-  const unsub = backend.onData((data) => {
+  // Coalesce output chunks into one IPC message per few ms. ConPTY (Windows)
+  // emits many tiny chunks; one message each floods IPC and xterm writes.
+  let pendingOut = "";
+  let flushTimer: NodeJS.Timeout | null = null;
+  const flushOut = (): void => {
+    if (flushTimer) clearTimeout(flushTimer);
+    flushTimer = null;
+    if (!pendingOut) return;
+    const data = pendingOut;
+    pendingOut = "";
+    mainWindow?.webContents.send("term:data", { tabId, data });
+  };
+
+  const unsubData = backend.onData((data) => {
     consumeOsc7(tab, data);
     // Renderer mounts xterm after open returns; buffer early banner/password prompts.
     if (!tab.ready) {
@@ -1312,8 +1336,14 @@ function attachBackend(tabId: string, backend: Backend): void {
       }
       return;
     }
-    mainWindow?.webContents.send("term:data", { tabId, data });
+    pendingOut += data;
+    if (pendingOut.length >= 64 * 1024) flushOut();
+    else if (!flushTimer) flushTimer = setTimeout(flushOut, 4);
   });
+  const unsub = (): void => {
+    unsubData();
+    flushOut();
+  };
   const unsubExit = backend.onExit(({ exitCode, signal }) => {
     const msg =
       `\r\n\x1b[90m[session ended: exit ${exitCode}` +
@@ -1323,6 +1353,7 @@ function attachBackend(tabId: string, backend: Backend): void {
       tab.buffer.push(msg);
       return;
     }
+    flushOut();
     mainWindow?.webContents.send("term:data", { tabId, data: msg });
   });
   tab.unsub = unsub;
@@ -1567,11 +1598,32 @@ async function readLocalDisk(
   }
 }
 
+let lastCpuTimes: { idle: number; total: number } | null = null;
+
+/** Busy share of all cores since the previous call (Windows has no loadavg). */
+function cpuPctFromTimes(cpus: os.CpuInfo[]): number {
+  let idle = 0;
+  let total = 0;
+  for (const c of cpus) {
+    const t = c.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+  }
+  const prev = lastCpuTimes;
+  lastCpuTimes = { idle, total };
+  if (!prev || total <= prev.total) return 0;
+  const busy = 1 - (idle - prev.idle) / (total - prev.total);
+  return Math.max(0, Math.min(100, Math.round(busy * 100)));
+}
+
 async function collectLocalMetrics(): Promise<TabMetrics> {
   const cpus = os.cpus();
   const load1 = os.loadavg()[0] ?? 0;
   const cores = cpus.length || 1;
-  const cpuPct = Math.min(100, Math.round((load1 / cores) * 100));
+  const cpuPct =
+    process.platform === "win32"
+      ? cpuPctFromTimes(cpus)
+      : Math.min(100, Math.round((load1 / cores) * 100));
   const memTotalBytes = os.totalmem();
   const memFreeBytes = os.freemem();
   const memUsedBytes = Math.max(0, memTotalBytes - memFreeBytes);
@@ -1678,6 +1730,9 @@ function parseRemoteMetrics(
     hostLabel,
   };
 }
+
+const WIN_REMOTE_METRICS_TTL_MS = 15_000;
+const remoteMetricsCache = new Map<string, { at: number; metrics: TabMetrics }>();
 
 async function collectRemoteMetrics(
   backend: SshPtyBackend
@@ -2272,6 +2327,7 @@ function registerIpc(): void {
     tab.unsubExit?.();
     await tab.backend?.dispose();
     tabs.delete(tabId);
+    remoteMetricsCache.delete(tabId);
     unregisterClaudeByTab(tabId);
   });
 
@@ -3191,6 +3247,15 @@ function registerIpc(): void {
     const tab = tabs.get(id);
     if (!tab?.backend) return collectLocalMetrics();
     if (tab.backend.target.kind === "ssh" && "session" in tab.backend) {
+      // Windows has no ControlMaster, so each fetch is a fresh ssh.exe
+      // handshake. Reuse the last result there instead of reconnecting every poll.
+      if (process.platform === "win32") {
+        const hit = remoteMetricsCache.get(id);
+        if (hit && Date.now() - hit.at < WIN_REMOTE_METRICS_TTL_MS) return hit.metrics;
+        const metrics = await collectRemoteMetrics(tab.backend as SshPtyBackend);
+        remoteMetricsCache.set(id, { at: Date.now(), metrics });
+        return metrics;
+      }
       return collectRemoteMetrics(tab.backend as SshPtyBackend);
     }
     return collectLocalMetrics();

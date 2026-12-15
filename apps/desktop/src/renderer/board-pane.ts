@@ -1060,6 +1060,15 @@ export function createBoardPane(
     for (const flush of journalFlushers.values()) flush();
   });
   let camera: BoardCamera = { x: 0, y: 0, zoom: 1 };
+  /** Card id → its rect before a header double-click maximized it. */
+  const maximizedCards = new Map<
+    string,
+    {
+      prev: { x: number; y: number; w: number; h: number };
+      at: { x: number; y: number; w: number; h: number };
+      camera: BoardCamera;
+    }
+  >();
   let boardSizeId: BoardSizeId = "auto";
   let spaceHeld = false;
   let panning = false;
@@ -3175,6 +3184,86 @@ export function createBoardPane(
       window.addEventListener("pointerup", onUp);
       e.preventDefault();
     });
+
+    head.addEventListener("dblclick", (e) => {
+      const target = e.target as HTMLElement;
+      if (
+        target.closest(
+          "button, input, textarea, select, a, [contenteditable='true']"
+        )
+      ) {
+        return;
+      }
+      e.preventDefault();
+      toggleCardMaximize(cardId);
+    });
+  }
+
+  /**
+   * Header double-click: grow the card to fill the visible board (with a
+   * margin) at 100% zoom; double-click again to put it back. Moving or
+   * resizing the maximized card forgets the old rect.
+   */
+  function toggleCardMaximize(cardId: string): void {
+    const card = cards.find((c) => c.id === cardId);
+    if (!card || isMinimizedCard(card)) return;
+    const el = cardEls.get(cardId);
+    const saved = maximizedCards.get(cardId);
+    maximizedCards.delete(cardId);
+    const near = (a: number, b: number) => Math.abs(a - b) < 4;
+    const stillMaximized =
+      saved &&
+      near(card.x, saved.at.x) &&
+      near(card.y, saved.at.y) &&
+      near(card.w, saved.at.w) &&
+      near(card.h, saved.at.h);
+
+    const prevCamera = { ...camera };
+    if (stillMaximized) {
+      Object.assign(card, saved.prev);
+      if (!viewLocked) camera = { ...saved.camera };
+    } else {
+      const vw = Math.max(1, viewport.clientWidth);
+      const vh = Math.max(1, viewport.clientHeight);
+      if (!viewLocked && camera.zoom !== 1) {
+        const center = viewportWorldCenter();
+        camera.zoom = 1;
+        camera.x = vw / 2 - center.x;
+        camera.y = vh / 2 - center.y;
+      }
+      applyCamera();
+      const zoom = Math.max(0.01, camera.zoom);
+      const pad = 24 / zoom;
+      const { minW, minH } = cardMinSize(card);
+      const prev = { x: card.x, y: card.y, w: card.w, h: card.h };
+      card.x = -camera.x / zoom + pad;
+      card.y = -camera.y / zoom + pad;
+      card.w = Math.max(minW, vw / zoom - pad * 2);
+      card.h = Math.max(minH, vh / zoom - pad * 2);
+      clampCardInWorld(card);
+      maximizedCards.set(cardId, {
+        prev,
+        at: { x: card.x, y: card.y, w: card.w, h: card.h },
+        camera: prevCamera,
+      });
+    }
+
+    el?.classList.remove("is-tiled");
+    bringToFront(cardId);
+    el?.classList.add("is-arranging");
+    void surface.offsetWidth;
+    applyCamera(true);
+    layoutCard(card);
+    window.setTimeout(() => el?.classList.remove("is-arranging"), 320);
+    markMinimapDirty();
+    schedulePersist();
+    if (isPtyCard(card)) {
+      window.setTimeout(() => {
+        root.dispatchEvent(
+          new CustomEvent("board:refit-terminals", { bubbles: true })
+        );
+      }, 320);
+    }
   }
 
   type ResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
@@ -6532,6 +6621,7 @@ export function createBoardPane(
     }
     const gone = cardEls.get(cardId);
     cardEls.delete(cardId);
+    maximizedCards.delete(cardId);
     const srcCard = gone?.dataset.srcCard ? cards.find((c) => c.id === gone.dataset.srcCard) : undefined;
     if (
       gone &&
