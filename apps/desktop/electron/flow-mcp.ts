@@ -1,10 +1,13 @@
 import type { FlowDef, FlowEvent, FlowStepRunStatus } from "@drift/core";
+import { newId, type SavedSession } from "@drift/core";
 import type { FlowRunner } from "./flow-runner";
+import { parseSharedSteps } from "./flow-share";
 import type { FlowsStore } from "./flows-store";
 
 /**
- * MCP flow_* tools: let a Claude card list and run the user's Flows (deploy
- * pipelines) and read their progress. Approving an `approve` step is NOT
+ * MCP flow_* tools: let a Claude card list, create, edit and run the user's
+ * Flows (deploy pipelines) and read their progress. Created/edited flows are
+ * never run automatically and cannot carry autoInputs (secrets). Approving an `approve` step is NOT
  * exposed — that stays a human click in Drift.
  */
 
@@ -37,6 +40,8 @@ export function createFlowMcp(deps: {
   runner: FlowRunner;
   /** Put the Flow's card on the board so the user sees logs and can approve. */
   openCard?: (flowId: string) => Promise<{ cardId: string } | { error: string }>;
+  /** Saved SSH sessions, so steps can name one. */
+  listSessions?: () => Promise<SavedSession[]> | SavedSession[];
 }) {
   const runs = new Map<string, RunState>();
   /** Events that arrive before track() (start() emits before it returns). */
@@ -144,6 +149,24 @@ export function createFlowMcp(deps: {
     return out;
   }
 
+  async function findFlow(
+    key: string
+  ): Promise<{ flow: FlowDef } | { error: string }> {
+    const k = key.trim();
+    if (!k) return { error: "flow (id or name) is required" };
+    const flows = await deps.store.list();
+    const lower = k.toLowerCase();
+    const flow =
+      flows.find((f) => f.id === k) ??
+      flows.find((f) => f.name.toLowerCase() === lower) ??
+      (flows.filter((f) => f.name.toLowerCase().includes(lower)).length === 1
+        ? flows.find((f) => f.name.toLowerCase().includes(lower))
+        : undefined);
+    return flow
+      ? { flow }
+      : { error: `No single flow matches "${k}". Use flow_list and pass the exact id or name.` };
+  }
+
   async function handle(
     fromCardId: string,
     tool: string,
@@ -153,7 +176,7 @@ export function createFlowMcp(deps: {
 
     if (tool === "flow_list") {
       const flows = await deps.store.list();
-      if (!flows.length) return { result: "No flows yet. The user creates them in Drift's Flows tab." };
+      if (!flows.length) return { result: "No flows yet. Create one with flow_create." };
       return {
         result: flows
           .map(
@@ -162,6 +185,62 @@ export function createFlowMcp(deps: {
               f.steps.map((s) => `${s.kind}:${s.label}`).join(" → ")
           )
           .join("\n"),
+      };
+    }
+
+    if (tool === "flow_get") {
+      const flow = await findFlow(String(a.flow ?? ""));
+      if ("error" in flow) return flow;
+      const sessions = deps.listSessions ? await deps.listSessions() : [];
+      const steps = flow.flow.steps.map((s) => {
+        const { id: _id, sessionId, autoInputs, ...rest } = s;
+        const name = sessions.find((x) => x.id === sessionId)?.name;
+        return { ...rest, ...(name ? { session: name } : {}), ...(autoInputs?.length ? { hasAutoInputs: true } : {}) };
+      });
+      return { result: JSON.stringify({ id: flow.flow.id, name: flow.flow.name, steps }, null, 2) };
+    }
+
+    if (tool === "flow_create" || tool === "flow_update") {
+      const sessions = deps.listSessions ? await deps.listSessions() : [];
+      const stepsIn = Array.isArray(a.steps) ? (a.steps as unknown[]) : null;
+      const parsed = stepsIn ? parseSharedSteps(stepsIn, sessions, newId) : null;
+      if (parsed && !parsed.steps.length) {
+        return { error: "steps must be a non-empty array of {kind, label, ...} objects (kind: local | ssh | upload | approve)." };
+      }
+      let saved: FlowDef;
+      if (tool === "flow_create") {
+        const name = String(a.name ?? "").trim();
+        if (!name) return { error: "name is required" };
+        if (!parsed) return { error: "steps is required" };
+        saved = await deps.store.upsert({ name, steps: parsed.steps });
+      } else {
+        const found = await findFlow(String(a.flow ?? ""));
+        if ("error" in found) return found;
+        const name = typeof a.name === "string" && a.name.trim() ? a.name.trim() : found.flow.name;
+        if (!parsed && name === found.flow.name) return { error: "Pass name and/or steps to change." };
+        saved = await deps.store.upsert({
+          id: found.flow.id,
+          name,
+          steps: parsed ? parsed.steps : found.flow.steps,
+        });
+      }
+      let note = "";
+      if (deps.openCard) {
+        const opened = await deps.openCard(saved.id);
+        note = "error" in opened
+          ? ` (not shown on the board: ${opened.error})`
+          : " It is on the board; the user reviews it there. It was not run.";
+      }
+      let warn = "";
+      if (parsed?.missingSessions) {
+        const names = sessions.map((s) => s.name).join(", ") || "none saved";
+        warn =
+          `\n${parsed.missingSessions} ssh/upload step(s) have no matching SSH session` +
+          (parsed.unknownSessions.length ? ` (unknown: ${parsed.unknownSessions.join(", ")})` : "") +
+          `. The user must pick one before it can run. Saved sessions: ${names}.`;
+      }
+      return {
+        result: `${tool === "flow_create" ? "Created" : "Updated"} flow "${saved.name}" (id ${saved.id}), ${saved.steps.length} step(s).${note}${warn}`,
       };
     }
 

@@ -96,6 +96,7 @@ import {
   saveSshPassword,
 } from "./ssh-secrets";
 import { createFlowsStore } from "./flows-store";
+import { encodeFlowShare, decodeFlowShare } from "./flow-share";
 import { createWebAi } from "./web-ai";
 import { createPdfOcr } from "./pdf-ocr";
 import { createScreenAi } from "./screen-ai";
@@ -2710,6 +2711,24 @@ function registerIpc(): void {
       }
     ) => flowsStore.upsert(input)
   );
+  ipcMain.handle("flows:export-text", async (_e, id: string) => {
+    const flow = await flowsStore.get(id);
+    if (!flow) return null;
+    return encodeFlowShare(flow, await sessionStore.list());
+  });
+  ipcMain.handle("flows:import-text", async (_e, text: string) => {
+    const decoded = decodeFlowShare(
+      typeof text === "string" ? text : "",
+      await sessionStore.list(),
+      newId
+    );
+    if (!decoded) return { error: "not-a-flow" as const };
+    const flow = await flowsStore.upsert({
+      name: decoded.name,
+      steps: decoded.steps,
+    });
+    return { flow, missingSessions: decoded.missingSessions };
+  });
   ipcMain.handle("flows:delete", async (_e, id: string) => {
     const ok = await flowsStore.remove(id);
     return { ok };
@@ -3060,6 +3079,14 @@ function registerIpc(): void {
       return { ok: true as const, path: pub.path };
     } catch {
       return { ok: false as const, reason: "clipboard_failed" };
+    }
+  });
+
+  ipcMain.handle("clipboard:read-text", async () => {
+    try {
+      return clipboard.readText();
+    } catch {
+      return "";
     }
   });
 
@@ -3643,7 +3670,7 @@ app.whenReady().then(async () => {
       mainWindow?.webContents.send("flows:event", event);
     },
   });
-  flowMcp = createFlowMcp({ store: flowsStore, runner: flowRunner, openCard: openFlowCardOnBoard });
+  flowMcp = createFlowMcp({ store: flowsStore, runner: flowRunner, openCard: openFlowCardOnBoard, listSessions: () => sessionStore.list() });
   registerIpc();
   inboxService = createInboxService({
     dataDir: dataDir(),

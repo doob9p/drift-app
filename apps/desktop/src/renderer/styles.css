@@ -817,6 +817,11 @@ body.is-resizing-col {
   padding: 0.7rem 0.65rem 0.3rem;
 }
 
+.sidebar-tools-split {
+  grid-template-columns: 1fr auto;
+  align-items: stretch;
+}
+
 .sidebar-tools .primary {
   display: inline-flex;
   align-items: center;

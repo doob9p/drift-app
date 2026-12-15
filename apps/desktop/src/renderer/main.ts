@@ -516,11 +516,12 @@ app.innerHTML = `
         </section>
 
         <section class="nav-view hidden" data-view="flows">
-          <div class="sidebar-tools">
+          <div class="sidebar-tools sidebar-tools-split">
             <button class="primary" id="btn-new-flow">
               ${icons.flow(14)}
               <span data-i18n="sidebar.newFlow">New flow</span>
             </button>
+            <button type="button" class="icon ghost" id="btn-paste-flow" data-i18n-title="flow.paste" title="Paste flow" aria-label="Paste flow">${icons.paste(15)}</button>
           </div>
           <div class="section-label section-label-hosts">
             <span data-i18n="sidebar.flows">Flows</span>
@@ -2846,6 +2847,9 @@ board = createBoardPane(els.boardStage, {
       },
     });
   },
+  onFlowCopy(cardId) {
+    void copyFlowCard(cardId);
+  },
   onFlowRun(cardId) {
     void runFlowCard(cardId);
   },
@@ -3820,7 +3824,7 @@ api.onFlowMcpOpen(({ reqId, flowId }) => {
       });
     }
     board.focusCard(card.id);
-    renderFlowList();
+    void refreshFlowList();
     api.flowMcpOpened(reqId, { cardId: card.id });
   })();
 });
@@ -7041,6 +7045,81 @@ api.onClaudeUsage((payload) => {
     updatedAt: payload.updatedAt,
   });
 });
+async function copyFlowCard(cardId: string): Promise<void> {
+  const card = board.findCard(cardId);
+  if (!card || card.kind !== "flow") return;
+  const text = await api.exportFlowText(card.flowId);
+  if (!text) {
+    showToast(t("flow.pickOrCreate"), "error");
+    return;
+  }
+  if (await copyText(text)) showToast(t("flow.copied"), "info");
+}
+
+/** Import a flow from clipboard text and place it on the board (never auto-runs). */
+async function pasteFlowFromText(text: string, quiet = false): Promise<boolean> {
+  const res = await api.importFlowText(text);
+  if ("error" in res) {
+    if (!quiet) showToast(t("flow.pasteInvalid"), "error");
+    return false;
+  }
+  const { flow, missingSessions } = res;
+  void refreshFlowList();
+  const card = board.addFlow({
+    flowId: flow.id,
+    title: flow.name,
+    steps: flowStepsToCardStates(flow),
+  });
+  board.focusCard(card.id);
+  showToast(
+    missingSessions > 0
+      ? t("flow.pastedNeedSession", { n: String(missingSessions) })
+      : t("flow.pasted"),
+    "info"
+  );
+  return true;
+}
+
+document.getElementById("btn-paste-flow")!.onclick = () => {
+  void (async () => {
+    setNav("flows");
+    await pasteFlowFromText(await api.readClipboardText());
+  })();
+};
+
+function isEditableTarget(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  if (!el || !el.tagName) return false;
+  return (
+    el.tagName === "INPUT" ||
+    el.tagName === "TEXTAREA" ||
+    el.tagName === "SELECT" ||
+    el.isContentEditable
+  );
+}
+
+// ⌘C on a focused flow card copies it; ⌘V pastes a copied flow onto the board.
+// Both stay out of the way of text fields and terminals (xterm uses a textarea).
+window.addEventListener("keydown", (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+  if (isEditableTarget(e.target)) return;
+  const key = e.key.toLowerCase();
+  if (key === "c") {
+    const focus = board.getFocus();
+    if (focus?.kind !== "flow") return;
+    if (window.getSelection()?.toString()) return;
+    e.preventDefault();
+    void copyFlowCard(focus.cardId);
+  } else if (key === "v") {
+    void (async () => {
+      const text = await api.readClipboardText();
+      if (text.trimStart().startsWith("drift-flow:")) {
+        await pasteFlowFromText(text, true);
+      }
+    })();
+  }
+});
+
 document.getElementById("btn-new-flow")!.onclick = () => {
   setNav("flows");
   openFlowEditorAndPlace();

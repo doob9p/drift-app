@@ -179,6 +179,7 @@ export type BoardPaneHandlers = {
   onFlowApprove: (cardId: string, stepId: string) => void;
   onFlowStdin: (cardId: string, data: string) => void;
   onFlowEdit: (cardId: string) => void;
+  onFlowCopy: (cardId: string) => void;
 };
 
 /** Eight-edge resize chrome shared by every board card. */
@@ -4888,6 +4889,7 @@ export function createBoardPane(
         <span class="board-card-title"></span>
         <span class="board-card-status is-hidden" data-flow-status data-status="idle"></span>
         <div class="board-card-actions">
+          <button type="button" class="icon ghost" data-flow-copy data-i18n-title="flow.copy" title="${t("flow.copy")}">${icons.copy(13)}</button>
           <button type="button" class="icon ghost" data-flow-edit data-i18n-title="flow.edit" title="${t("flow.edit")}">${icons.pencil(13)}</button>
           <button type="button" class="icon ghost board-card-close" data-i18n-title="board.close" title="Close">×</button>
         </div>
@@ -4913,6 +4915,10 @@ export function createBoardPane(
     el.querySelector(".board-card-close")!.addEventListener("click", (e) => {
       e.stopPropagation();
       handlers.onCloseFlow(card.id);
+    });
+    el.querySelector("[data-flow-copy]")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.onFlowCopy(card.id);
     });
     el.querySelector("[data-flow-edit]")!.addEventListener("click", (e) => {
       e.stopPropagation();
