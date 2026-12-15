@@ -194,7 +194,7 @@ export type PdfCard = BoardCardBase & {
   /** Claude card this PDF is linked to (draws a soft link, pdf_view default). */
   sourceCardId?: string;
   minimized?: boolean;
-  /** Page list (thumbnails) shown on the left. */
+  /** Page list (thumbnails) on the left; open unless explicitly false. */
   sidebar?: boolean;
   /** Marks on pages: version-diff boxes and Claude's notes. */
   notes?: PdfCardNote[];

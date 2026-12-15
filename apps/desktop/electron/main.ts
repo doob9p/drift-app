@@ -2767,11 +2767,20 @@ function registerIpc(): void {
       }
     ) => flowsStore.upsert(input)
   );
-  ipcMain.handle("flows:export-text", async (_e, id: string) => {
-    const flow = await flowsStore.get(id);
-    if (!flow) return null;
-    return encodeFlowShare(flow, await sessionStore.list());
-  });
+  ipcMain.handle(
+    "flows:export-text",
+    async (_e, ref: string | { name: string; steps: FlowStep[] }) => {
+      // A draft (from the flow editor) is copied as-is, unsaved edits included.
+      const flow =
+        typeof ref === "string"
+          ? await flowsStore.get(ref)
+          : ref && Array.isArray(ref.steps)
+            ? { id: "", name: String(ref.name ?? ""), steps: ref.steps, createdAt: "", updatedAt: "" }
+            : null;
+      if (!flow) return null;
+      return encodeFlowShare(flow, await sessionStore.list());
+    }
+  );
   ipcMain.handle("flows:import-text", async (_e, text: string) => {
     const decoded = decodeFlowShare(
       typeof text === "string" ? text : "",

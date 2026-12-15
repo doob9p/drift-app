@@ -28,6 +28,8 @@ export type FlowEditorHandlers = {
     folder?: string | null;
   }) => Promise<FlowDef>;
   deleteFlow: (id: string) => Promise<{ ok: boolean }>;
+  /** Copy the flow as currently drafted (unsaved edits included). */
+  copyFlow: (draft: { name: string; steps: FlowStep[] }) => void;
   listSessions: () => Promise<SavedSession[]>;
   /** Optional folder picker for local cwd. */
   pickDirectory?: () => Promise<string | null>;
@@ -80,7 +82,10 @@ export function createFlowEditor(
         </div>
       </div>
       <footer class="flow-editor-foot">
-        <button type="button" class="ghost danger" data-flow-delete>${t("flow.delete")}</button>
+        <div class="flow-editor-foot-left">
+          <button type="button" class="ghost danger" data-flow-delete>${t("flow.delete")}</button>
+          <button type="button" class="ghost icon" data-flow-copy data-i18n-title="flow.copy" title="${t("flow.copy")}" aria-label="${t("flow.copy")}">${icons.copy(14)}</button>
+        </div>
         <div class="flow-editor-foot-right">
           <button type="button" class="ghost" data-flow-close>${t("flow.cancel")}</button>
           <button type="button" class="primary" data-flow-save>${t("flow.save")}</button>
@@ -436,6 +441,13 @@ export function createFlowEditor(
       onSaved?.(saved);
       close();
     })();
+  });
+  backdrop.querySelector("[data-flow-copy]")!.addEventListener("click", () => {
+    draftSteps = readStepsFromDom();
+    handlers.copyFlow({
+      name: nameInput.value.trim() || t("flow.untitled"),
+      steps: draftSteps,
+    });
   });
   deleteBtn.addEventListener("click", () => {
     void (async () => {

@@ -5840,7 +5840,7 @@ export function createBoardPane(
       }
     };
     const setSidebar = (open: boolean): void => {
-      card.sidebar = open || undefined;
+      card.sidebar = open ? undefined : false;
       side.hidden = !open;
       sideBtn.classList.toggle("is-active", open);
       sideBtn.setAttribute("aria-pressed", open ? "true" : "false");
@@ -6103,7 +6103,7 @@ export function createBoardPane(
           showZoom();
           viewer?.setNotes(card.notes ?? []);
           syncBanner();
-          if (card.sidebar) setSidebar(true);
+          if (card.sidebar !== false) setSidebar(true);
         },
         onPage: (page, all) => {
           pageInd.hidden = false;

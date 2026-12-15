@@ -3061,6 +3061,12 @@ const flowEditor = createFlowEditor(document.body, {
     await refreshFlowList();
     return res;
   },
+  copyFlow: (draft) => {
+    void (async () => {
+      const text = await api.exportFlowText(draft);
+      if (text && (await copyText(text))) showToast(t("flow.copied"), "info");
+    })();
+  },
   listSessions: () => api.getSessions(),
   pickDirectory: () => api.pickDirectory({}),
 });

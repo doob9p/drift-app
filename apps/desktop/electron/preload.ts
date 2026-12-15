@@ -351,7 +351,9 @@ export type DesktopApi = {
     folder?: string | null;
   }) => Promise<FlowDef>;
   deleteFlow: (id: string) => Promise<{ ok: boolean }>;
-  exportFlowText: (id: string) => Promise<string | null>;
+  exportFlowText: (
+    ref: string | { name: string; steps: FlowStep[] }
+  ) => Promise<string | null>;
   importFlowText: (
     text: string
   ) => Promise<
@@ -1182,7 +1184,7 @@ const api: DesktopApi = {
   getFlow: (id) => ipcRenderer.invoke("flows:get", id),
   upsertFlow: (input) => ipcRenderer.invoke("flows:upsert", input),
   deleteFlow: (id) => ipcRenderer.invoke("flows:delete", id),
-  exportFlowText: (id) => ipcRenderer.invoke("flows:export-text", id),
+  exportFlowText: (ref) => ipcRenderer.invoke("flows:export-text", ref),
   importFlowText: (text) => ipcRenderer.invoke("flows:import-text", text),
   readClipboardText: () => ipcRenderer.invoke("clipboard:read-text"),
   runFlow: (input) => ipcRenderer.invoke("flows:run", input),

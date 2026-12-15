@@ -9118,8 +9118,10 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   flex: 0 0 auto;
 }
 
+.flow-editor-foot-left,
 .flow-editor-foot-right {
   display: flex;
+  align-items: center;
   gap: 0.4rem;
 }
 
