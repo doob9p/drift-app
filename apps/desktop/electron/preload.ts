@@ -382,6 +382,14 @@ export type DesktopApi = {
     reqId: string,
     result: { cardId: string } | { error: string }
   ) => void;
+  /** Claude asked (MCP session_create) to open a new Claude card beside it. */
+  onClaudeMcpCreate: (
+    cb: (req: { reqId: string; sourceCardId: string; cwd: string; title: string; prompt: string }) => void
+  ) => () => void;
+  claudeMcpCreated: (
+    reqId: string,
+    result: { cardId: string } | { error: string }
+  ) => void;
 
   openExternal: (url: string) => Promise<{ ok: boolean }>;
   openPath: (
@@ -1201,6 +1209,17 @@ const api: DesktopApi = {
   },
   flowMcpOpened: (reqId, result) => {
     ipcRenderer.send("flows:mcp-opened", { reqId, result });
+  },
+  onClaudeMcpCreate: (cb) => {
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      req: { reqId: string; sourceCardId: string; cwd: string; title: string; prompt: string }
+    ) => cb(req);
+    ipcRenderer.on("claude:mcp-create", listener);
+    return () => ipcRenderer.removeListener("claude:mcp-create", listener);
+  },
+  claudeMcpCreated: (reqId, result) => {
+    ipcRenderer.send("claude:mcp-created", { reqId, result });
   },
   onFlowEvent: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, event: FlowEvent) =>

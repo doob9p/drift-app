@@ -3834,6 +3834,35 @@ api.onFlowMcpOpen(({ reqId, flowId }) => {
     api.flowMcpOpened(reqId, { cardId: card.id });
   })();
 });
+// Claude's session_create: a new Claude card grows out of the caller, linked to
+// it. The prompt is pasted into the input box once it is ready, never sent.
+api.onClaudeMcpCreate(({ reqId, sourceCardId, cwd, title, prompt }) => {
+  void (async () => {
+    const source = board.findCard(sourceCardId);
+    const card = await openClaudeSession({
+      cwd,
+      title,
+      layout:
+        (source ? board.freeSpotBeside(source.id, 720, 630) : null) ??
+        (source ? { x: source.x + source.w + 120, y: source.y } : undefined),
+    });
+    if (!card) {
+      api.claudeMcpCreated(reqId, { error: "Drift could not open the Claude session." });
+      return;
+    }
+    if (source) board.linkClaude(card.id, source.id, { spawn: true });
+    board.focusCard(card.id);
+    scheduleBoardSave();
+    api.claudeMcpCreated(reqId, { cardId: card.id });
+    if (!prompt) return;
+    // A new folder shows Claude's trust prompt first; give the user time to answer it.
+    if (!(await waitClaudePromptReady(card.id, 600_000))) return;
+    const live = board.findCard(card.id);
+    if (live?.kind !== "claude") return;
+    await api.writeTerminal(live.tabId, `\x1b[200~${prompt}\x1b[201~`);
+    await focusClaudeTab(live.tabId);
+  })();
+});
 // 메모가 앱 밖(/daily·/weekly 스킬 등)에서 추가·변경되면 목록을 다시 읽는다.
 api.onJournalChanged(() => {
   if (activeNav === "journal") void journal.refreshJournalList();
@@ -5877,6 +5906,7 @@ async function restoreSavedClaude(saved: BoardPersistedState): Promise<void> {
       },
       activate: false,
     });
+    if (card && raw.sourceCardId) board.linkClaude(card.id, raw.sourceCardId);
     // Chrome-only memory — real CLI mode may differ after resume.
     if (card && raw.permissionMode) {
       board.setClaudePermissionMode(card.id, raw.permissionMode);

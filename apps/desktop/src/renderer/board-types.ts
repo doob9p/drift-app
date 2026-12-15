@@ -91,6 +91,8 @@ export type ClaudeCard = BoardCardBase & {
   /** Optimistic effort until the next statusline tick. */
   effortLevel?: ClaudeEffortLevel;
   minimized?: boolean;
+  /** Claude card that created this one (MCP session_create). */
+  sourceCardId?: string;
 };
 
 export type FlowCardRunStatus =

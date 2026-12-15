@@ -19,7 +19,7 @@ import {
 } from "electron";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
-import { createReadStream, createWriteStream, existsSync, mkdirSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync } from "node:fs";
 import {
   mkdir,
   readdir,
@@ -225,6 +225,90 @@ function openFlowCardOnBoard(flowId: string): Promise<{ cardId: string } | { err
     win.webContents.send("flows:mcp-open", { reqId, flowId });
   });
 }
+/** Pending renderer replies for MCP session_create placing a new Claude card. */
+const sessionCreatePending = new Map<string, (value: { cardId: string } | { error: string }) => void>();
+ipcMain.on(
+  "claude:mcp-created",
+  (_e, msg: { reqId?: string; result?: { cardId: string } | { error: string } }) => {
+    const resolve = msg?.reqId ? sessionCreatePending.get(msg.reqId) : undefined;
+    if (!resolve || !msg.result) return;
+    sessionCreatePending.delete(msg.reqId!);
+    resolve(msg.result);
+  }
+);
+/** Sessions each Claude card created this run (session_create limit). */
+const sessionCreateCount = new Map<string, number>();
+const SESSION_CREATE_LIMIT = 3;
+async function createSessionFromMcp(
+  fromCardId: string,
+  body: unknown
+): Promise<{ result: string } | { error: string }> {
+  const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+  const rawCwd = typeof b.cwd === "string" ? b.cwd.trim() : "";
+  const prompt = typeof b.prompt === "string" ? b.prompt.trim() : "";
+  if (!rawCwd) return { error: "cwd is required" };
+  if ((sessionCreateCount.get(fromCardId) ?? 0) >= SESSION_CREATE_LIMIT) {
+    return { error: `This session already created ${SESSION_CREATE_LIMIT} sessions. Ask the user to open more from Drift.` };
+  }
+  const home = os.homedir();
+  const cwd = path.resolve(rawCwd === "~" ? home : rawCwd.replace(/^~(?=[\\/])/, home));
+  const rel = path.relative(home, cwd);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    return { error: `Folder must be inside the home folder (${home}): ${cwd}` };
+  }
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return { error: "The Drift window is not open." };
+  let made = false;
+  if (existsSync(cwd)) {
+    if (!statSync(cwd).isDirectory()) return { error: `Not a folder: ${cwd}` };
+  } else {
+    const ko = appSettings.locale === "ko";
+    const from = claudeSessions.get(fromCardId)?.title ?? "Claude";
+    const { response } = await dialog.showMessageBox(win, {
+      type: "question",
+      buttons: ko ? ["폴더 만들기", "취소"] : ["Create folder", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+      message: ko ? `${from} 세션이 새 폴더에서 세션을 열려고 해요` : `${from} wants to open a session in a new folder`,
+      detail: cwd,
+    });
+    if (response !== 0) return { error: "The user declined creating the folder." };
+    try {
+      mkdirSync(cwd, { recursive: true });
+      made = true;
+    } catch (err) {
+      return { error: `Could not create the folder: ${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+  const base = (typeof b.title === "string" && b.title.trim()) || path.basename(cwd) || "Claude";
+  const taken = new Set([...claudeSessions.values()].map((s) => s.title));
+  let title = base.slice(0, 60);
+  for (let i = 2; taken.has(title); i++) title = `${base.slice(0, 56)} ${i}`;
+  const reqId = webAiRequestId();
+  const opened = await new Promise<{ cardId: string } | { error: string }>((resolve) => {
+    const timer = setTimeout(() => {
+      sessionCreatePending.delete(reqId);
+      resolve({ error: "Drift did not respond." });
+    }, 30_000);
+    sessionCreatePending.set(reqId, (value) => {
+      clearTimeout(timer);
+      resolve(value);
+    });
+    win.webContents.send("claude:mcp-create", { reqId, sourceCardId: fromCardId, cwd, title, prompt });
+  });
+  if ("error" in opened) return opened;
+  sessionCreateCount.set(fromCardId, (sessionCreateCount.get(fromCardId) ?? 0) + 1);
+  const title2 = claudeSessions.get(opened.cardId)?.title ?? title;
+  return {
+    result:
+      `Opened session "${title2}" in ${cwd}${made ? " (folder created)" : ""}. ` +
+      (prompt
+        ? "The prompt is in its input box, not sent: the user presses Enter to start it (if Claude asks whether to trust the folder, the user answers that first). "
+        : "") +
+      `Use send_to_session with "${title2}" to message it.`,
+  };
+}
+
 const screenAi = createScreenAi();
 const webAi = createWebAi({
   ask: (type, payload, timeoutMs = 8000) => {
@@ -293,6 +377,7 @@ function ensureClaudeHost(): ClaudeHost {
     onSessionSend: (fromCardId, toCardId) => {
       mainWindow?.webContents.send("board:handoff", { fromCardId, toCardId });
     },
+    createSession: createSessionFromMcp,
     webTool: (fromCardId, tool, args) => {
       const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
       const hint = typeof a.pdf === "string" ? a.pdf : typeof a.card === "string" ? a.card : "";

@@ -594,6 +594,8 @@ export type BoardPane = {
   }) => PdfCard;
   /** Link a PDF card to a Claude card (soft link + pdf_view default). */
   linkPdf: (pdfCardId: string, claudeCardId: string) => void;
+  /** Mark a Claude card as created by another Claude card (link line; spawn grows it out of the source). */
+  linkClaude: (childCardId: string, sourceCardId: string, opts?: { spawn?: boolean }) => void;
   /**
    * Top-left for a w×h card beside `cardId` that overlaps no other card
    * (so the link line between them stays visible).
@@ -2046,6 +2048,14 @@ export function createBoardPane(
       const active =
         focus?.cardId === pdf.id || focus?.cardId === source.id;
       pushBezierLink(parts, source, pdf, active, "term", `${source.id}>${pdf.id}`);
+    }
+    // Claude card created by another Claude card (session_create).
+    for (const child of cards) {
+      if (child.kind !== "claude" || child.minimized || !child.sourceCardId) continue;
+      const source = cards.find((c) => c.id === child.sourceCardId);
+      if (!source || source.id === child.id || source.kind !== "claude" || source.minimized) continue;
+      const active = focus?.cardId === child.id || focus?.cardId === source.id;
+      pushBezierLink(parts, source, child, active, "term");
     }
     linksSvg.innerHTML = parts.join("");
     flowOrigin = { x: lx, y: ly, w: lw, h: lh };
@@ -7722,6 +7732,15 @@ export function createBoardPane(
       const pdf = cards.find((c): c is PdfCard => c.kind === "pdf" && c.id === pdfCardId);
       if (!pdf || pdf.sourceCardId === claudeCardId) return;
       pdf.sourceCardId = claudeCardId;
+      updateLinks();
+      schedulePersist();
+    },
+    linkClaude(childCardId, sourceCardId, opts) {
+      const child = cards.find((c): c is ClaudeCard => c.kind === "claude" && c.id === childCardId);
+      if (!child || childCardId === sourceCardId) return;
+      child.sourceCardId = sourceCardId;
+      layoutCard(child);
+      if (opts?.spawn) playSpawn(child);
       updateLinks();
       schedulePersist();
     },
