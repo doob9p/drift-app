@@ -3381,6 +3381,29 @@ function registerIpc(): void {
     return readLocalPdf(filePath);
   });
 
+  // A box picked on a PDF page, saved as a PNG so Claude's prompt can take it as an image.
+  ipcMain.handle("pdf:save-area", async (_e, png?: string) => {
+    const m = typeof png === "string" ? /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(png) : null;
+    if (!m) return { error: "bad input" };
+    const bytes = Buffer.from(m[1], "base64");
+    if (!bytes.length || bytes.length > 25 * 1024 * 1024) return { error: "bad size" };
+    const dir = path.join(dataDir(), "pdf-areas");
+    try {
+      await mkdir(dir, { recursive: true });
+      const file = path.join(dir, `area-${Date.now()}.png`);
+      await writeFile(file, bytes);
+      // Old crops are not needed once the conversation moved on.
+      const cutoff = Date.now() - 7 * 86_400_000;
+      for (const name of await readdir(dir)) {
+        const p = path.join(dir, name);
+        if ((await stat(p)).mtimeMs < cutoff) await rm(p, { force: true });
+      }
+      return { path: file };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
   const pdfOcr = createPdfOcr(path.join(dataDir(), "pdf-ocr"));
   ipcMain.handle(
     "pdf:ocr",

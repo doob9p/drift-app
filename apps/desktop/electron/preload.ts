@@ -529,6 +529,8 @@ export type DesktopApi = {
     | { unsupported: true }
     | { error: string }
   >;
+  /** Save a PDF area crop (PNG data URL) to a file; returns its path. */
+  savePdfArea: (png: string) => Promise<{ path: string } | { error: string }>;
   /** Raw bytes of a local PDF (board PDF cards). */
   readPdf: (
     filePath: string
@@ -1275,6 +1277,7 @@ const api: DesktopApi = {
     ipcRenderer.invoke("fs:list-tab", { tabId, dirPath }),
   readFile: (filePath) => ipcRenderer.invoke("fs:read-file", filePath),
   readPdf: (filePath) => ipcRenderer.invoke("fs:read-pdf", filePath),
+  savePdfArea: (png) => ipcRenderer.invoke("pdf:save-area", png),
   ocrPdfPage: (input) => ipcRenderer.invoke("pdf:ocr", input),
   writeFile: (filePath, content) =>
     ipcRenderer.invoke("fs:write-file", { path: filePath, content }),

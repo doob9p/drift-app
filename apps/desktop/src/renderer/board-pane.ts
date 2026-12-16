@@ -88,6 +88,8 @@ export const HANDOFF_DND_TYPE = "application/x-drift-handoff";
 export const WEB_DND_TYPE = "application/x-drift-web-card";
 /** PDF 카드의 Claude 아이콘 끌기 (값 = PDF 카드 id) → Claude 카드에 놓아 연결 */
 export const PDF_DND_TYPE = "application/x-drift-pdf-card";
+/** Dragging the "Ask Claude" chip of a picked PDF area onto a Claude card. */
+export const PDF_QUOTE_DND_TYPE = "application/x-drift-pdf-quote";
 
 export type HandoffTarget = { cardId: string } | { x: number; y: number };
 
@@ -1070,6 +1072,8 @@ export function createBoardPane(
       setSidebar: (open: boolean) => void;
     }
   >();
+  /** PDF card id → send the picked selection to its linked Claude (chip click or drop). */
+  const pdfQuoteSenders = new Map<string, () => void>();
   /** PDF card id → zoom by factor (pinch / ctrl+wheel inside the page). */
   const pdfZoomHooks = new Map<string, (factor: number) => void>();
   /** Flush a journal card's debounced body save (close / unload). */
@@ -4355,7 +4359,8 @@ export function createBoardPane(
           t === "Files" ||
           t === INBOX_DND_TYPE ||
           t === WEB_DND_TYPE ||
-          t === PDF_DND_TYPE
+          t === PDF_DND_TYPE ||
+          t === PDF_QUOTE_DND_TYPE
       );
     const setFileDragover = (on: boolean) => {
       el.classList.toggle("is-file-dragover", on);
@@ -4440,6 +4445,16 @@ export function createBoardPane(
           card.id,
           `[web:${web.id} "${title}" ${web.url}] `
         );
+        return;
+      }
+      const quotePdfId = e.dataTransfer?.getData(PDF_QUOTE_DND_TYPE);
+      if (quotePdfId) {
+        const pdf = cards.find((c) => c.id === quotePdfId);
+        if (pdf?.kind !== "pdf") return;
+        pdf.sourceCardId = card.id;
+        updateLinks();
+        schedulePersist();
+        pdfQuoteSenders.get(pdf.id)?.();
         return;
       }
       const pdfId = e.dataTransfer?.getData(PDF_DND_TYPE);
@@ -6757,9 +6772,7 @@ export function createBoardPane(
       if (viewer) viewer.setZoom(viewer.getZoom() * factor);
     });
 
-    quoteChip.addEventListener("mousedown", (e) => e.preventDefault());
-    quoteChip.addEventListener("click", (e) => {
-      e.stopPropagation();
+    const sendQuote = (): void => {
       const quote = pendingQuote;
       const entry = pdfViewers.get(card.id);
       if (entry && quote) entry.shared = quote;
@@ -6780,6 +6793,22 @@ export function createBoardPane(
         if (listEl.hidden) setList(true);
         handlers.onPdfAsk?.(card.id, quote);
       }
+    };
+    pdfQuoteSenders.set(card.id, sendQuote);
+    quoteChip.addEventListener("click", (e) => {
+      e.stopPropagation();
+      sendQuote();
+    });
+    // Drag the chip onto a Claude card to send the pick there (links the two).
+    quoteChip.draggable = true;
+    quoteChip.addEventListener("dragstart", (e) => {
+      if (!e.dataTransfer || !pendingQuote) {
+        e.preventDefault();
+        return;
+      }
+      e.stopPropagation();
+      e.dataTransfer.setData(PDF_QUOTE_DND_TYPE, card.id);
+      e.dataTransfer.effectAllowed = "copy";
     });
 
     // Click: talk about this PDF. Drag onto a Claude card: link + reference.
@@ -7132,6 +7161,7 @@ export function createBoardPane(
     pdfViewers.delete(cardId);
     pdfZoomHooks.delete(cardId);
     pdfCardHooks.delete(cardId);
+    pdfQuoteSenders.delete(cardId);
     journalFlushers.get(cardId)?.();
     journalFlushers.delete(cardId);
     const journal = journalEditors.get(cardId);

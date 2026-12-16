@@ -392,6 +392,8 @@ const en: Dict = {
   "claude.usage.inDH": "in {d}d {h}h",
   "claude.usage.inHM": "in {h}h {m}m",
   "claude.usage.inM": "in {m}m",
+  "claude.usage.paceFast": "At this pace, out {t}",
+  "claude.usage.paceOk": "On pace",
   "claude.usage.pending": "Usage",
   "claude.usage.pendingTip":
     "Plan usage appears here after Claude’s first reply (Pro/Max). Hover for details.",
@@ -1395,6 +1397,8 @@ const ko: Dict = {
   "claude.usage.inDH": "{d}일 {h}시간 후",
   "claude.usage.inHM": "{h}시간 {m}분 후",
   "claude.usage.inM": "{m}분 후",
+  "claude.usage.paceFast": "이 속도면 {t} 소진",
+  "claude.usage.paceOk": "여유 있는 페이스",
   "claude.usage.pending": "사용량",
   "claude.usage.pendingTip":
     "Claude가 한 번 답한 뒤 여기(카드 헤더, 폴더 경로 옆)에 잔여량이 표시됩니다. Pro/Max 플랜에서만 보입니다. 마우스를 올리면 상세 정보가 나옵니다.",

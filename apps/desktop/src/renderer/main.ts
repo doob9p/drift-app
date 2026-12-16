@@ -346,12 +346,12 @@ app.innerHTML = `
         <button type="button" class="strip-metric strip-claude-btn hidden" id="strip-claude-5h" data-i18n-aria-label="strip.claude5hTitle" aria-label="Claude 5-hour remaining" aria-expanded="false" aria-controls="strip-claude-pop">
           <span class="strip-metric-ico">${icons.bot(13)}</span>
           <span class="strip-metric-label" data-i18n="claude.usage.fiveHour">5h</span>
-          <span class="strip-bar"><span id="strip-claude-5h-bar"></span></span>
+          <span class="strip-bar"><span id="strip-claude-5h-bar"></span><i class="strip-pace"></i></span>
           <span class="strip-metric-val" id="strip-claude-5h-val">—</span>
         </button>
         <button type="button" class="strip-metric strip-claude-btn hidden" id="strip-claude-7d" data-i18n-aria-label="strip.claude7dTitle" aria-label="Claude weekly remaining" aria-expanded="false" aria-controls="strip-claude-pop">
           <span class="strip-metric-label" data-i18n="claude.usage.sevenDay">Wk</span>
-          <span class="strip-bar"><span id="strip-claude-7d-bar"></span></span>
+          <span class="strip-bar"><span id="strip-claude-7d-bar"></span><i class="strip-pace"></i></span>
           <span class="strip-metric-val" id="strip-claude-7d-val">—</span>
         </button>
         <div class="strip-crew" id="strip-crew"></div>
@@ -1753,16 +1753,33 @@ function seedClaudeStripFromFocusedCard(): void {
   );
 }
 
+const CLAUDE_FIVE_HOUR_SEC = 5 * 3600;
+const CLAUDE_SEVEN_DAY_SEC = 7 * 86_400;
+
+/** How far into its window the plan is, and whether the current burn rate empties it before reset. */
+function claudePaceInfo(
+  w: { usedPercent: number; resetsAt?: number },
+  windowSec: number
+): { elapsedPct: number; exhaustMin?: number } | null {
+  if (typeof w.resetsAt !== "number") return null;
+  const elapsedSec = windowSec - (w.resetsAt - Date.now() / 1000);
+  const frac = elapsedSec / windowSec;
+  // Too early in the window the rate is noise; past the window the data is stale.
+  if (!(frac >= 0.05 && frac <= 1)) return null;
+  const used = Math.max(0, Math.min(100, w.usedPercent));
+  const leftSec = w.resetsAt - Date.now() / 1000;
+  const exhaustSec = used > 0 ? ((100 - used) / used) * elapsedSec : Infinity;
+  return {
+    elapsedPct: frac * 100,
+    exhaustMin: exhaustSec < leftSec ? Math.max(1, Math.round(exhaustSec / 60)) : undefined,
+  };
+}
+
 function refreshClaudeStripUsage(): void {
-  // Plan headroom is Claude-specific — only show while a Claude card is focused.
+  // Plan headroom is account-wide: show it everywhere once usage has been received.
+  // A focused Claude card (with no data yet) still shows the "—" placeholder.
   const focus = board.getFocus();
   const claudeFocused = focus?.kind === "claude";
-  if (!claudeFocused) {
-    els.stripClaude5h.classList.add("hidden");
-    els.stripClaude7d.classList.add("hidden");
-    closeClaudeUsagePop();
-    return;
-  }
   seedClaudeStripFromFocusedCard();
   const usage = claudeStripUsage
     ? {
@@ -1774,6 +1791,12 @@ function refreshClaudeStripUsage(): void {
   if (usage && !usage.fiveHour && !usage.sevenDay) {
     claudeStripUsage = null;
   }
+  if (!claudeFocused && !claudeStripUsage) {
+    els.stripClaude5h.classList.add("hidden");
+    els.stripClaude7d.classList.add("hidden");
+    closeClaudeUsagePop();
+    return;
+  }
   els.stripClaude5h.classList.remove("hidden");
   els.stripClaude7d.classList.remove("hidden");
 
@@ -1781,33 +1804,46 @@ function refreshClaudeStripUsage(): void {
     root: HTMLElement,
     bar: HTMLElement,
     val: HTMLElement,
-    window: { usedPercent: number; resetsAt?: number } | undefined
+    window: { usedPercent: number; resetsAt?: number } | undefined,
+    windowSec: number
   ) => {
+    const tick = root.querySelector<HTMLElement>(".strip-pace");
     if (!window) {
       val.textContent = "—";
       bar.style.width = "4%";
+      tick?.classList.remove("on");
       setMetricWarn(root, false);
       return;
     }
     const used = Math.max(0, Math.min(100, Math.round(window.usedPercent)));
     const left = Math.max(0, 100 - used);
-    // Same shape as Disk: bar fill + percent value (remaining, since this is plan headroom).
+    // Remaining headroom: the number and the bar fill both mean "what's left".
     val.textContent = `${left}%`;
-    bar.style.width = `${Math.max(4, used)}%`;
+    bar.style.width = `${Math.max(4, left)}%`;
     setMetricWarn(root, used >= 85);
+    // Pace tick: where the bar would end if usage were spread evenly over the window.
+    const pace = claudePaceInfo(window, windowSec);
+    if (tick && pace) {
+      tick.style.left = `${Math.max(0, Math.min(100, 100 - pace.elapsedPct))}%`;
+      tick.classList.add("on");
+    } else {
+      tick?.classList.remove("on");
+    }
   };
 
   paint(
     els.stripClaude5h,
     els.stripClaude5hBar,
     els.stripClaude5hVal,
-    usage?.fiveHour
+    usage?.fiveHour,
+    CLAUDE_FIVE_HOUR_SEC
   );
   paint(
     els.stripClaude7d,
     els.stripClaude7dBar,
     els.stripClaude7dVal,
-    usage?.sevenDay
+    usage?.sevenDay,
+    CLAUDE_SEVEN_DAY_SEC
   );
   claudePopData = usage;
   if (claudePopAnchor) renderClaudeUsagePop();
@@ -1837,23 +1873,33 @@ function formatClaudeResetAt(resetsAt: number): { when: string; left: string } {
     : dayDiff === 1 ? t("claude.usage.tomorrow")
     : at.toLocaleDateString(getLocale() === "ko" ? "ko-KR" : "en-US", { month: "numeric", day: "numeric", weekday: "short" });
   const mins = Math.max(0, Math.round((at.getTime() - now.getTime()) / 60_000));
+  const left = mins <= 0 ? t("claude.usage.resetSoon") : formatClaudeInMins(mins);
+  return { when: `${day} ${hm}`, left };
+}
+
+function formatClaudeInMins(mins: number): string {
   const d = Math.floor(mins / 1440);
   const h = Math.floor((mins % 1440) / 60);
   const m = mins % 60;
-  const left =
-    mins <= 0 ? t("claude.usage.resetSoon")
-    : d > 0 ? t("claude.usage.inDH", { d: String(d), h: String(h) })
+  return d > 0 ? t("claude.usage.inDH", { d: String(d), h: String(h) })
     : h > 0 ? t("claude.usage.inHM", { h: String(h), m: String(m) })
     : t("claude.usage.inM", { m: String(m) });
-  return { when: `${day} ${hm}`, left };
 }
 
 function renderClaudeUsagePop(): void {
   const w = claudePopAnchor === els.stripClaude7d ? claudePopData?.sevenDay : claudePopData?.fiveHour;
   const reset = w?.resetsAt ? formatClaudeResetAt(w.resetsAt) : null;
+  const pace = w
+    ? claudePaceInfo(w, claudePopAnchor === els.stripClaude7d ? CLAUDE_SEVEN_DAY_SEC : CLAUDE_FIVE_HOUR_SEC)
+    : null;
+  const paceHtml = pace
+    ? pace.exhaustMin != null
+      ? `<div class="scp-pace is-fast">${escapeHtml(t("claude.usage.paceFast", { t: formatClaudeInMins(pace.exhaustMin) }))}</div>`
+      : `<div class="scp-pace">${escapeHtml(t("claude.usage.paceOk"))}</div>`
+    : "";
   claudePop.innerHTML =
     (reset
-      ? `<div class="scp-when">${escapeHtml(reset.when)}</div><div class="scp-left">${escapeHtml(reset.left)}</div>`
+      ? `<div class="scp-when">${escapeHtml(reset.when)}</div><div class="scp-left">${escapeHtml(reset.left)}</div>${paceHtml}`
       : `<div class="scp-note">${escapeHtml(t(w ? "claude.usage.resetUnknown" : "strip.claudePendingTip"))}</div>`) +
     (w && claudePopData?.fromCache ? `<div class="scp-note">${escapeHtml(t("strip.claudeCachedTip"))}</div>` : "");
   positionClaudeUsagePop();
@@ -6142,12 +6188,18 @@ async function askClaudeAboutPdf(
     : quote.image
       ? `${t("board.pdf.areaRef", { title: pdf.title, page: String(quote.page) })} `
       : `"${quote.text.replace(/["\r\n]+/g, " ").trim().slice(0, 1500)}" (${pdf.title} p.${quote.page}) `;
+  // The picked area goes into the prompt as an image file (pasted, so Claude Code attaches it).
+  let imagePaste = "";
+  if (quote?.image) {
+    const saved = await api.savePdfArea(quote.image);
+    if (!("error" in saved)) imagePaste = `\x1b[200~${shellQuote(saved.path)}\x1b[201~ `;
+  }
   const linked = board.linkedClaudeForPdf(pdf.id);
   if (linked) {
     board.setFocus({ kind: "claude", cardId: linked.id, tabId: linked.tabId });
     board.focusCard(linked.id);
     await focusClaudeTab(linked.tabId);
-    if (quoted) await api.writeTerminal(linked.tabId, quoted);
+    if (quoted) await api.writeTerminal(linked.tabId, quoted + imagePaste);
     return;
   }
   const sep = pdf.path.includes("\\") && !pdf.path.includes("/") ? "\\" : "/";
@@ -6186,7 +6238,7 @@ async function askClaudeAboutPdf(
     const ref = `[pdf "${title}" "${pdf.path}" p.${page}] ${quoted}`;
     const live = board.findCard(card.id);
     if (live?.kind === "claude") {
-      await api.writeTerminal(live.tabId, ref);
+      await api.writeTerminal(live.tabId, ref + imagePaste);
       await focusClaudeTab(live.tabId);
     }
   }
