@@ -892,7 +892,7 @@ function cardScrollSurface(target: Element): HTMLElement | null {
   if (flowInspect instanceof HTMLElement) return flowInspect;
   const artifactBody = target.closest(".artifact-body");
   if (artifactBody instanceof HTMLElement) return artifactBody;
-  const pdfBody = target.closest(".pdf-body, .pdf-side");
+  const pdfBody = target.closest(".pdf-body, .pdf-side, .pdf-list");
   if (pdfBody instanceof HTMLElement) return pdfBody;
   const journalEdit =
     target.closest(".journal-editor-shell") ||
