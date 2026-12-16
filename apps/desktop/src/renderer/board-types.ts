@@ -204,6 +204,8 @@ export type PdfCard = BoardCardBase & {
   ink?: PdfCardInk[];
   /** Mark list on the right; closed unless true. */
   marksList?: boolean;
+  /** Reference list Claude sent with pdf_refs (right panel, kept with the card). */
+  refs?: PdfCardRef[];
   /** Previous version this PDF was last compared with. */
   comparedWith?: string;
 };
@@ -216,6 +218,21 @@ export type PdfCardNote = {
   box?: { x: number; y: number; w: number; h: number };
   /** diff = version compare; claude = Claude's note; sent = sent to Claude; user = the user's memo. */
   source?: "diff" | "claude" | "sent" | "user";
+};
+
+export type PdfCardRef = {
+  id: string;
+  /** Section title in the list. */
+  group?: string;
+  label: string;
+  page: number;
+  /** Words copied from the page; the marker is painted over them. */
+  quote?: string;
+  /** Page fractions (0–1), used when the quote does not match. */
+  box?: { x: number; y: number; w: number; h: number };
+  detail?: string;
+  /** Did the quote match the page text (false = box / page only). */
+  matched?: boolean;
 };
 
 export type PdfCardInk = {

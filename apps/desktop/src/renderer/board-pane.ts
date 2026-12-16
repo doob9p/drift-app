@@ -45,6 +45,7 @@ import type {
   JournalCard,
   PdfCard,
   PdfCardNote,
+  PdfCardRef,
   PdfCardInk,
   TerminalCard,
 } from "./board-types.js";
@@ -1063,6 +1064,8 @@ export function createBoardPane(
     string,
     {
       setNotes: (notes: PdfCardNote[]) => void;
+      setRefs: (refs: PdfCardRef[]) => void;
+      selectRef: (id: string) => Promise<void>;
       compare: (oldPath: string) => Promise<{ text?: string; error?: string }>;
       setSidebar: (open: boolean) => void;
     }
@@ -1545,7 +1548,7 @@ export function createBoardPane(
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const kind = tool.startsWith("pdf_") ? "pdf" : tool.startsWith("web_") ? "web" : null;
     if (!kind) return;
-    const reverse = !/^(pdf_(annotate|goto|locate|clear)|web_(open|click|type|key|scroll))$/.test(tool);
+    const reverse = !/^(pdf_(annotate|goto|locate|clear|refs)|web_(open|click|type|key|scroll))$/.test(tool);
     let targets = cards.filter(
       (c) => c.kind === kind && !c.minimized && "sourceCardId" in c && c.sourceCardId === fromCardId
     );
@@ -5904,7 +5907,9 @@ export function createBoardPane(
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
           const first = (card.notes ?? []).find((n) => n.page === p);
+          const firstRef = (card.refs ?? []).find((r) => r.page === p);
           if (first) viewer?.focusNote(first.id);
+          else if (firstRef) void selectRef(firstRef.id);
           else viewer?.goToPage(p);
         });
         side.append(btn);
@@ -5919,14 +5924,20 @@ export function createBoardPane(
       for (const n of card.notes ?? []) {
         byPage.set(n.page, [...(byPage.get(n.page) ?? []), n]);
       }
+      const refsByPage = new Map<number, PdfCardRef[]>();
+      for (const r of card.refs ?? []) {
+        refsByPage.set(r.page, [...(refsByPage.get(r.page) ?? []), r]);
+      }
       let popped = 0;
       for (const btn of side.querySelectorAll<HTMLElement>(".pdf-thumb")) {
         const p = Number(btn.dataset.page);
         const list = byPage.get(p) ?? [];
+        const refsHere = refsByPage.get(p) ?? [];
+        const count = list.length + refsHere.length;
         const badge = btn.querySelector(".pdf-thumb-badge") as HTMLElement;
-        const fresh = list.length > 0 && (badge.hidden || badge.textContent !== String(list.length));
-        badge.hidden = !list.length;
-        badge.textContent = String(list.length);
+        const fresh = count > 0 && (badge.hidden || badge.textContent !== String(count));
+        badge.hidden = !count;
+        badge.textContent = String(count);
         if (fresh && thumbsSeen) {
           // Badges light up one after another, top to bottom.
           badge.style.animationDelay = `${Math.min(popped++ * 0.12, 1.5)}s`;
@@ -5934,12 +5945,12 @@ export function createBoardPane(
           void badge.offsetWidth;
           badge.classList.add("is-pop");
         }
-        badge.classList.toggle("is-claude", list.some((n) => n.source !== "diff"));
+        badge.classList.toggle("is-claude", refsHere.length > 0 || list.some((n) => n.source !== "diff"));
         const strokes = (card.ink ?? []).filter((st) => st.page === p);
-        btn.classList.toggle("has-notes", list.length > 0);
+        btn.classList.toggle("has-notes", count > 0);
         btn.classList.toggle("has-ink", strokes.length > 0);
         btn.classList.toggle("is-current", p === (card.page ?? 1));
-        btn.title = [...list.map((n) => n.note), ...(strokes.length ? [t("board.pdf.inkCount", { n: String(strokes.length) })] : [])].join("\n");
+        btn.title = [...refsHere.map((r) => r.label), ...list.map((n) => n.note), ...(strokes.length ? [t("board.pdf.inkCount", { n: String(strokes.length) })] : [])].join("\n");
         // Traces: what is marked / drawn on the page, in miniature.
         const trace = btn.querySelector(".pdf-thumb-trace");
         if (trace) {
@@ -5968,6 +5979,7 @@ export function createBoardPane(
       sideBtn.classList.toggle("is-active", open);
       sideBtn.setAttribute("aria-pressed", open ? "true" : "false");
       if (open) buildThumbs();
+      viewer?.fitIfCropped();
       schedulePersist();
     };
     sideBtn.addEventListener("click", (e) => {
@@ -6038,18 +6050,139 @@ export function createBoardPane(
           : src === "user"
             ? t("board.pdf.markMemo")
             : "Claude";
+    let activeRefId: string | null = null;
+    const collapsedGroups = new Set<string>();
+    const expandedRefs = new Set<string>();
+    const renderRefs = (withMarks: boolean): void => {
+      const refs = card.refs ?? [];
+      if (!refs.length) return;
+      const head = document.createElement("div");
+      head.className = "pdf-list-head pdf-refs-head";
+      const title = document.createElement("span");
+      title.textContent = `${t("board.pdf.refsHead")} · ${refs.length}`;
+      const clr = document.createElement("button");
+      clr.type = "button";
+      clr.className = "icon ghost pdf-refs-clear";
+      clr.title = t("board.pdf.refsClear");
+      clr.setAttribute("aria-label", t("board.pdf.refsClear"));
+      clr.innerHTML = icons.trash(11);
+      clr.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setRefs([]);
+      });
+      head.append(title, clr);
+      listEl.append(head);
+      // Groups keep the order Claude sent them in.
+      const groups = new Map<string, PdfCardRef[]>();
+      for (const r of refs) groups.set(r.group ?? "", [...(groups.get(r.group ?? "") ?? []), r]);
+      for (const [name, items] of groups) {
+        const folded = name !== "" && collapsedGroups.has(name);
+        if (name) {
+          const gh = document.createElement("button");
+          gh.type = "button";
+          gh.className = "pdf-ref-group" + (folded ? " is-folded" : "");
+          gh.innerHTML = `<span class="pdf-ref-caret">${icons.chevronDown(10)}</span><span class="pdf-ref-group-name"></span><span class="pdf-ref-group-n"></span>`;
+          (gh.querySelector(".pdf-ref-group-name") as HTMLElement).textContent = name;
+          (gh.querySelector(".pdf-ref-group-n") as HTMLElement).textContent = String(items.length);
+          gh.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (collapsedGroups.has(name)) collapsedGroups.delete(name);
+            else collapsedGroups.add(name);
+            renderList();
+          });
+          listEl.append(gh);
+        }
+        if (folded) continue;
+        for (const r of items) {
+          const li = document.createElement("div");
+          const open = expandedRefs.has(r.id);
+          li.className = "pdf-ref" + (r.id === activeRefId ? " is-active" : "") + (open ? " is-open" : "");
+          li.dataset.refId = r.id;
+          const row = document.createElement("div");
+          row.className = "pdf-ref-row";
+          const pg = document.createElement("span");
+          pg.className = "pdf-ref-page";
+          pg.textContent = `p.${r.page}`;
+          const lab = document.createElement("span");
+          lab.className = "pdf-ref-label";
+          lab.textContent = r.label;
+          row.append(pg, lab);
+          if (r.detail || r.quote) {
+            const more = document.createElement("button");
+            more.type = "button";
+            more.className = "icon ghost pdf-ref-more";
+            more.title = t("board.pdf.refsMore");
+            more.setAttribute("aria-label", t("board.pdf.refsMore"));
+            more.setAttribute("aria-expanded", open ? "true" : "false");
+            more.innerHTML = icons.chevronDown(11);
+            more.addEventListener("click", (e) => {
+              e.stopPropagation();
+              if (expandedRefs.has(r.id)) expandedRefs.delete(r.id);
+              else expandedRefs.add(r.id);
+              renderList();
+            });
+            row.append(more);
+          }
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "icon ghost pdf-ref-del";
+          del.title = t("board.pdf.deleteMark");
+          del.setAttribute("aria-label", t("board.pdf.deleteMark"));
+          del.textContent = "×";
+          del.addEventListener("click", (e) => {
+            e.stopPropagation();
+            setRefs((card.refs ?? []).filter((x) => x.id !== r.id));
+          });
+          row.append(del);
+          li.append(row);
+          if (r.quote) {
+            const q = document.createElement("div");
+            q.className = "pdf-ref-quote";
+            q.textContent = r.quote;
+            li.append(q);
+          }
+          if (r.matched === false && r.quote && !r.box) {
+            const warn = document.createElement("div");
+            warn.className = "pdf-ref-warn";
+            warn.textContent = t("board.pdf.refsNoMatch");
+            li.append(warn);
+          }
+          if (open && r.detail) {
+            const d = document.createElement("div");
+            d.className = "pdf-ref-detail";
+            d.textContent = r.detail;
+            li.append(d);
+          }
+          li.addEventListener("click", (e) => {
+            e.stopPropagation();
+            void selectRef(r.id);
+          });
+          listEl.append(li);
+        }
+      }
+      if (withMarks) {
+        const sep = document.createElement("div");
+        sep.className = "pdf-list-head";
+        sep.textContent = t("board.pdf.marksList");
+        listEl.append(sep);
+      }
+    };
     function renderList(): void {
       if (listEl.hidden) return;
       const notes = [...(card.notes ?? [])].sort(
         (a, b) => a.page - b.page || (a.box?.y ?? 0) - (b.box?.y ?? 0)
       );
       listEl.replaceChildren();
-      const head = document.createElement("div");
-      head.className = "pdf-list-head";
-      head.textContent = t("board.pdf.marksList");
-      listEl.append(head);
       const strokes = card.ink ?? [];
+      if (card.refs?.length) renderRefs(notes.length > 0 || strokes.length > 0);
+      else {
+        const head = document.createElement("div");
+        head.className = "pdf-list-head";
+        head.textContent = t("board.pdf.marksList");
+        listEl.append(head);
+      }
       if (!notes.length && !strokes.length) {
+        if (card.refs?.length) return;
         const empty = document.createElement("p");
         empty.className = "pdf-list-empty";
         empty.textContent = t("board.pdf.marksEmpty");
@@ -6121,7 +6254,32 @@ export function createBoardPane(
       listBtn.classList.toggle("is-active", open);
       listBtn.setAttribute("aria-pressed", open ? "true" : "false");
       renderList();
+      viewer?.fitIfCropped();
       schedulePersist();
+    };
+    const setRefs = (refs: PdfCardRef[]): void => {
+      card.refs = refs.length ? refs : undefined;
+      if (activeRefId && !refs.some((r) => r.id === activeRefId)) activeRefId = null;
+      if (refs.length && listEl.hidden) setList(true);
+      else renderList();
+      syncThumbs();
+      markMinimapDirty();
+      schedulePersist();
+    };
+    /** Go to a reference: turn to its page and sweep a marker over the quote. */
+    const selectRef = async (id: string): Promise<void> => {
+      const ref = (card.refs ?? []).find((r) => r.id === id);
+      if (!ref || !viewer) return;
+      activeRefId = id;
+      renderList();
+      listEl.querySelector(".pdf-ref.is-active")?.scrollIntoView({ block: "nearest" });
+      if (ref.quote || ref.box) {
+        const r = await viewer.locate(ref.page, { quote: ref.quote, box: ref.box, label: ref.label });
+        if (!r.found) viewer.goToPage(ref.page);
+      } else {
+        viewer.clearLocate();
+        viewer.goToPage(ref.page);
+      }
     };
     listBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -6500,7 +6658,7 @@ export function createBoardPane(
         },
       });
       pdfViewers.set(card.id, { viewer, selection: null });
-      pdfCardHooks.set(card.id, { setNotes, compare, setSidebar });
+      pdfCardHooks.set(card.id, { setNotes, setRefs, selectRef, compare, setSidebar });
       showZoom();
     })();
 
@@ -8443,22 +8601,89 @@ export function createBoardPane(
         return { text: `Marked it on page ${page} of "${target.title}", about ${from}% from the top. The user sees an animated marker there.` };
       }
 
+      if (op === "refs") {
+        const items = Array.isArray(args.items) ? args.items : [];
+        if (!items.length) return { error: "items must be a non-empty array of {label, page, quote?, box?, detail?, group?, id?}" };
+        const next: PdfCardRef[] = args.replace === true ? [] : [...(target.refs ?? [])];
+        let seq = next.reduce((m, r) => Math.max(m, Number(r.id.replace(/\D/g, "")) || 0), 0);
+        const fresh: PdfCardRef[] = [];
+        for (const raw of items) {
+          const it = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+          const label = typeof it.label === "string" ? it.label.trim().slice(0, 80) : "";
+          if (!label) return { error: "every item needs a label (short title for the list)" };
+          const page = clampPage(it.page);
+          if (page == null) return { error: `page must be 1–${total} (got ${String(it.page)}, item "${label}")` };
+          const b = it.box as Record<string, unknown> | undefined;
+          const box =
+            b && [b.x, b.y, b.w, b.h].every((v) => typeof v === "number")
+              ? {
+                  x: Math.min(1, Math.max(0, b.x as number)),
+                  y: Math.min(1, Math.max(0, b.y as number)),
+                  w: Math.min(1, Math.max(0.005, b.w as number)),
+                  h: Math.min(1, Math.max(0.005, b.h as number)),
+                }
+              : undefined;
+          const quote = typeof it.quote === "string" ? it.quote.trim().slice(0, 600) : "";
+          const detail = typeof it.detail === "string" ? it.detail.trim().slice(0, 2000) : "";
+          const group = typeof it.group === "string" ? it.group.trim().slice(0, 60) : "";
+          const given = typeof it.id === "string" ? it.id.trim() : "";
+          const existing = given ? next.find((r) => r.id === given) : undefined;
+          const ref: PdfCardRef = {
+            id: existing?.id ?? (given && !next.some((r) => r.id === given) ? given : `r${++seq}`),
+            label,
+            page,
+            ...(group ? { group } : {}),
+            ...(quote ? { quote } : {}),
+            ...(box ? { box } : {}),
+            ...(detail ? { detail } : {}),
+          };
+          if (existing) next[next.indexOf(existing)] = ref;
+          else next.push(ref);
+          fresh.push(ref);
+        }
+        // Check every quote against its page text (no scrolling, no marker).
+        await Promise.all(
+          fresh.map(async (r) => {
+            if (r.quote) r.matched = await live.viewer.hasQuote(r.page, r.quote);
+          })
+        );
+        hooks.setRefs(next);
+        const lines = fresh.map((r) => {
+          const how = !r.quote
+            ? r.box ? "box only" : "page only"
+            : r.matched ? "quote matched"
+            : r.box ? "quote NOT found, box used instead" : "quote NOT found, no box: page only";
+          return `- ${r.id} p.${r.page} "${r.label}": ${how}`;
+        });
+        const bad = fresh.filter((r) => r.quote && !r.matched && !r.box).length;
+        return {
+          text: `Sent ${fresh.length} references to "${target.title}" (${next.length} in the list). The user sees them in the right panel, grouped, and clicking one turns to the page and marks the quote. pdf_goto with note set to an id shows it.\n${lines.join("\n")}${bad ? `\n${bad} quote(s) were not found: re-copy the words from pdf_view (page N) or pass box, using the same id.` : ""}`,
+        };
+      }
+
       if (op === "clear") {
         live.viewer.clearLocate();
         const which = typeof args.source === "string" ? args.source : "all";
+        const refCount = (target.refs ?? []).length;
+        if (which === "all" || which === "refs") hooks.setRefs([]);
+        if (which === "refs") return { text: `Cleared ${refCount} references.` };
         // The user's own memos and what they sent stay unless the user deletes them.
         const keep =
           which === "all"
             ? notes.filter((n) => n.source === "user" || n.source === "sent")
             : notes.filter((n) => (which === "diff" ? n.source !== "diff" : n.source !== "claude"));
         hooks.setNotes(keep);
-        return { text: `Cleared ${notes.length - keep.length} marks.` };
+        return { text: `Cleared ${notes.length - keep.length} marks${which === "all" ? ` and ${refCount} references` : ""}.` };
       }
 
       if (op === "goto") {
         if (typeof args.note === "string" && notes.some((n) => n.id === args.note)) {
           live.viewer.focusNote(args.note);
           return { text: `Showing mark ${args.note} to the user.` };
+        }
+        if (typeof args.note === "string" && (target.refs ?? []).some((r) => r.id === args.note)) {
+          await hooks.selectRef(args.note);
+          return { text: `Showing reference ${args.note} to the user.` };
         }
         const page = clampPage(args.page);
         if (page == null) return { error: `page must be 1–${total}` };

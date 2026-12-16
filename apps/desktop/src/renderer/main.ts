@@ -1,3 +1,4 @@
+import { mountCrew, type CrewState } from "./crew";
 import "./styles.css";
 import { extractEditHunks } from "./claude-conflicts.js";
 import { Terminal } from "@xterm/xterm";
@@ -318,10 +319,6 @@ app.innerHTML = `
         <button type="button" class="chrome-btn" id="btn-toggle-nav" data-i18n-title="chrome.toggleNav" data-shortcut="toggle-nav" title="Toggle sidebar" aria-label="Toggle sidebar" aria-pressed="true">
           ${icons.panelLeft(16)}
         </button>
-        <button type="button" class="strip-path" id="strip-path" title="">
-          <span class="strip-path-ico">${icons.folder(13)}</span>
-          <span id="strip-path-text">—</span>
-        </button>
         <div class="strip-metric" id="strip-cpu" data-i18n-title="strip.cpuTitle" title="CPU load">
           <span class="strip-metric-ico ok">${icons.cpu(13)}</span>
           <span class="strip-metric-label" id="strip-cpu-label">CPU</span>
@@ -357,6 +354,7 @@ app.innerHTML = `
           <span class="strip-bar"><span id="strip-claude-7d-bar"></span></span>
           <span class="strip-metric-val" id="strip-claude-7d-val">—</span>
         </button>
+        <div class="strip-crew" id="strip-crew"></div>
       </div>
     </header>
 
@@ -1146,8 +1144,7 @@ const els = {
   journalListEmpty: document.getElementById("journal-list-empty")!,
   flowList: document.getElementById("flow-list")!,
   flowListEmpty: document.getElementById("flow-list-empty")!,
-  stripPath: document.getElementById("strip-path") as HTMLButtonElement,
-  stripPathText: document.getElementById("strip-path-text")!,
+  stripCrew: document.getElementById("strip-crew") as HTMLElement,
   stripCpu: document.getElementById("strip-cpu")!,
   stripCpuLabel: document.getElementById("strip-cpu-label")!,
   stripCpuBar: document.getElementById("strip-cpu-bar")!,
@@ -1642,37 +1639,40 @@ function updateSessionEmpty(): void {
 
 let homeDirCache = "";
 
-function formatStripPath(cwd: string): string {
-  if (!cwd) return "—";
-  if (homeDirCache && (cwd === homeDirCache || cwd.startsWith(homeDirCache + "/"))) {
-    return "~" + cwd.slice(homeDirCache.length);
-  }
-  return cwd;
-}
-
 function formatBytesShort(n: number): string {
   if (n < 1024 ** 2) return `${Math.max(1, Math.round(n / 1024))} KB`;
   if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
   return `${(n / 1024 ** 3).toFixed(1)} GB`;
 }
 
-function updateStripPath(): void {
-  if (activeNav === "meetings") {
-    const title =
-      meetingState.pane?.title ||
-      meetingState.list.find((m) => m.id === meetingState.activeId)?.title ||
-      t("nav.meetings");
-    els.stripPathText.textContent = title;
-    els.stripPath.title = title;
-    return;
-  }
-  const active = state.activeTabId
-    ? state.tabs.get(state.activeTabId)
-    : undefined;
-  const cwd = active ? tabCwds.get(active.id) : undefined;
-  const label = cwd ? formatStripPath(cwd) : active ? active.title : "—";
-  els.stripPathText.textContent = label;
-  els.stripPath.title = cwd || active?.title || "";
+const stripCrew = mountCrew(els.stripCrew, {
+  getSessions: () =>
+    board
+      .getCards()
+      .filter((c): c is ClaudeCard => c.kind === "claude")
+      .map((c) => ({
+        id: c.id,
+        title: c.title || basenamePath(c.cwd) || "Claude",
+        status: crewStateOf(c.agentStatus),
+      })),
+  onSelect: (id) => {
+    if (activeNav !== "sessions") setNav("sessions");
+    board.focusCard(id);
+  },
+  label: (s) => `${s.title} · ${t(`crew.${s.status}`)}`,
+  moreLabel: (n) => t("crew.more", { n: String(n) }),
+});
+
+function crewStateOf(status: string | undefined): CrewState {
+  return status === "running"
+    ? "run"
+    : status === "waiting"
+      ? "wait"
+      : status === "done"
+        ? "done"
+        : status === "error"
+          ? "err"
+          : "idle";
 }
 
 let metricsInFlight = false;
@@ -1982,7 +1982,7 @@ async function refreshStripMetrics(): Promise<void> {
 }
 
 function refreshStatusStrip(): void {
-  updateStripPath();
+  stripCrew.refresh();
   refreshClaudeStripUsage();
 }
 
@@ -2868,7 +2868,10 @@ board = createBoardPane(els.boardStage, {
     if (!card || card.kind !== "flow" || !card.runId) return;
     void api.writeFlowStdin({ runId: card.runId, data });
   },
-  onLayoutChange: () => scheduleBoardSave(),
+  onLayoutChange: () => {
+    scheduleBoardSave();
+    stripCrew.refresh();
+  },
 });
 
 let projectsRail: ProjectsRailController | null = null;
@@ -5450,7 +5453,6 @@ async function openMeetingById(id: string): Promise<void> {
       const hit = meetingState.list.find((m) => m.id === record.meta.id);
       if (hit) hit.title = title;
       renderMeetingList();
-      if (activeNav === "meetings") updateStripPath();
     },
   });
   pane.el.style.height = "100%";
@@ -6934,7 +6936,6 @@ async function applyCwdToFiles(tabId: string, cwd: string): Promise<void> {
   if (tab.kind === "local") {
     board.updateTerminalMeta(tabId, { cwd });
   }
-  if (state.activeTabId === tabId) updateStripPath();
   // Soft terminal↔Claude path links follow live cwd.
   board.refreshLinks();
   // Only the board-selected terminal drives the files panel.
@@ -7003,6 +7004,7 @@ document.getElementById("btn-local")!.onclick = () => void openLocal();
 
 api.onClaudeHook((payload) => {
   board.setClaudeAgentStatus(payload.cardId, payload.status);
+  stripCrew.refresh();
   // A Claude card edited files or stopped: its worktree's git state changed.
   if (payload.editedFile || payload.status !== "running") {
     projectsRail?.scheduleRefresh(1500);
@@ -7392,7 +7394,6 @@ document.querySelectorAll<HTMLButtonElement>(".rail-btn[data-nav]").forEach((btn
   };
 });
 
-els.stripPath.onclick = () => setNav("files");
 api.onShortcut((payload) => handleShortcut(payload));
 
 window.addEventListener("keydown", (e) => {

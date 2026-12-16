@@ -118,6 +118,10 @@ export type PdfViewer = {
   ) => Promise<{ found: boolean; box?: PdfBox }>;
   /** Remove the locate marker. */
   clearLocate: () => void;
+  /** Does `quote` appear in the page text? (no scrolling, no marker) */
+  hasQuote: (page: number, quote: string) => Promise<boolean>;
+  /** Page width cropped by a narrower card? Then fit it to the width again. */
+  fitIfCropped: () => void;
   /** Light up a mark on the page (null clears) — pairs with the mark list. */
   litNote: (id: string | null) => void;
   setInk: (ink: PdfInk[]) => void;
@@ -1017,6 +1021,24 @@ export function mountPdfViewer(
     },
     getZoom: () => zoom,
     isFitWidth: () => fitWidth,
+    async hasQuote(page, quote) {
+      const norm = (v: string): string => v.replace(/\s+/g, " ").trim().toLowerCase();
+      const q = norm(quote);
+      if (!q || page < 1 || page > slots.length) return false;
+      const all = norm(await this.pageText(page, 1_000_000));
+      // Same rule as the marker: whole quote, then shrinking prefixes.
+      return [q.length, 60, 40, 24, 14].some((n) => n <= q.length && all.includes(q.slice(0, n)));
+    },
+    fitIfCropped() {
+      if (!doc || isHidden()) return;
+      const fit = computeFitZoom();
+      if (!fitWidth && zoom > fit + 0.01) {
+        fitWidth = true;
+        zoom = fit;
+        relayout();
+        opts.onZoom?.(undefined);
+      }
+    },
     setFitWidth() {
       fitWidth = true;
       if (doc) {

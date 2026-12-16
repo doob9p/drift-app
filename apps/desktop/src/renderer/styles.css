@@ -378,40 +378,6 @@ html.is-win .titlebar {
   flex: 0 0 auto;
 }
 
-.strip-path {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  max-width: min(360px, 34vw);
-  min-width: 0;
-  padding: 0.28rem 0.65rem;
-  border-radius: 999px;
-  border: 0;
-  background: var(--elevated);
-  color: var(--text-2);
-  font-family: var(--mono);
-  font-size: 0.7rem;
-  text-align: left;
-}
-
-.strip-path:hover {
-  color: var(--text);
-  background: var(--hover);
-}
-
-.strip-path-ico {
-  color: var(--text-3);
-  flex: 0 0 auto;
-  display: inline-grid;
-  place-items: center;
-}
-
-.strip-path span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .strip-metric {
   display: inline-flex;
   align-items: center;
@@ -12575,6 +12541,145 @@ button.git-session:hover {
   background: rgb(217 164 0 / 0.18);
 }
 
+/* Reference list (pdf_refs): grouped places Claude pointed at */
+.board-card-pdf .pdf-refs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.board-card-pdf .pdf-refs-clear {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  opacity: 0.7;
+}
+.board-card-pdf .pdf-refs-clear:hover {
+  opacity: 1;
+}
+.board-card-pdf .pdf-ref-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 4px 2px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.board-card-pdf .pdf-ref-caret {
+  display: inline-flex;
+  color: var(--text-2);
+  transition: transform 0.15s;
+}
+.board-card-pdf .pdf-ref-group.is-folded .pdf-ref-caret {
+  transform: rotate(-90deg);
+}
+.board-card-pdf .pdf-ref-group-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-card-pdf .pdf-ref-group-n {
+  color: var(--text-2);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.board-card-pdf .pdf-ref {
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  cursor: pointer;
+  transition: box-shadow 0.15s, border-color 0.15s;
+}
+.board-card-pdf .pdf-ref:hover {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.board-card-pdf .pdf-ref.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.board-card-pdf .pdf-ref-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.board-card-pdf .pdf-ref-page {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  font-size: 0.62rem;
+  font-weight: 600;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.board-card-pdf .pdf-ref-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.board-card-pdf .pdf-ref-more,
+.board-card-pdf .pdf-ref-del {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+}
+.board-card-pdf .pdf-ref-more svg {
+  transition: transform 0.15s;
+}
+.board-card-pdf .pdf-ref.is-open .pdf-ref-more svg {
+  transform: rotate(180deg);
+}
+.board-card-pdf .pdf-ref-del {
+  opacity: 0;
+}
+.board-card-pdf .pdf-ref:hover .pdf-ref-del {
+  opacity: 1;
+}
+.board-card-pdf .pdf-ref-quote {
+  margin-top: 3px;
+  color: var(--text-2);
+  font-size: 0.68rem;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.board-card-pdf .pdf-ref.is-open .pdf-ref-quote {
+  display: block;
+  -webkit-line-clamp: unset;
+}
+.board-card-pdf .pdf-ref-warn {
+  margin-top: 2px;
+  color: #d9a400;
+  font-size: 0.64rem;
+}
+.board-card-pdf .pdf-ref-detail {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 /* Page list: what was marked / drawn, in miniature */
 .board-card-pdf .pdf-thumb-img {
   position: relative;
@@ -12803,3 +12908,116 @@ button.git-session:hover {
   .board-card-pdf .pdf-locate-tag { animation-duration: 0.01s; animation-delay: 0s; }
   .board-card-pdf .pdf-locate-ring { animation: none; }
 }
+
+/* ── Session crew (top strip) ───────────────────────────────────── */
+.strip-crew {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: 0.35rem;
+  padding-left: 0.5rem;
+  border-left: 1px solid var(--line);
+  min-width: 0;
+}
+.strip-crew:empty {
+  display: none;
+}
+.crew-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  cursor: pointer;
+  flex: none;
+  transition: background 120ms ease;
+}
+.crew-btn:hover {
+  background: var(--hover);
+}
+.crew-btn:focus-visible {
+  outline: 1px solid var(--claude);
+  outline-offset: 1px;
+}
+.crew-btn .crew-ch {
+  --eye: #2a2c31;
+  width: 22px;
+  height: 22px;
+}
+.crew-btn[data-s="idle"] .crew-ch {
+  opacity: 0.72;
+}
+.crew-more {
+  flex: none;
+  margin-left: 0.2rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  background: var(--elevated);
+  color: var(--text-2);
+  font-size: 0.66rem;
+  font-variant-numeric: tabular-nums;
+}
+.crew-more.is-attn {
+  color: #d98a14;
+}
+
+.crew-ch { display: inline-block; flex: none; }
+.crew-ch svg { width: 100%; height: 100%; overflow: visible; display: block; }
+.crew-ch [class*="cr-s-"] { display: none; }
+.crew-ch[data-s="run"] .cr-s-run, .crew-ch[data-s="wait"] .cr-s-wait, .crew-ch[data-s="done"] .cr-s-done, .crew-ch[data-s="err"] .cr-s-err, .crew-ch[data-s="idle"] .cr-s-idle { display: inline; }
+.cr-tb { transform-box: fill-box; transform-origin: center; }
+.cr-bd { transform-box: fill-box; transform-origin: 50% 100%; }
+
+@keyframes cr_bobk { 0%,100% { transform: translateY(0) scale(1,1) } 50% { transform: translateY(-1.7px) scale(1.02,.98) } }
+@keyframes cr_hopk { 0%,60%,100% { transform: translateY(0) scale(1,1) } 10% { transform: translateY(0) scale(1.07,.92) } 30% { transform: translateY(-4px) scale(.97,1.04) } 46% { transform: translateY(0) scale(1.06,.93) } }
+@keyframes cr_cheerk { 0%,60%,100% { transform: translateY(0) } 10% { transform: translateY(-3.6px) } 20% { transform: translateY(0) } 30% { transform: translateY(-3.6px) } 40% { transform: translateY(0) } }
+@keyframes cr_shakek { 0%,45%,100% { transform: translateX(0) } 5% { transform: translateX(-1.6px) } 10% { transform: translateX(1.6px) } 15% { transform: translateX(-1.4px) } 20% { transform: translateX(1.4px) } 25% { transform: translateX(-1px) } 30% { transform: translateX(0) } }
+@keyframes cr_breathek { 0%,100% { transform: scale(1,1) } 50% { transform: scale(1.025,1.05) } }
+@keyframes cr_lookk { 0%,100% { transform: translateX(-.9px) } 50% { transform: translateX(.9px) } }
+@keyframes cr_popk { 0%,100% { transform: translateY(0) scale(1) } 50% { transform: translateY(-1.8px) scale(1.14) } }
+@keyframes cr_zk { 0% { transform: translate(0,2px); opacity: 0 } 30% { opacity: 1 } 100% { transform: translate(3px,-5px); opacity: 0 } }
+@keyframes cr_twk { 0%,100% { transform: scale(.4); opacity: .2 } 50% { transform: scale(1.1); opacity: 1 } }
+@keyframes cr_wagk { 0%,100% { transform: rotate(-14deg) } 50% { transform: rotate(16deg) } }
+@keyframes cr_earsk { 0%,100% { transform: rotate(-7deg) } 50% { transform: rotate(7deg) } }
+@keyframes cr_earsrk { 0%,100% { transform: rotate(7deg) } 50% { transform: rotate(-7deg) } }
+@keyframes cr_flapk { 0%,100% { transform: rotate(0) } 50% { transform: rotate(-24deg) } }
+@keyframes cr_flaprk { 0%,100% { transform: rotate(0) } 50% { transform: rotate(24deg) } }
+@keyframes cr_wigk { 0%,100% { transform: rotate(-9deg) } 50% { transform: rotate(9deg) } }
+@keyframes cr_blinkk { 0%,100% { opacity: 1 } 50% { opacity: .25 } }
+@keyframes cr_waveh { 0%,100% { transform: rotate(0) } 50% { transform: rotate(-26deg) } }
+
+.crew-ch[data-s="run"] .cr-bd { animation: cr_bobk .52s ease-in-out infinite; }
+.crew-ch[data-s="run"] .cr-look { animation: cr_lookk .9s ease-in-out infinite; }
+.crew-ch[data-s="wait"] .cr-bd { animation: cr_hopk 1.3s ease-in-out infinite; }
+.crew-ch[data-s="wait"] .cr-bdg { animation: cr_popk .7s ease-in-out infinite; }
+.crew-ch[data-s="done"] .cr-bd { animation: cr_cheerk 2s ease-in-out infinite; }
+.crew-ch[data-s="done"] .cr-sp { animation: cr_twk 1.1s ease-in-out infinite; }
+.crew-ch[data-s="done"] .cr-sp.cr-b { animation-delay: .5s; }
+.crew-ch[data-s="err"] .cr-bd { animation: cr_shakek 1.6s linear infinite; }
+.crew-ch[data-s="idle"] .cr-bd { animation: cr_breathek 3.4s ease-in-out infinite; }
+.crew-ch[data-s="idle"] .cr-zz { animation: cr_zk 2.6s ease-out infinite; }
+.crew-ch[data-s="idle"] .cr-zz.cr-b { animation-delay: 1.3s; }
+/* species extras */
+.crew-ch[data-s="run"] .cr-tail { animation: cr_wagk .4s ease-in-out infinite; }
+.crew-ch[data-s="done"] .cr-tail { animation: cr_wagk .3s ease-in-out infinite; }
+.crew-ch[data-s="run"] .cr-earl, .crew-ch[data-s="done"] .cr-earl { animation: cr_earsk .6s ease-in-out infinite; }
+.crew-ch[data-s="run"] .cr-earr, .crew-ch[data-s="done"] .cr-earr { animation: cr_earsrk .6s ease-in-out infinite; }
+.crew-ch[data-s="wait"] .cr-earl { transform: rotate(-12deg); }
+.crew-ch[data-s="wait"] .cr-earr { transform: rotate(12deg); }
+.crew-ch[data-s="run"] .cr-wl { animation: cr_flapk .3s ease-in-out infinite; }
+.crew-ch[data-s="run"] .cr-wr { animation: cr_flaprk .3s ease-in-out infinite; }
+.crew-ch[data-s="done"] .cr-wl { animation: cr_flapk .25s ease-in-out infinite; }
+.crew-ch[data-s="done"] .cr-wr { animation: cr_flaprk .25s ease-in-out infinite; }
+.crew-ch[data-s="wait"] .cr-wr { animation: cr_waveh .5s ease-in-out infinite; }
+.crew-ch[data-s="run"] .cr-tn, .crew-ch[data-s="done"] .cr-tn { animation: cr_wigk .5s ease-in-out infinite; }
+.crew-ch[data-s="run"] .cr-tn.cr-t2, .crew-ch[data-s="done"] .cr-tn.cr-t4 { animation-delay: -.25s; }
+.crew-ch[data-s="idle"] .cr-tn { animation: cr_wigk 3s ease-in-out infinite; }
+.crew-ch[data-s="run"] .cr-ant, .crew-ch[data-s="wait"] .cr-ant { animation: cr_blinkk .6s ease-in-out infinite; }
+.crew-ch[data-s="run"] .cr-arm { animation: cr_waveh .35s ease-in-out infinite; }
+.crew-ch[data-s="wait"] .cr-arm { animation: cr_waveh .5s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) { .crew-ch * { animation: none !important; } }
