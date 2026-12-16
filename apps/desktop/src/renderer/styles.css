@@ -11799,6 +11799,9 @@ button.git-session:hover {
 .board-card-pdf.is-minimized .pdf-note-pop,
 .board-card-pdf.is-minimized .pdf-side-toggle,
 .board-card-pdf.is-minimized .pdf-search-toggle,
+.board-card-pdf.is-minimized .pdf-list-toggle,
+.board-card-pdf.is-minimized .pdf-draw-toggle,
+.board-card-pdf.is-minimized .pdf-tools,
 .board-card-pdf.is-minimized .pdf-quote-chip,
 .board-card-pdf.is-minimized .pdf-page-ind,
 .board-card-pdf.is-minimized .pdf-zoom-out,
@@ -12345,4 +12348,454 @@ button.git-session:hover {
   .rail-btn.is-ping .rail-btn-badge {
     animation: none;
   }
+}
+
+
+/* ── PDF card: drawing, memos, sent marks, mark list, thumbnail traces ── */
+.board-card-pdf .pdf-list-toggle.is-active,
+.board-card-pdf .pdf-draw-toggle.is-active {
+  color: var(--accent);
+}
+.board-card-pdf .pdf-ink {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+  pointer-events: none;
+  touch-action: none;
+  overflow: hidden;
+}
+.board-card-pdf .pdf-pages.has-tool .pdf-ink {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+.board-card-pdf .pdf-pages[data-tool="eraser"] .pdf-ink {
+  cursor: cell;
+}
+.board-card-pdf .pdf-pages[data-tool="memo"] .pdf-ink {
+  cursor: copy;
+}
+.board-card-pdf .pdf-ink-stroke {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.board-card-pdf .pdf-ink-stroke.is-pen {
+  stroke: #e5534b;
+  stroke-width: 2.2px;
+}
+.board-card-pdf .pdf-ink-stroke.is-hl {
+  stroke: rgb(255 214 10 / 0.42);
+  stroke-width: 14px;
+  mix-blend-mode: multiply;
+}
+.board-card-pdf .pdf-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.board-card-pdf .pdf-tools[hidden] {
+  display: none;
+}
+.board-card-pdf .pdf-tools .is-active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.board-card-pdf .pdf-tools-sp {
+  flex: 1;
+}
+
+/* The user's memo: a sticky note on the page */
+.board-card-pdf .pdf-note-memo {
+  position: absolute;
+  pointer-events: auto;
+  cursor: pointer;
+  max-width: 150px;
+  max-height: 4.4em;
+  overflow: hidden;
+  padding: 3px 7px;
+  border-radius: 3px;
+  background: #ffe9a3;
+  color: #3b2f00;
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.3);
+}
+.board-card-pdf .pdf-note-box.is-sent {
+  border-color: #2fa37a;
+  background: rgb(47 163 122 / 0.1);
+}
+.board-card-pdf .is-sent .pdf-note-num {
+  background: #2fa37a;
+}
+.board-card-pdf .pdf-note-box.is-lit,
+.board-card-pdf .pdf-note-pin.is-lit,
+.board-card-pdf .pdf-note-memo.is-lit {
+  box-shadow: 0 0 0 3px var(--accent);
+}
+.board-card-pdf .pdf-note-pop-edit {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.board-card-pdf .pdf-note-pop-edit[hidden],
+.board-card-pdf .pdf-note-pop-text[hidden] {
+  display: none;
+}
+
+/* Mark list: numbered like the pins, hover lights the other side */
+.board-card-pdf .pdf-list {
+  flex: none;
+  width: 212px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  border-left: 1px solid var(--border);
+  background: color-mix(in srgb, var(--panel) 85%, #000 15%);
+}
+.board-card-pdf .pdf-list[hidden] {
+  display: none;
+}
+.board-card-pdf .pdf-list-head {
+  padding: 2px 4px;
+  color: var(--text-2);
+  font-size: 0.68rem;
+}
+.board-card-pdf .pdf-list-empty {
+  margin: 0;
+  padding: 4px;
+  color: var(--text-2);
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+.board-card-pdf .pdf-list-item {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 7px;
+  padding: 6px 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  cursor: pointer;
+  transition: box-shadow 0.15s;
+}
+.board-card-pdf .pdf-list-item:hover,
+.board-card-pdf .pdf-list-item.is-lit {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.board-card-pdf .pdf-list-num {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+.board-card-pdf .pdf-list-item.is-diff .pdf-list-num {
+  background: #e5534b;
+}
+.board-card-pdf .pdf-list-item.is-sent .pdf-list-num {
+  background: #2fa37a;
+}
+.board-card-pdf .pdf-list-item.is-user .pdf-list-num,
+.board-card-pdf .pdf-list-item.is-ink .pdf-list-num {
+  background: #d9a400;
+}
+.board-card-pdf .pdf-list-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.board-card-pdf .pdf-list-page {
+  flex: 1;
+  color: var(--text-2);
+  font-size: 0.64rem;
+  font-variant-numeric: tabular-nums;
+}
+.board-card-pdf .pdf-list-text {
+  margin-top: 2px;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.board-card-pdf .pdf-list-del {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  opacity: 0;
+}
+.board-card-pdf .pdf-list-item:hover .pdf-list-del {
+  opacity: 1;
+}
+.board-card-pdf .pdf-pill {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.board-card-pdf .pdf-pill.is-diff {
+  color: #e5534b;
+  background: rgb(229 83 75 / 0.15);
+}
+.board-card-pdf .pdf-pill.is-sent {
+  color: #2fa37a;
+  background: rgb(47 163 122 / 0.16);
+}
+.board-card-pdf .pdf-pill.is-user {
+  color: #b58900;
+  background: rgb(217 164 0 / 0.18);
+}
+
+/* Page list: what was marked / drawn, in miniature */
+.board-card-pdf .pdf-thumb-img {
+  position: relative;
+}
+.board-card-pdf .pdf-thumb-trace {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: hidden;
+}
+.board-card-pdf .pdf-thumb-trace polyline {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.board-card-pdf .pdf-thumb-trace polyline.is-pen {
+  stroke: #e5534b;
+  stroke-width: 1.2px;
+}
+.board-card-pdf .pdf-thumb-trace polyline.is-hl {
+  stroke: rgb(255 214 10 / 0.6);
+  stroke-width: 4px;
+}
+.board-card-pdf .pdf-thumb-trace rect,
+.board-card-pdf .pdf-thumb-trace circle {
+  fill: rgb(47 91 211 / 0.18);
+  stroke: var(--accent);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+.board-card-pdf .pdf-thumb-trace .is-diff {
+  fill: rgb(229 83 75 / 0.18);
+  stroke: #e5534b;
+}
+.board-card-pdf .pdf-thumb-trace .is-sent {
+  fill: rgb(47 163 122 / 0.2);
+  stroke: #2fa37a;
+}
+.board-card-pdf .pdf-thumb-trace .is-user {
+  fill: #ffe9a3;
+  stroke: #d9a400;
+}
+.board-card-pdf .pdf-thumb.has-ink::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  left: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #e5534b;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+}
+
+
+/* ── Board: cursor tool (hand / select), marquee, selected cards ── */
+.board-cursor-wrap {
+  position: relative;
+  display: flex;
+}
+.board-cursor-wrap #btn-board-cursor {
+  position: relative;
+}
+.board-cursor-caret {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  opacity: 0.7;
+}
+.board-cursor-pop {
+  position: absolute;
+  top: 0;
+  right: calc(100% + 8px);
+  z-index: 20;
+  display: flex;
+  gap: 2px;
+  padding: 0.2rem;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.3);
+}
+.board-cursor-pop[hidden] {
+  display: none;
+}
+.board-cursor-pop .is-active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.board-tools-sep {
+  align-self: stretch;
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--line-strong);
+}
+.board-viewport.is-tool-select:not(.is-space):not(.is-panning) {
+  cursor: crosshair;
+}
+.board-marquee {
+  position: absolute;
+  z-index: 40;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  pointer-events: none;
+}
+.board-card.is-selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.board-sel-bar {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 41;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px 3px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+  font-size: 0.74rem;
+}
+.board-sel-bar[hidden] {
+  display: none;
+}
+
+/* pdf_locate: marker sweep + tag over the passage Claude points at */
+.board-card-pdf .pdf-locate {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+.board-card-pdf .pdf-locate-line {
+  position: absolute;
+  border-radius: 3px;
+  background: rgb(255 211 77 / 0.62);
+  mix-blend-mode: multiply;
+  transform: scaleX(0);
+  transform-origin: left;
+  animation: pdf-locate-sweep 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) var(--d, 0ms) forwards;
+}
+@keyframes pdf-locate-sweep {
+  to { transform: scaleX(1); }
+}
+.board-card-pdf .pdf-locate-ring {
+  position: absolute;
+  border-radius: 6px;
+  opacity: 0;
+  animation: pdf-locate-ring 1.8s ease-out var(--d, 0ms) 2;
+}
+@keyframes pdf-locate-ring {
+  0% { opacity: 1; box-shadow: 0 0 0 0 rgb(255 211 77 / 0.55); }
+  100% { opacity: 1; box-shadow: 0 0 0 16px rgb(255 211 77 / 0); }
+}
+.board-card-pdf .pdf-locate-tag {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 7px;
+  border: 0;
+  border-radius: 8px;
+  background: #ffd34d;
+  color: #241a00;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 0 8px 22px rgb(0 0 0 / 0.35);
+  pointer-events: auto;
+  cursor: pointer;
+  transform: translateY(calc(-100% - 10px)) scale(0.96);
+  transform-origin: 18px 100%;
+  opacity: 0;
+  animation: pdf-locate-tag 0.45s cubic-bezier(0.3, 1.5, 0.5, 1) var(--d, 0ms) forwards;
+}
+.board-card-pdf .pdf-locate-tag.is-below {
+  transform: translateY(10px) scale(0.96);
+  transform-origin: 18px 0;
+}
+.board-card-pdf .pdf-locate-tag::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  top: 100%;
+  border: 6px solid transparent;
+  border-top-color: #ffd34d;
+}
+.board-card-pdf .pdf-locate-tag.is-below::after {
+  top: auto;
+  bottom: 100%;
+  border-top-color: transparent;
+  border-bottom-color: #ffd34d;
+}
+.board-card-pdf .pdf-locate-pin {
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: #241a00;
+  color: #ffd34d;
+  font: 500 10px/1 var(--mono);
+}
+@keyframes pdf-locate-tag {
+  to { opacity: 1; transform: translateY(calc(-100% - 10px)) scale(1); }
+}
+.board-card-pdf .pdf-locate-tag.is-below {
+  animation-name: pdf-locate-tag-below;
+}
+@keyframes pdf-locate-tag-below {
+  to { opacity: 1; transform: translateY(10px) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-card-pdf .pdf-locate-line,
+  .board-card-pdf .pdf-locate-tag { animation-duration: 0.01s; animation-delay: 0s; }
+  .board-card-pdf .pdf-locate-ring { animation: none; }
 }

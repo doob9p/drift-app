@@ -45,6 +45,7 @@ import type {
   JournalCard,
   PdfCard,
   PdfCardNote,
+  PdfCardInk,
   TerminalCard,
 } from "./board-types.js";
 import type { WebCard } from "./board-types.js";
@@ -1207,6 +1208,14 @@ export function createBoardPane(
       </div>
       <div class="board-chrome" id="board-chrome">
         <div class="board-tools-hud" id="board-tools-hud" role="group" aria-label="Board tools">
+          <div class="board-cursor-wrap">
+            <button type="button" class="icon ghost" id="btn-board-cursor" title="${t("board.cursorTool")}" aria-label="${t("board.cursorTool")}" aria-haspopup="menu" aria-expanded="false"></button>
+            <div class="board-cursor-pop" id="board-cursor-pop" role="menu" hidden>
+              <button type="button" class="icon ghost" data-tool="hand" role="menuitemradio" title="${t("board.toolHand")}" aria-label="${t("board.toolHand")}">${icons.hand(14)}</button>
+              <button type="button" class="icon ghost" data-tool="select" role="menuitemradio" title="${t("board.toolSelect")}" aria-label="${t("board.toolSelect")}">${icons.pointer(14)}</button>
+            </div>
+          </div>
+          <span class="board-tools-sep" aria-hidden="true"></span>
           <div class="board-add-wrap">
             <button type="button" class="icon ghost" id="btn-board-add" title="${t("board.addWeb")}" aria-label="${t("board.addWeb")}" aria-haspopup="dialog" aria-expanded="false">${icons.plus(14)}</button>
             <form class="board-add-pop" id="board-add-pop" hidden>
@@ -1519,7 +1528,7 @@ export function createBoardPane(
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const kind = tool.startsWith("pdf_") ? "pdf" : tool.startsWith("web_") ? "web" : null;
     if (!kind) return;
-    const reverse = !/^(pdf_(annotate|goto|clear)|web_(open|click|type|key|scroll))$/.test(tool);
+    const reverse = !/^(pdf_(annotate|goto|locate|clear)|web_(open|click|type|key|scroll))$/.test(tool);
     let targets = cards.filter(
       (c) => c.kind === kind && !c.minimized && "sourceCardId" in c && c.sourceCardId === fromCardId
     );
@@ -3127,6 +3136,8 @@ export function createBoardPane(
     let originX = 0;
     let originY = 0;
     let lastCardX = 0;
+    /** Other selected cards dragged along: id → where each started. */
+    let along: Array<{ card: BoardCard; x: number; y: number }> = [];
 
     const onMove = (e: PointerEvent) => {
       if (!dragging) return;
@@ -3135,6 +3146,12 @@ export function createBoardPane(
       card.x = originX + (e.clientX - startX) / camera.zoom;
       card.y = originY + (e.clientY - startY) / camera.zoom;
       clampCardInWorld(card);
+      for (const o of along) {
+        o.card.x = o.x + (card.x - originX);
+        o.card.y = o.y + (card.y - originY);
+        clampCardInWorld(o.card);
+        layoutCard(o.card);
+      }
       if (isPtyExpanded(card)) {
         snow.shake(card.id, card.x - lastCardX);
         leaves.shake(card.id, card.x - lastCardX);
@@ -3161,6 +3178,27 @@ export function createBoardPane(
       if (spaceHeld || e.button === 1) return;
       const card = cards.find((c) => c.id === cardId);
       if (!card) return;
+      if (e.shiftKey && e.button === 0) {
+        // Shift+click on a header adds / removes the card from the selection.
+        const next = new Set(selectedIds);
+        if (next.has(cardId)) next.delete(cardId);
+        else next.add(cardId);
+        setSelection(next);
+        e.preventDefault();
+        return;
+      }
+      along = [];
+      if (selectedIds.has(cardId) && selectedIds.size > 1) {
+        for (const id of selectedIds) {
+          const other = cards.find((c) => c.id === id);
+          if (other && other.id !== cardId) {
+            along.push({ card: other, x: other.x, y: other.y });
+            cardEls.get(id)?.classList.remove("is-tiled");
+          }
+        }
+      } else if (selectedIds.size) {
+        setSelection(new Set());
+      }
       // Raise + focus immediately so a buried window comes forward on grab.
       if (card.kind === "terminal") {
         setFocus({ kind: "terminal", cardId: card.id, tabId: card.tabId });
@@ -5703,6 +5741,8 @@ export function createBoardPane(
         <div class="board-card-actions">
           <span class="pdf-page-ind" hidden></span>
           <button type="button" class="icon ghost pdf-side-toggle" title="${t("board.pdf.pages")}" aria-label="${t("board.pdf.pages")}" aria-pressed="false">${icons.panelLeft(12)}</button>
+          <button type="button" class="icon ghost pdf-list-toggle" title="${t("board.pdf.marksList")}" aria-label="${t("board.pdf.marksList")}" aria-pressed="false">${icons.list(12)}</button>
+          <button type="button" class="icon ghost pdf-draw-toggle" title="${t("board.pdf.draw")}" aria-label="${t("board.pdf.draw")}" aria-pressed="false">${icons.pencil(12)}</button>
           <button type="button" class="icon ghost pdf-search-toggle" title="${t("board.pdf.search")}" aria-label="${t("board.pdf.search")}">${icons.search(12)}</button>
           <button type="button" class="icon ghost pdf-zoom-out" title="${t("board.pdf.zoomOut")}" aria-label="${t("board.pdf.zoomOut")}">${icons.minus(12)}</button>
           <button type="button" class="ghost pdf-zoom-level" title="${t("board.pdf.fitWidth")}" aria-label="${t("board.pdf.fitWidth")}"></button>
@@ -5719,6 +5759,15 @@ export function createBoardPane(
         <button type="button" class="icon ghost pdf-search-next" aria-label="${t("board.pdf.searchNext")}">${icons.chevronDown(12)}</button>
         <button type="button" class="icon ghost pdf-search-close" aria-label="${t("board.close")}">×</button>
       </div>
+      <div class="pdf-tools" hidden>
+        <button type="button" class="icon ghost" data-tool="pen" title="${t("board.pdf.toolPen")}" aria-label="${t("board.pdf.toolPen")}">${icons.pencil(13)}</button>
+        <button type="button" class="icon ghost" data-tool="hl" title="${t("board.pdf.toolHl")}" aria-label="${t("board.pdf.toolHl")}">${icons.highlighter(13)}</button>
+        <button type="button" class="icon ghost" data-tool="memo" title="${t("board.pdf.toolMemo")}" aria-label="${t("board.pdf.toolMemo")}">${icons.stickyNote(13)}</button>
+        <button type="button" class="icon ghost" data-tool="eraser" title="${t("board.pdf.toolEraser")}" aria-label="${t("board.pdf.toolEraser")}">${icons.eraser(13)}</button>
+        <span class="pdf-tools-sp"></span>
+        <button type="button" class="icon ghost pdf-tools-undo" title="${t("board.pdf.inkUndo")}" aria-label="${t("board.pdf.inkUndo")}">${icons.undo(13)}</button>
+        <button type="button" class="icon ghost pdf-tools-clear" title="${t("board.pdf.inkClear")}" aria-label="${t("board.pdf.inkClear")}">${icons.trash(13)}</button>
+      </div>
       <div class="pdf-banner" hidden>
         <span class="pdf-banner-text"></span>
         <button type="button" class="ghost pdf-banner-clear">${t("board.pdf.clearMarks")}</button>
@@ -5728,11 +5777,13 @@ export function createBoardPane(
         <div class="board-card-body pdf-body">
           <p class="pdf-status">${t("board.artifactLoading")}</p>
         </div>
+        <div class="pdf-list" hidden></div>
       </div>
       <button type="button" class="pdf-quote-chip" hidden>${icons.bot(12)}<span>${t("board.pdf.quote")}</span></button>
       <div class="pdf-note-pop" hidden>
         <div class="pdf-note-pop-head"><span class="pdf-note-pop-meta"></span><button type="button" class="icon ghost pdf-note-pop-del" title="${t("board.pdf.deleteMark")}" aria-label="${t("board.pdf.deleteMark")}">${icons.trash(12)}</button></div>
         <div class="pdf-note-pop-text"></div>
+        <textarea class="pdf-note-pop-edit" rows="3" hidden spellcheck="false" placeholder="${t("board.pdf.memoPlaceholder")}"></textarea>
       </div>
       <div class="pdf-drop-hint" hidden>${t("board.pdf.dropCompare")}</div>
       ${CARD_RESIZE_EDGES_HTML}
@@ -5755,6 +5806,11 @@ export function createBoardPane(
     const bannerText = el.querySelector(".pdf-banner-text") as HTMLElement;
     const notePop = el.querySelector(".pdf-note-pop") as HTMLElement;
     const dropHint = el.querySelector(".pdf-drop-hint") as HTMLElement;
+    const listEl = el.querySelector(".pdf-list") as HTMLElement;
+    const listBtn = el.querySelector(".pdf-list-toggle") as HTMLButtonElement;
+    const drawBtn = el.querySelector(".pdf-draw-toggle") as HTMLButtonElement;
+    const toolsBar = el.querySelector(".pdf-tools") as HTMLElement;
+    const noteEdit = el.querySelector(".pdf-note-pop-edit") as HTMLTextAreaElement;
 
     let viewer: PdfViewer | null = null;
     let pendingQuote: PdfSelection | null = null;
@@ -5795,7 +5851,10 @@ export function createBoardPane(
           thumbObserver.unobserve(btn);
           const page = Number(btn.dataset.page);
           void viewer?.thumbnail(page, THUMB_W).then((canvas) => {
-            if (canvas) btn.querySelector(".pdf-thumb-img")?.replaceChildren(canvas);
+            if (!canvas) return;
+            const img = btn.querySelector(".pdf-thumb-img");
+            img?.querySelector("canvas")?.remove();
+            img?.prepend(canvas);
           });
         }
       },
@@ -5809,7 +5868,7 @@ export function createBoardPane(
         btn.type = "button";
         btn.className = "pdf-thumb";
         btn.dataset.page = String(p);
-        btn.innerHTML = `<span class="pdf-thumb-img"></span><span class="pdf-thumb-num">${p}</span><span class="pdf-thumb-badge" hidden></span>`;
+        btn.innerHTML = `<span class="pdf-thumb-img"><svg class="pdf-thumb-trace" viewBox="0 0 100 100" preserveAspectRatio="none"></svg></span><span class="pdf-thumb-num">${p}</span><span class="pdf-thumb-badge" hidden></span>`;
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
           const first = (card.notes ?? []).find((n) => n.page === p);
@@ -5844,9 +5903,31 @@ export function createBoardPane(
           badge.classList.add("is-pop");
         }
         badge.classList.toggle("is-claude", list.some((n) => n.source !== "diff"));
+        const strokes = (card.ink ?? []).filter((st) => st.page === p);
         btn.classList.toggle("has-notes", list.length > 0);
+        btn.classList.toggle("has-ink", strokes.length > 0);
         btn.classList.toggle("is-current", p === (card.page ?? 1));
-        btn.title = list.map((n) => n.note).join("\n");
+        btn.title = [...list.map((n) => n.note), ...(strokes.length ? [t("board.pdf.inkCount", { n: String(strokes.length) })] : [])].join("\n");
+        // Traces: what is marked / drawn on the page, in miniature.
+        const trace = btn.querySelector(".pdf-thumb-trace");
+        if (trace) {
+          const f = (v: number): string => (v * 100).toFixed(1);
+          let svg = "";
+          for (const st of strokes) {
+            svg += `<polyline class="is-${st.tool}" points="${st.pts.map(([x, y]) => `${f(x)},${f(y)}`).join(" ")}"/>`;
+          }
+          let pin = 0;
+          for (const n of list) {
+            if (n.source === "user" && n.box) {
+              svg += `<rect class="is-user" x="${f(n.box.x)}" y="${f(n.box.y)}" width="14" height="9"/>`;
+            } else if (n.box) {
+              svg += `<rect class="is-${n.source ?? "claude"}" x="${f(n.box.x)}" y="${f(n.box.y)}" width="${f(n.box.w)}" height="${f(n.box.h)}"/>`;
+            } else {
+              svg += `<circle class="is-${n.source ?? "claude"}" cx="92" cy="${8 + pin++ * 9}" r="3.2"/>`;
+            }
+          }
+          if (trace.innerHTML !== svg) trace.innerHTML = svg;
+        }
       }
     };
     const setSidebar = (open: boolean): void => {
@@ -5884,6 +5965,7 @@ export function createBoardPane(
       viewer?.setNotes(card.notes ?? []);
       syncThumbs();
       syncBanner();
+      renderList();
       markMinimapDirty();
       schedulePersist();
     };
@@ -5896,12 +5978,223 @@ export function createBoardPane(
     };
     el.querySelector(".pdf-banner-clear")!.addEventListener("click", (e) => {
       e.stopPropagation();
-      setNotes([]);
+      // The user's own memos stay; only marks from Claude / compare / sent go.
+      setNotes((card.notes ?? []).filter((n) => n.source === "user"));
     });
     let popNoteId: string | null = null;
     el.querySelector(".pdf-note-pop-del")!.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (popNoteId) setNotes((card.notes ?? []).filter((n) => n.id !== popNoteId));
+      const id = popNoteId;
+      popNoteId = null;
+      if (id) setNotes((card.notes ?? []).filter((n) => n.id !== id));
+      notePop.hidden = true;
+    });
+    const nextNoteId = (prefix: string): string => {
+      const max = (card.notes ?? []).reduce(
+        (m, n) => (n.id.startsWith(prefix) ? Math.max(m, Number(n.id.slice(prefix.length)) || 0) : m),
+        0
+      );
+      return `${prefix}${max + 1}`;
+    };
+
+    // ── Mark list (numbered, like the pins on the pages) ────────────
+    const sourceLabel = (src: PdfCardNote["source"]): string =>
+      src === "diff"
+        ? t("board.pdf.markDiff")
+        : src === "sent"
+          ? t("board.pdf.markSent")
+          : src === "user"
+            ? t("board.pdf.markMemo")
+            : "Claude";
+    function renderList(): void {
+      if (listEl.hidden) return;
+      const notes = [...(card.notes ?? [])].sort(
+        (a, b) => a.page - b.page || (a.box?.y ?? 0) - (b.box?.y ?? 0)
+      );
+      listEl.replaceChildren();
+      const head = document.createElement("div");
+      head.className = "pdf-list-head";
+      head.textContent = t("board.pdf.marksList");
+      listEl.append(head);
+      const strokes = card.ink ?? [];
+      if (!notes.length && !strokes.length) {
+        const empty = document.createElement("p");
+        empty.className = "pdf-list-empty";
+        empty.textContent = t("board.pdf.marksEmpty");
+        listEl.append(empty);
+        return;
+      }
+      let num = 0;
+      for (const n of notes) {
+        const li = document.createElement("div");
+        li.className = `pdf-list-item is-${n.source ?? "claude"}`;
+        li.dataset.noteId = n.id;
+        const badge = document.createElement("span");
+        badge.className = "pdf-list-num";
+        badge.textContent = n.source === "user" ? "" : String(++num);
+        if (n.source === "user") badge.innerHTML = icons.stickyNote(10);
+        const body = document.createElement("div");
+        body.className = "pdf-list-body";
+        const top = document.createElement("div");
+        top.className = "pdf-list-top";
+        const pill = document.createElement("span");
+        pill.className = `pdf-pill is-${n.source ?? "claude"}`;
+        pill.textContent = sourceLabel(n.source);
+        const pg = document.createElement("span");
+        pg.className = "pdf-list-page";
+        pg.textContent = `p.${n.page}`;
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "icon ghost pdf-list-del";
+        del.title = t("board.pdf.deleteMark");
+        del.setAttribute("aria-label", t("board.pdf.deleteMark"));
+        del.textContent = "×";
+        top.append(pill, pg, del);
+        const text = document.createElement("div");
+        text.className = "pdf-list-text";
+        text.textContent = n.note || t("board.pdf.memoEmpty");
+        body.append(top, text);
+        li.append(badge, body);
+        li.addEventListener("mouseenter", () => viewer?.litNote(n.id));
+        li.addEventListener("mouseleave", () => viewer?.litNote(null));
+        li.addEventListener("click", (e) => {
+          e.stopPropagation();
+          viewer?.focusNote(n.id);
+        });
+        del.addEventListener("click", (e) => {
+          e.stopPropagation();
+          setNotes((card.notes ?? []).filter((x) => x.id !== n.id));
+        });
+        listEl.append(li);
+      }
+      const inkPages = new Map<number, number>();
+      for (const st of strokes) inkPages.set(st.page, (inkPages.get(st.page) ?? 0) + 1);
+      for (const [page, count] of [...inkPages].sort((a, b) => a[0] - b[0])) {
+        const li = document.createElement("div");
+        li.className = "pdf-list-item is-ink";
+        li.innerHTML = `<span class="pdf-list-num">${icons.pencil(10)}</span><div class="pdf-list-body"><div class="pdf-list-top"><span class="pdf-pill is-user"></span><span class="pdf-list-page"></span></div><div class="pdf-list-text"></div></div>`;
+        (li.querySelector(".pdf-pill") as HTMLElement).textContent = t("board.pdf.markInk");
+        (li.querySelector(".pdf-list-page") as HTMLElement).textContent = `p.${page}`;
+        (li.querySelector(".pdf-list-text") as HTMLElement).textContent = t("board.pdf.inkCount", { n: String(count) });
+        li.addEventListener("click", (e) => {
+          e.stopPropagation();
+          viewer?.goToPage(page);
+        });
+        listEl.append(li);
+      }
+    }
+    const setList = (open: boolean): void => {
+      card.marksList = open ? true : undefined;
+      listEl.hidden = !open;
+      listBtn.classList.toggle("is-active", open);
+      listBtn.setAttribute("aria-pressed", open ? "true" : "false");
+      renderList();
+      schedulePersist();
+    };
+    listBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setList(listEl.hidden);
+    });
+    const hoverList = (id: string | null): void => {
+      listEl.querySelectorAll(".is-lit").forEach((x) => x.classList.remove("is-lit"));
+      if (id) {
+        const li = listEl.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(id)}"]`);
+        li?.classList.add("is-lit");
+        li?.scrollIntoView({ block: "nearest" });
+      }
+    };
+
+    // ── Note popover (read, or edit a memo) ─────────────────────────
+    const closeNotePop = (): void => {
+      if (!notePop.hidden && popNoteId) {
+        const n = (card.notes ?? []).find((x) => x.id === popNoteId);
+        // An empty memo isn't kept.
+        if (n?.source === "user" && !n.note.trim()) {
+          popNoteId = null;
+          setNotes((card.notes ?? []).filter((x) => x.id !== n.id));
+        }
+      }
+      notePop.hidden = true;
+    };
+    const openNotePop = (id: string, rect: DOMRect): void => {
+      const note = (card.notes ?? []).find((n) => n.id === id);
+      if (!note) return;
+      popNoteId = id;
+      quoteChip.hidden = true;
+      (notePop.querySelector(".pdf-note-pop-meta") as HTMLElement).textContent =
+        `p.${note.page} · ${sourceLabel(note.source)}`;
+      const textEl = notePop.querySelector(".pdf-note-pop-text") as HTMLElement;
+      const editable = note.source === "user";
+      textEl.hidden = editable;
+      noteEdit.hidden = !editable;
+      textEl.textContent = note.note;
+      noteEdit.value = note.note;
+      placeUnder(notePop, rect, 260);
+      notePop.hidden = false;
+      if (editable) setTimeout(() => noteEdit.focus(), 0);
+    };
+    noteEdit.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
+        e.preventDefault();
+        closeNotePop();
+        el.focus({ preventScroll: true });
+      }
+    });
+    noteEdit.addEventListener("input", () => {
+      const n = (card.notes ?? []).find((x) => x.id === popNoteId);
+      if (!n) return;
+      n.note = noteEdit.value;
+      applyNotes();
+    });
+
+    // ── Drawing tools ───────────────────────────────────────────────
+    let tool: "pen" | "hl" | "eraser" | "memo" | null = null;
+    const setTool = (next: typeof tool): void => {
+      tool = next;
+      viewer?.setTool(next);
+      for (const b of toolsBar.querySelectorAll<HTMLElement>("[data-tool]")) {
+        b.classList.toggle("is-active", b.dataset.tool === next);
+      }
+      el.classList.toggle("is-inking", !!next);
+      if (next) {
+        quoteChip.hidden = true;
+        pendingQuote = null;
+      }
+    };
+    const setToolsOpen = (open: boolean): void => {
+      toolsBar.hidden = !open;
+      drawBtn.classList.toggle("is-active", open);
+      drawBtn.setAttribute("aria-pressed", open ? "true" : "false");
+      if (open) setTool(tool ?? "pen");
+      else setTool(null);
+    };
+    drawBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setToolsOpen(toolsBar.hidden);
+    });
+    for (const b of toolsBar.querySelectorAll<HTMLElement>("[data-tool]")) {
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const next = b.dataset.tool as typeof tool;
+        setTool(tool === next ? null : next);
+      });
+    }
+    const setInk = (ink: PdfCardInk[]): void => {
+      card.ink = ink.length ? ink : undefined;
+      viewer?.setInk(ink);
+      syncThumbs();
+      renderList();
+      markMinimapDirty();
+      schedulePersist();
+    };
+    toolsBar.querySelector(".pdf-tools-undo")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setInk((card.ink ?? []).slice(0, -1));
+    });
+    toolsBar.querySelector(".pdf-tools-clear")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setInk([]);
     });
 
     // ── Search ─────────────────────────────────────────────────────
@@ -6112,8 +6405,11 @@ export function createBoardPane(
           total = n;
           showZoom();
           viewer?.setNotes(card.notes ?? []);
+          viewer?.setInk(card.ink ?? []);
           syncBanner();
           if (card.sidebar !== false) setSidebar(true);
+          if (card.marksList) setList(true);
+          syncThumbs();
         },
         onPage: (page, all) => {
           pageInd.hidden = false;
@@ -6145,16 +6441,22 @@ export function createBoardPane(
           placeUnder(quoteChip, rect, 110);
           quoteChip.hidden = false;
         },
-        onNoteClick: (id, rect) => {
-          const note = (card.notes ?? []).find((n) => n.id === id);
-          if (!note) return;
-          popNoteId = id;
-          quoteChip.hidden = true;
-          (notePop.querySelector(".pdf-note-pop-meta") as HTMLElement).textContent =
-            `p.${note.page} · ${note.source === "diff" ? t("board.pdf.markDiff") : "Claude"}`;
-          (notePop.querySelector(".pdf-note-pop-text") as HTMLElement).textContent = note.note;
-          placeUnder(notePop, rect, 260);
-          notePop.hidden = false;
+        onNoteClick: (id, rect) => openNotePop(id, rect),
+        onNoteHover: hoverList,
+        onInk: (ink) => {
+          card.ink = ink.length ? ink : undefined;
+          syncThumbs();
+          renderList();
+          markMinimapDirty();
+          schedulePersist();
+        },
+        onMemo: (page, x, y) => {
+          const id = nextNoteId("m");
+          const box = { x: Math.min(0.92, x), y: Math.min(0.96, y), w: 0.05, h: 0.03 };
+          setNotes([...(card.notes ?? []), { id, page, note: "", box, source: "user" }]);
+          setTool(null);
+          const pin = body.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(id)}"]`);
+          if (pin) openNotePop(id, pin.getBoundingClientRect());
         },
         onError: (message) => {
           const msg =
@@ -6177,7 +6479,7 @@ export function createBoardPane(
       setFocus({ kind: "pdf", cardId: card.id });
       const target = e.target as HTMLElement;
       if (!target.closest(".pdf-quote-chip")) quoteChip.hidden = true;
-      if (!target.closest(".pdf-note-pop, .pdf-note-box, .pdf-note-pin")) notePop.hidden = true;
+      if (!target.closest(".pdf-note-pop, .pdf-note-box, .pdf-note-pin, .pdf-note-memo")) closeNotePop();
     });
     const stepZoom = (dir: 1 | -1): void => {
       if (!viewer) return;
@@ -6210,6 +6512,10 @@ export function createBoardPane(
     el.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && !searchBar.hidden) {
         closeSearch();
+        return;
+      }
+      if (e.key === "Escape" && tool) {
+        setTool(null);
         return;
       }
       // Plain keys page through the PDF (not while typing in the search box).
@@ -6269,7 +6575,21 @@ export function createBoardPane(
       if (entry && quote) entry.shared = quote;
       hideQuote();
       window.getSelection()?.removeAllRanges();
-      if (quote) handlers.onPdfAsk?.(card.id, quote);
+      if (quote) {
+        // Leave a numbered mark where it came from, listed on the right.
+        const text = quote.text ? quote.text.slice(0, 200) : t("board.pdf.sentArea");
+        const dup = (card.notes ?? []).some(
+          (n) => n.source === "sent" && n.page === quote.page && n.note === text
+        );
+        if (!dup) {
+          setNotes([
+            ...(card.notes ?? []),
+            { id: nextNoteId("s"), page: quote.page, note: text, box: quote.box, source: "sent" },
+          ]);
+        }
+        if (listEl.hidden) setList(true);
+        handlers.onPdfAsk?.(card.id, quote);
+      }
     });
 
     // Click: talk about this PDF. Drag onto a Claude card: link + reference.
@@ -6742,6 +7062,122 @@ export function createBoardPane(
     return { x, y };
   }
 
+  // ── Cursor tool + multi-select ─────────────────────────────────
+  let cursorTool: "hand" | "select" = "hand";
+  const selectedIds = new Set<string>();
+  const cursorBtn = root.querySelector("#btn-board-cursor") as HTMLButtonElement;
+  const cursorPop = root.querySelector("#board-cursor-pop") as HTMLElement;
+  const selBar = document.createElement("div");
+  selBar.className = "board-sel-bar";
+  selBar.hidden = true;
+  selBar.innerHTML = `<span class="board-sel-count"></span><button type="button" class="icon ghost" title="${t("board.selectClear")}" aria-label="${t("board.selectClear")}">×</button>`;
+  viewport.append(selBar);
+
+  function syncCursorUi(): void {
+    cursorBtn.innerHTML = `${cursorTool === "hand" ? icons.hand(14) : icons.pointer(14)}<span class="board-cursor-caret"></span>`;
+    viewport.classList.toggle("is-tool-select", cursorTool === "select");
+    for (const b of cursorPop.querySelectorAll<HTMLElement>("[data-tool]")) {
+      const on = b.dataset.tool === cursorTool;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-checked", on ? "true" : "false");
+    }
+  }
+  function setCursorTool(next: "hand" | "select"): void {
+    cursorTool = next;
+    setCursorPopOpen(false);
+    syncCursorUi();
+  }
+  function setCursorPopOpen(open: boolean): void {
+    cursorPop.hidden = !open;
+    cursorBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  cursorBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setCursorPopOpen(cursorPop.hidden);
+  });
+  for (const b of cursorPop.querySelectorAll<HTMLElement>("[data-tool]")) {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setCursorTool(b.dataset.tool === "select" ? "select" : "hand");
+    });
+  }
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (!cursorPop.hidden && !(e.target as HTMLElement).closest(".board-cursor-wrap")) {
+        setCursorPopOpen(false);
+      }
+    },
+    true
+  );
+  syncCursorUi();
+
+  function setSelection(next: Set<string>): void {
+    selectedIds.clear();
+    for (const id of next) if (cards.some((c) => c.id === id)) selectedIds.add(id);
+    for (const [id, el] of cardEls) el.classList.toggle("is-selected", selectedIds.has(id));
+    selBar.hidden = selectedIds.size === 0;
+    (selBar.querySelector(".board-sel-count") as HTMLElement).textContent = t(
+      "board.selectedCount",
+      { n: String(selectedIds.size) }
+    );
+  }
+  selBar.querySelector("button")!.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setSelection(new Set());
+  });
+
+  /** Drag a box on empty board: every card it touches becomes selected. */
+  function startMarquee(e: PointerEvent): void {
+    const rect = viewport.getBoundingClientRect();
+    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+    const base = additive ? new Set(selectedIds) : new Set<string>();
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    let box: HTMLElement | null = null;
+    let moved = false;
+    const toWorld = (cx: number, cy: number) => ({
+      x: (cx - rect.left - camera.x) / camera.zoom,
+      y: (cy - rect.top - camera.y) / camera.zoom,
+    });
+    const onMove = (ev: PointerEvent): void => {
+      if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
+      moved = true;
+      if (!box) {
+        box = document.createElement("div");
+        box.className = "board-marquee";
+        viewport.append(box);
+      }
+      const l = Math.min(x0, ev.clientX);
+      const tp = Math.min(y0, ev.clientY);
+      const w = Math.abs(ev.clientX - x0);
+      const h = Math.abs(ev.clientY - y0);
+      Object.assign(box.style, {
+        left: `${l - rect.left}px`,
+        top: `${tp - rect.top}px`,
+        width: `${w}px`,
+        height: `${h}px`,
+      });
+      const a = toWorld(l, tp);
+      const b = toWorld(l + w, tp + h);
+      const next = new Set(base);
+      for (const c of cards) {
+        const size = cardSize(c);
+        if (c.x < b.x && c.x + size.w > a.x && c.y < b.y && c.y + size.h > a.y) next.add(c.id);
+      }
+      setSelection(next);
+    };
+    const onUp = (): void => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      box?.remove();
+      if (!moved && !additive) setSelection(new Set());
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    e.preventDefault();
+  }
+
   function startPan(e: PointerEvent): void {
     if (viewLocked) return;
     panning = true;
@@ -6773,8 +7209,24 @@ export function createBoardPane(
     "pointerdown",
     (e) => {
       const target = e.target as HTMLElement;
-      if (target.closest(".board-chrome")) return;
-      const overCard = Boolean(target.closest(".board-card"));
+      if (target.closest(".board-chrome, .board-sel-bar")) return;
+      const cardHit = target.closest(".board-card") as HTMLElement | null;
+      const overCard = Boolean(cardHit);
+      // Selected cards stay selected only while you work with them.
+      if (e.button === 0 && cardHit && !e.shiftKey && selectedIds.size) {
+        if (!selectedIds.has(cardHit.dataset.cardId ?? "")) setSelection(new Set());
+      }
+      if (
+        e.button === 0 &&
+        !overCard &&
+        !spaceHeld &&
+        (cursorTool === "select" || e.shiftKey)
+      ) {
+        if (!(e.shiftKey || e.metaKey || e.ctrlKey)) setFocus(null);
+        startMarquee(e);
+        e.stopPropagation();
+        return;
+      }
       if (viewLocked) {
         if (e.button === 0 && !overCard) setFocus(null);
         return;
@@ -6920,6 +7372,19 @@ export function createBoardPane(
     }
 
     if (isTypingTarget(e.target)) return;
+
+    if (e.key === "Escape" && selectedIds.size && !e.metaKey && !e.ctrlKey) {
+      setSelection(new Set());
+      return;
+    }
+    if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.repeat) {
+      const k = e.key.toLowerCase();
+      if (k === "h" || k === "v") {
+        e.preventDefault();
+        setCursorTool(k === "h" ? "hand" : "select");
+        return;
+      }
+    }
 
     if (e.code === "Space" && !e.repeat) {
       if (viewLocked) return;
@@ -7787,7 +8252,7 @@ export function createBoardPane(
       const total = live.viewer.getTotal();
       const notes = target.notes ?? [];
       const fmtNote = (n: PdfCardNote): string =>
-        `- ${n.id} page ${n.page} [${n.source === "diff" ? "diff" : "note"}]: ${n.note}${n.box ? ` (box ${n.box.x.toFixed(3)},${n.box.y.toFixed(3)},${n.box.w.toFixed(3)},${n.box.h.toFixed(3)})` : ""}`;
+        `- ${n.id} page ${n.page} [${n.source === "diff" ? "diff" : n.source === "sent" ? "sent by the user to you" : n.source === "user" ? "user memo" : "note"}]: ${n.note}${n.box ? ` (box ${n.box.x.toFixed(3)},${n.box.y.toFixed(3)},${n.box.w.toFixed(3)},${n.box.h.toFixed(3)})` : ""}`;
       const clampPage = (v: unknown): number | null => {
         const n = Math.round(Number(v));
         return Number.isFinite(n) && n >= 1 && n <= total ? n : null;
@@ -7816,6 +8281,14 @@ export function createBoardPane(
         }
         const pageNotes = notes.filter((n) => n.page === page);
         if (pageNotes.length) lines.push("", `Marks on page ${page}:`, ...pageNotes.map(fmtNote));
+        const strokes = target.ink ?? [];
+        if (strokes.length) {
+          const per = new Map<number, number>();
+          for (const st of strokes) per.set(st.page, (per.get(st.page) ?? 0) + 1);
+          lines.push(
+            `The user drew on the pages (pen / highlighter strokes): ${[...per].map(([p, c]) => `p.${p}×${c}`).join(", ")}. The page image shows those drawings in red / yellow.`
+          );
+        }
         if (notes.length > pageNotes.length) {
           const counts = new Map<number, number>();
           for (const n of notes) counts.set(n.page, (counts.get(n.page) ?? 0) + 1);
@@ -7844,7 +8317,7 @@ export function createBoardPane(
         const items = Array.isArray(args.notes) ? args.notes : [];
         if (!items.length) return { error: "notes must be a non-empty array of {page, note, box?, id?}" };
         let next: PdfCardNote[] = args.replace === true
-          ? notes.filter((n) => n.source === "diff")
+          ? notes.filter((n) => n.source !== "claude")
           : [...notes];
         const done: string[] = [];
         let seq = next.reduce((m, n) => Math.max(m, Number(n.id.replace(/\D/g, "")) || 0), 0);
@@ -7879,9 +8352,40 @@ export function createBoardPane(
         return { text: `Marked ${done.length} notes on "${target.title}": ${done.join(", ")}. The user sees them in the page list and on the pages.` };
       }
 
+      if (op === "locate") {
+        const page = clampPage(args.page);
+        if (page == null) return { error: `page must be 1–${total}` };
+        const quote = typeof args.quote === "string" ? args.quote.trim() : "";
+        const b = args.box as Record<string, unknown> | undefined;
+        const box =
+          b && [b.x, b.y, b.w, b.h].every((v) => typeof v === "number")
+            ? {
+                x: Math.min(1, Math.max(0, b.x as number)),
+                y: Math.min(1, Math.max(0, b.y as number)),
+                w: Math.min(1, Math.max(0.005, b.w as number)),
+                h: Math.min(1, Math.max(0.005, b.h as number)),
+              }
+            : undefined;
+        if (!quote && !box) return { error: "pass quote (exact words from the passage) or box" };
+        const label = typeof args.label === "string" ? args.label.trim().slice(0, 60) : "";
+        const r = await live.viewer.locate(page, { quote, box, label: label || t("board.pdf.locateHere") });
+        if (!r.found || !r.box) {
+          return {
+            error: `Could not find that text on page ${page}. Read the page with pdf_view (page ${page}), copy the passage exactly, or pass box.`,
+          };
+        }
+        const from = Math.round((r.box.y + r.box.h / 2) * 100);
+        return { text: `Marked it on page ${page} of "${target.title}", about ${from}% from the top. The user sees an animated marker there.` };
+      }
+
       if (op === "clear") {
+        live.viewer.clearLocate();
         const which = typeof args.source === "string" ? args.source : "all";
-        const keep = which === "all" ? [] : notes.filter((n) => (which === "diff" ? n.source !== "diff" : n.source === "diff"));
+        // The user's own memos and what they sent stay unless the user deletes them.
+        const keep =
+          which === "all"
+            ? notes.filter((n) => n.source === "user" || n.source === "sent")
+            : notes.filter((n) => (which === "diff" ? n.source !== "diff" : n.source !== "claude"));
         hooks.setNotes(keep);
         return { text: `Cleared ${notes.length - keep.length} marks.` };
       }
@@ -8494,6 +8998,9 @@ export function createBoardPane(
       }
       cards = cards.filter((c) => !removeIds.includes(c.id));
       for (const id of removeIds) removeCardEl(id);
+      if (removeIds.some((id) => selectedIds.has(id))) {
+        setSelection(new Set([...selectedIds].filter((id) => !removeIds.includes(id))));
+      }
       for (const id of removeIds) {
         claudeEditedFiles.delete(id);
         for (const peerId of editTracker.forget(id)) {

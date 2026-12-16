@@ -8,7 +8,7 @@ describe("Drift MCP server script", () => {
   });
 
   it("lists the pdf_* tools and routes them to the board", () => {
-    for (const name of ["pdf_view", "pdf_annotate", "pdf_goto", "pdf_clear", "pdf_compare"]) {
+    for (const name of ["pdf_view", "pdf_annotate", "pdf_goto", "pdf_locate", "pdf_clear", "pdf_compare"]) {
       expect(MCP_SESSIONS_SOURCE).toContain(`name: "${name}"`);
     }
     expect(MCP_SESSIONS_SOURCE).toContain('params.name.startsWith("pdf_")');

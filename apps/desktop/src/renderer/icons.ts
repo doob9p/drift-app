@@ -80,6 +80,12 @@ import {
   Inbox,
   Layers,
   Send,
+  Highlighter,
+  Hand,
+  MousePointer2,
+  Eraser,
+  Undo2,
+  List,
 } from "lucide";
 
 type IconOpts = {
@@ -155,6 +161,12 @@ export const icons = {
   restartChat: (size = 16) => lucideSvg(RotateCcw, { size }),
   panelLeft: (size = 16) => lucideSvg(PanelLeft, { size }),
   panelRight: (size = 16) => lucideSvg(PanelRight, { size }),
+  hand: (size = 14) => lucideSvg(Hand, { size }),
+  pointer: (size = 14) => lucideSvg(MousePointer2, { size }),
+  highlighter: (size = 14) => lucideSvg(Highlighter, { size }),
+  eraser: (size = 14) => lucideSvg(Eraser, { size }),
+  undo: (size = 14) => lucideSvg(Undo2, { size }),
+  list: (size = 14) => lucideSvg(List, { size }),
   save: (size = 14) => lucideSvg(Save, { size }),
   close: (size = 14) => lucideSvg(X, { size, strokeWidth: 2 }),
   inbox: (size = 16) => lucideSvg(Inbox, { size }),

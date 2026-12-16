@@ -200,6 +200,10 @@ export type PdfCard = BoardCardBase & {
   sidebar?: boolean;
   /** Marks on pages: version-diff boxes and Claude's notes. */
   notes?: PdfCardNote[];
+  /** Freehand strokes the user drew on pages. */
+  ink?: PdfCardInk[];
+  /** Mark list on the right; closed unless true. */
+  marksList?: boolean;
   /** Previous version this PDF was last compared with. */
   comparedWith?: string;
 };
@@ -210,7 +214,16 @@ export type PdfCardNote = {
   note: string;
   /** Page fractions (0–1), origin top-left. */
   box?: { x: number; y: number; w: number; h: number };
-  source?: "diff" | "claude";
+  /** diff = version compare; claude = Claude's note; sent = sent to Claude; user = the user's memo. */
+  source?: "diff" | "claude" | "sent" | "user";
+};
+
+export type PdfCardInk = {
+  id: string;
+  page: number;
+  tool: "pen" | "hl";
+  /** Points in page fractions (0–1), origin top-left. */
+  pts: Array<[number, number]>;
 };
 
 export type BoardCard =
