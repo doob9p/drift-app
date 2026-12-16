@@ -112,6 +112,8 @@ export type BoardPaneHandlers = {
   /** Remove any card by id (web cards). */
   onCloseCard: (cardId: string) => void;
   onLayoutChange: () => void;
+  /** A card's unseen (needs-attention) glow turned on or off. */
+  onUnseenChange?: () => void;
   onCloseTerminal: (tabId: string) => void;
   onCloseFlow: (cardId: string) => void;
   onCloseFlowInspect: (cardId: string) => void;
@@ -488,6 +490,8 @@ export type BoardPane = {
   pulseAiActivity: (fromCardId: string, tool: string, hint?: string) => void;
   surface: HTMLElement;
   getCards: () => BoardCard[];
+  /** True while the card's finished-glow is on, i.e. the user hasn't looked at it yet. */
+  isUnseenDone: (cardId: string) => boolean;
   getFocus: () => BoardFocus;
   setFocus: (focus: BoardFocus) => void;
   upsertTerminal: (input: {
@@ -2981,6 +2985,7 @@ export function createBoardPane(
       node.classList.remove(...UNSEEN);
       if (status) node.classList.add(`is-unseen-${status}`);
     }
+    handlers.onUnseenChange?.();
   }
 
   function clearUnseen(el: HTMLElement): void {
@@ -5943,6 +5948,12 @@ export function createBoardPane(
       for (const r of card.refs ?? []) {
         refsByPage.set(r.page, [...(refsByPage.get(r.page) ?? []), r]);
       }
+      // Same numbering as the marks list: Claude notes, ordered by page then position.
+      const numById = new Map<string, number>();
+      let seq = 0;
+      for (const n of [...(card.notes ?? [])].sort((a, b) => a.page - b.page || (a.box?.y ?? 0) - (b.box?.y ?? 0))) {
+        if (n.source !== "user") numById.set(n.id, ++seq);
+      }
       let popped = 0;
       for (const btn of side.querySelectorAll<HTMLElement>(".pdf-thumb")) {
         const p = Number(btn.dataset.page);
@@ -5950,9 +5961,11 @@ export function createBoardPane(
         const refsHere = refsByPage.get(p) ?? [];
         const count = list.length + refsHere.length;
         const badge = btn.querySelector(".pdf-thumb-badge") as HTMLElement;
-        const fresh = count > 0 && (badge.hidden || badge.textContent !== String(count));
+        const nums = list.map((n) => numById.get(n.id)).filter((x): x is number => x !== undefined);
+        const label = nums.length && !refsHere.length ? (nums.length === 1 ? String(nums[0]) : `${Math.min(...nums)}–${Math.max(...nums)}`) : String(count);
+        const fresh = count > 0 && (badge.hidden || badge.textContent !== label);
         badge.hidden = !count;
-        badge.textContent = String(count);
+        badge.textContent = label;
         if (fresh && thumbsSeen) {
           // Badges light up one after another, top to bottom.
           badge.style.animationDelay = `${Math.min(popped++ * 0.12, 1.5)}s`;
@@ -7983,6 +7996,7 @@ export function createBoardPane(
     root,
     surface,
     getCards: () => cards,
+    isUnseenDone: (cardId) => !!cardEls.get(cardId)?.classList.contains("is-unseen-done"),
     getFocus: () => focus,
     setFocus,
     upsertTerminal({

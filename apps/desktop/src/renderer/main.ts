@@ -1653,7 +1653,8 @@ const stripCrew = mountCrew(els.stripCrew, {
       .map((c) => ({
         id: c.id,
         title: c.title || basenamePath(c.cwd) || "Claude",
-        status: crewStateOf(c.agentStatus),
+        // A finished session keeps cheering until the user looks at it.
+        status: c.agentStatus === "done" && !board.isUnseenDone(c.id) ? "idle" : crewStateOf(c.agentStatus),
       })),
   onSelect: (id) => {
     if (activeNav !== "sessions") setNav("sessions");
@@ -2918,6 +2919,7 @@ board = createBoardPane(els.boardStage, {
     scheduleBoardSave();
     stripCrew.refresh();
   },
+  onUnseenChange: () => stripCrew.refresh(),
 });
 
 let projectsRail: ProjectsRailController | null = null;

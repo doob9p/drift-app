@@ -180,8 +180,6 @@ export const crewSvg = (kind: string, state: CrewState, pi = 0): string => `<svg
 
 const LOOKS_KEY = "drift.crew.looks";
 const MAX_SHOWN = 8;
-/** A finished session settles back to "idle" after this long. */
-const DONE_SETTLE_MS = 10_000;
 
 type Look = { kind: number; pal: number };
 
@@ -245,13 +243,11 @@ export function mountCrew(
     moreLabel: (n: number) => string;
   }
 ): { refresh: () => void } {
-  const doneSince = new Map<string, number>();
   const buttons = new Map<string, HTMLButtonElement>();
   const looksShown = new Map<string, string>();
   const more = document.createElement("span");
   more.className = "crew-more";
   more.hidden = true;
-  let timer: number | undefined;
 
   el.addEventListener("click", (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-crew-id]");
@@ -259,26 +255,8 @@ export function mountCrew(
   });
 
   function refresh(): void {
-    if (timer != null) window.clearTimeout(timer);
-    timer = undefined;
     const sessions = opts.getSessions();
-    const now = Date.now();
-    let nextSettle = Infinity;
-    const eff = sessions.map((s) => {
-      if (s.status !== "done") {
-        doneSince.delete(s.id);
-        return s;
-      }
-      const since = doneSince.get(s.id) ?? now;
-      doneSince.set(s.id, since);
-      const left = since + DONE_SETTLE_MS - now;
-      if (left > 0) {
-        nextSettle = Math.min(nextSettle, left);
-        return s;
-      }
-      return { ...s, status: "idle" as CrewState };
-    });
-    if (nextSettle < Infinity) timer = window.setTimeout(refresh, nextSettle + 20);
+    const eff = sessions;
 
     const looks = assignLooks(eff.map((s) => s.id));
     const shown = eff.slice(0, MAX_SHOWN);
