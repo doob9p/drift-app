@@ -1,3 +1,4 @@
+import { savePdfMarks, loadPdfMarks } from "./pdf-marks-store";
 import type { BoardSizeId } from "@drift/core";
 import { icons } from "./icons.js";
 import { t } from "./i18n.js";
@@ -955,6 +956,47 @@ type MapFrame = {
   ox: number;
   oy: number;
 };
+
+/** Lightweight note formatting: a leading [tag] becomes a heading, "- " / "· " lines become a list. */
+function renderRichNote(el: HTMLElement, text: string): void {
+  el.replaceChildren();
+  let list: HTMLUListElement | null = null;
+  let first = true;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) {
+      list = null;
+      continue;
+    }
+    const bullet = /^[-·•*]\s+(.*)$/.exec(line);
+    if (bullet) {
+      if (!list) {
+        list = document.createElement("ul");
+        list.className = "pdf-rich-list";
+        el.append(list);
+      }
+      const li = document.createElement("li");
+      li.textContent = bullet[1];
+      list.append(li);
+      first = false;
+      continue;
+    }
+    list = null;
+    const p = document.createElement("p");
+    const tag = first ? /^\[([^\]]{1,40})\]\s*(.*)$/.exec(line) : null;
+    if (tag) {
+      const b = document.createElement("strong");
+      b.className = "pdf-rich-tag";
+      b.textContent = tag[1];
+      p.append(b);
+      if (tag[2]) p.append(document.createTextNode(tag[2]));
+    } else {
+      p.textContent = line;
+    }
+    el.append(p);
+    first = false;
+  }
+}
 
 function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));
@@ -6033,7 +6075,13 @@ export function createBoardPane(
         : t("board.pdf.bannerNotes", { n: String(notes.length), pages: String(pages) });
       banner.hidden = false;
     };
+    /** Content fingerprint of the loaded PDF; marks are kept per path + fingerprint. */
+    let pdfFp: string | null = null;
+    const persistMarks = (): void => {
+      if (pdfFp) savePdfMarks(card.path, pdfFp, { notes: card.notes, ink: card.ink, refs: card.refs });
+    };
     const applyNotes = (): void => {
+      persistMarks();
       viewer?.setNotes(card.notes ?? []);
       syncThumbs();
       syncBanner();
@@ -6178,7 +6226,7 @@ export function createBoardPane(
           if (open && r.detail) {
             const d = document.createElement("div");
             d.className = "pdf-ref-detail";
-            d.textContent = r.detail;
+            renderRichNote(d, r.detail);
             li.append(d);
           }
           li.addEventListener("click", (e) => {
@@ -6287,6 +6335,7 @@ export function createBoardPane(
     };
     const setRefs = (refs: PdfCardRef[]): void => {
       card.refs = refs.length ? refs : undefined;
+      persistMarks();
       if (activeRefId && !refs.some((r) => r.id === activeRefId)) activeRefId = null;
       if (refs.length && listEl.hidden) setList(true);
       else renderList();
@@ -6345,9 +6394,9 @@ export function createBoardPane(
       const editable = note.source === "user";
       textEl.hidden = editable;
       noteEdit.hidden = !editable;
-      textEl.textContent = note.note;
+      renderRichNote(textEl, note.note);
       noteEdit.value = note.note;
-      placeUnder(notePop, rect, 260);
+      placeUnder(notePop, rect, 320);
       notePop.hidden = false;
       if (editable) setTimeout(() => noteEdit.focus(), 0);
     };
@@ -6400,6 +6449,7 @@ export function createBoardPane(
     }
     const setInk = (ink: PdfCardInk[]): void => {
       card.ink = ink.length ? ink : undefined;
+      persistMarks();
       viewer?.setInk(ink);
       syncThumbs();
       renderList();
@@ -6622,6 +6672,20 @@ export function createBoardPane(
         onReady: (n) => {
           total = n;
           showZoom();
+          pdfFp = viewer?.getDocument()?.fingerprints?.[0] ?? null;
+          // A card opened fresh gets back the marks kept for this file.
+          if (pdfFp && !card.notes?.length && !card.ink?.length && !card.refs?.length) {
+            const saved = loadPdfMarks(card.path, pdfFp);
+            if (saved) {
+              card.notes = saved.notes?.length ? saved.notes : undefined;
+              card.ink = saved.ink?.length ? saved.ink : undefined;
+              card.refs = saved.refs?.length ? saved.refs : undefined;
+              if (card.notes || card.ink || card.refs) card.marksList = true;
+              schedulePersist();
+            }
+          } else {
+            persistMarks();
+          }
           viewer?.setNotes(card.notes ?? []);
           viewer?.setInk(card.ink ?? []);
           syncBanner();

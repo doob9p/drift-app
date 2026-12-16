@@ -12056,8 +12056,8 @@ button.git-session:hover {
 .board-card-pdf .pdf-note-pop {
   position: absolute;
   z-index: 7;
-  width: 260px;
-  max-height: 220px;
+  width: 320px;
+  max-height: 300px;
   overflow: auto;
   padding: 8px 10px;
   border: 1px solid var(--border);
@@ -12082,6 +12082,32 @@ button.git-session:hover {
 }
 .board-card-pdf .pdf-note-pop-text {
   white-space: pre-wrap;
+}
+.board-card-pdf .pdf-note-pop-text:not([hidden]),
+.board-card-pdf .pdf-ref-detail {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.board-card-pdf .pdf-note-pop-text p,
+.board-card-pdf .pdf-ref-detail p {
+  margin: 0 0 5px;
+}
+.board-card-pdf .pdf-rich-tag {
+  display: block;
+  margin-bottom: 1px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.board-card-pdf .pdf-rich-list {
+  margin: 0 0 5px;
+  padding-left: 14px;
+}
+.board-card-pdf .pdf-rich-list li {
+  margin: 0 0 3px;
+}
+.board-card-pdf .pdf-note-pop-text > :last-child,
+.board-card-pdf .pdf-ref-detail > :last-child {
+  margin-bottom: 0;
 }
 .board-card-pdf .pdf-drop-hint {
   position: absolute;
