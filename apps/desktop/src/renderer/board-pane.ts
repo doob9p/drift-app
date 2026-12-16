@@ -6754,14 +6754,23 @@ export function createBoardPane(
       showZoom();
     })();
 
+    // Capture phase on pointerdown: children (page text, marks) stop or cancel
+    // mousedown, which left the note popover open when clicking elsewhere.
+    el.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (e.button !== 0) return;
+        const target = e.target as HTMLElement;
+        if (!target.closest(".pdf-quote-chip")) quoteChip.hidden = true;
+        if (!target.closest(".pdf-note-pop, .pdf-note-box, .pdf-note-pin, .pdf-note-memo")) closeNotePop();
+      },
+      true,
+    );
     el.addEventListener("mousedown", (e) => {
       if (spaceHeld) return;
       // No DOM reparent: it would cancel a text selection being started.
       bringToFront(card.id, { skipDomMove: true });
       setFocus({ kind: "pdf", cardId: card.id });
-      const target = e.target as HTMLElement;
-      if (!target.closest(".pdf-quote-chip")) quoteChip.hidden = true;
-      if (!target.closest(".pdf-note-pop, .pdf-note-box, .pdf-note-pin, .pdf-note-memo")) closeNotePop();
     });
     const stepZoom = (dir: 1 | -1): void => {
       if (!viewer) return;
