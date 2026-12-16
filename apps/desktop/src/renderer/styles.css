@@ -3434,6 +3434,10 @@ body.is-resizing-col {
 .board-viewport.is-space {
   cursor: grab;
 }
+/* A <webview> is its own process and swallows the pointer; let the board pan. */
+.board-viewport.is-space .board-web-view {
+  pointer-events: none;
+}
 
 .board-viewport.is-panning {
   cursor: grabbing;

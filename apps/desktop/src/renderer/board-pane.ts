@@ -758,6 +758,18 @@ const WEB_NAV_JS = `(() => {
     const now = performance.now();
     if (now - last > 30) { last = now; send({ t: 'move', acc }); }
   }, { passive: true });
+  // Space = board hand tool. Key events inside a <webview> never reach the
+  // host window, so relay them (and stop the page from scrolling on Space).
+  const typing = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+  let spaceDown = false;
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space' || e.metaKey || e.ctrlKey || e.altKey || typing(document.activeElement)) return;
+    e.preventDefault();
+    if (!e.repeat && !spaceDown) { spaceDown = true; send({ t: 'space', down: true }); }
+  }, true);
+  const spaceUp = () => { if (spaceDown) { spaceDown = false; send({ t: 'space', down: false }); } };
+  window.addEventListener('keyup', (e) => { if (e.code === 'Space') spaceUp(); }, true);
+  window.addEventListener('blur', spaceUp);
   window.addEventListener('mouseup', (e) => {
     if (e.button === 3) send({ t: 'back' });
     else if (e.button === 4) send({ t: 'forward' });
@@ -1074,6 +1086,11 @@ export function createBoardPane(
   >();
   let boardSizeId: BoardSizeId = "auto";
   let spaceHeld = false;
+  function setSpaceHeld(on: boolean): void {
+    if (on && viewLocked) return;
+    spaceHeld = on;
+    viewport.classList.toggle("is-space", on);
+  }
   let panning = false;
   /** When true, pan/zoom (trackpad, Space-drag, minimap, shortcuts) are frozen. */
   let viewLocked = false;
@@ -2148,9 +2165,17 @@ export function createBoardPane(
   }
 
   /** Hard stop at canvas edges — same idea as Figma's ±65k wall. */
+  // Reading clientWidth right after writing transform forces a layout every
+  // pan frame; keep the size cached and refresh it on resize.
+  let vpW = 0;
+  let vpH = 0;
+  new ResizeObserver(() => {
+    vpW = viewport.clientWidth;
+    vpH = viewport.clientHeight;
+  }).observe(viewport);
   function clampCamera(): void {
-    const vw = viewport.clientWidth || 1;
-    const vh = viewport.clientHeight || 1;
+    const vw = vpW || viewport.clientWidth || 1;
+    const vh = vpH || viewport.clientHeight || 1;
     const viewW = vw / camera.zoom;
     const viewH = vh / camera.zoom;
 
@@ -2301,8 +2326,8 @@ export function createBoardPane(
     if (minimapDirty) rebuildMinimapCards();
 
     const { scale, ox, oy } = mapLayout();
-    const vw = viewport.clientWidth || 1;
-    const vh = viewport.clientHeight || 1;
+    const vw = vpW || viewport.clientWidth || 1;
+    const vh = vpH || viewport.clientHeight || 1;
     const viewX = -camera.x / camera.zoom;
     const viewY = -camera.y / camera.zoom;
     const viewW = vw / camera.zoom;
@@ -2333,17 +2358,22 @@ export function createBoardPane(
     minimapView.style.height = `${Math.max(8, Math.min(viewH * scale, WORLD.h * scale))}px`;
   }
 
+  let lastAppliedZoom = NaN;
   function applyCamera(persist = false): void {
     camera.zoom = clampZoom(camera.zoom);
     clampCamera();
     pinBoardViewportScroll();
     surface.style.transform = `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`;
 
-    const cell = Math.max(10, GRID_BASE * camera.zoom);
-    grid.style.backgroundSize = `${cell}px ${cell}px`;
+    // Grid cell size and the zoom label only depend on zoom; skip them while
+    // just panning.
+    if (camera.zoom !== lastAppliedZoom) {
+      lastAppliedZoom = camera.zoom;
+      const cell = Math.max(10, GRID_BASE * camera.zoom);
+      grid.style.backgroundSize = `${cell}px ${cell}px`;
+      zoomLabel.textContent = `${Math.round(camera.zoom * 100)}%`;
+    }
     grid.style.backgroundPosition = `${camera.x}px ${camera.y}px`;
-
-    zoomLabel.textContent = `${Math.round(camera.zoom * 100)}%`;
     if (overflowMenuEl && chromeMenuAnchor?.isConnected) {
       // A chip panned out of the board (under the sidebar or off-screen)
       // takes its menu with it instead of leaving it floating over other UI.
@@ -5464,6 +5494,8 @@ export function createBoardPane(
         if (Math.abs(acc) >= WEB_SWIPE_THRESHOLD) goHistory(acc < 0 ? "back" : "forward");
       } else if (data.t === "back" || data.t === "forward") {
         goHistory(data.t);
+      } else if (data.t === "space") {
+        setSpaceHeld(Boolean((data as { down?: boolean }).down));
       }
     });
     view.addEventListener("dom-ready", () => {
@@ -7178,6 +7210,7 @@ export function createBoardPane(
     e.preventDefault();
   }
 
+  let wheelPanRaf = 0;
   function startPan(e: PointerEvent): void {
     if (viewLocked) return;
     panning = true;
@@ -7186,13 +7219,24 @@ export function createBoardPane(
     const originX = camera.x;
     const originY = camera.y;
     viewport.classList.add("is-panning");
+    let raf = 0;
+    const flush = () => {
+      raf = 0;
+      if (!panning || viewLocked) return;
+      applyCamera();
+    };
     const onMove = (ev: PointerEvent) => {
       if (!panning || viewLocked) return;
       camera.x = originX + (ev.clientX - startX);
       camera.y = originY + (ev.clientY - startY);
-      applyCamera();
+      // Pointer events can outrun the screen; apply once per frame.
+      if (!raf) raf = requestAnimationFrame(flush);
     };
     const onUp = () => {
+      if (raf) {
+        cancelAnimationFrame(raf);
+        flush();
+      }
       panning = false;
       viewport.classList.remove("is-panning");
       window.removeEventListener("pointermove", onMove);
@@ -7328,7 +7372,13 @@ export function createBoardPane(
       if (viewLocked) return;
       camera.x -= e.deltaX;
       camera.y -= wheelDeltaY(e);
-      applyCamera(true);
+      // Trackpads can send several wheel events per frame; apply once.
+      if (!wheelPanRaf) {
+        wheelPanRaf = requestAnimationFrame(() => {
+          wheelPanRaf = 0;
+          applyCamera(true);
+        });
+      }
     },
     { passive: false, capture: true }
   );
@@ -7371,6 +7421,23 @@ export function createBoardPane(
       return;
     }
 
+    // ⌥H / ⌥V: hand / select tool. Works even while a terminal or input has
+    // focus (⌥ never types a plain letter there). Match by e.code because ⌥
+    // changes e.key on macOS and Korean IME changes it too.
+    if (
+      e.altKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.shiftKey &&
+      !e.repeat &&
+      (e.code === "KeyH" || e.code === "KeyV")
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      setCursorTool(e.code === "KeyH" ? "hand" : "select");
+      return;
+    }
+
     if (isTypingTarget(e.target)) return;
 
     if (e.key === "Escape" && selectedIds.size && !e.metaKey && !e.ctrlKey) {
@@ -7388,8 +7455,7 @@ export function createBoardPane(
 
     if (e.code === "Space" && !e.repeat) {
       if (viewLocked) return;
-      spaceHeld = true;
-      viewport.classList.add("is-space");
+      setSpaceHeld(true);
       e.preventDefault();
       return;
     }
@@ -7607,8 +7673,7 @@ export function createBoardPane(
 
   window.addEventListener("keyup", (e) => {
     if (e.code !== "Space") return;
-    spaceHeld = false;
-    viewport.classList.remove("is-space");
+    setSpaceHeld(false);
   });
 
   // Minimap: click / drag to move camera; drag view rect feels like Figma
