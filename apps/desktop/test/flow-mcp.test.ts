@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FlowDef, FlowEvent } from "@drift/core";
-import { createFlowMcp } from "../electron/flow-mcp";
+import { createFlowMcp, flowMatchesProject } from "../electron/flow-mcp";
 
 const flow: FlowDef = {
   id: "f1",
@@ -67,5 +67,32 @@ describe("flow-mcp", () => {
     const mcp = setup();
     const r = await mcp.handle("c", "flow_run", { flow: "nope" });
     expect("error" in r).toBe(true);
+  });
+
+  it("matches flows to a project by projectDir, else by local step cwd", () => {
+    const withDir: FlowDef = { ...flow, projectDir: "/w/afin-admin" };
+    expect(flowMatchesProject(withDir, "/w/afin-admin/")).toBe(true);
+    expect(flowMatchesProject(withDir, "/w/afin-admin/src")).toBe(true);
+    expect(flowMatchesProject(withDir, "/w/other")).toBe(false);
+    const byCwd: FlowDef = {
+      ...flow,
+      steps: [{ id: "a", kind: "local", label: "b", cwd: "/w/afin-admin" }],
+    };
+    expect(flowMatchesProject(byCwd, "/w/afin-admin")).toBe(true);
+    expect(flowMatchesProject(byCwd, "/w/afin-adminx")).toBe(false);
+  });
+
+  it("flow_list filters by project and explains when none match", async () => {
+    const mcp = setup();
+    const none = (await mcp.handle("c", "flow_list", { project: "/w/x" })) as { result: string };
+    expect(none.result).toContain("No flow is linked");
+  });
+
+  it("asks for verification when a finished flow has no verify step", async () => {
+    const mcp = setup();
+    await mcp.handle("c", "flow_run", { flow: "f1" });
+    mcp.observe({ type: "finished", runId: "r1", flowId: "f1", status: "done" });
+    const r = (await mcp.handle("c", "flow_status", { run: "r1" })) as { result: string };
+    expect(r.result).toContain("no verification step");
   });
 });

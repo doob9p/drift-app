@@ -70,11 +70,16 @@ function normalizeFlow(raw: unknown): FlowDef | null {
     typeof f.folder === "string" && f.folder.trim()
       ? f.folder.trim()
       : undefined;
+  const projectDir =
+    typeof f.projectDir === "string" && f.projectDir.trim()
+      ? f.projectDir.trim()
+      : undefined;
   return {
     id,
     name,
     steps,
     ...(folder ? { folder } : {}),
+    ...(projectDir ? { projectDir } : {}),
     createdAt: typeof f.createdAt === "string" ? f.createdAt : now,
     updatedAt: typeof f.updatedAt === "string" ? f.updatedAt : now,
   };
@@ -123,6 +128,8 @@ export function createFlowsStore(getDir: () => string) {
       steps: FlowStep[];
       /** Pass to set/clear; omit to keep the existing folder. */
       folder?: string | null;
+      /** Pass to set/clear; omit to keep the existing project dir. */
+      projectDir?: string | null;
     }): Promise<FlowDef> {
       const all = await loadAll();
       const now = new Date().toISOString();
@@ -136,6 +143,13 @@ export function createFlowsStore(getDir: () => string) {
             ? input.folder.trim()
             : undefined;
       }
+      let projectDir = existing?.projectDir;
+      if ("projectDir" in input) {
+        projectDir =
+          typeof input.projectDir === "string" && input.projectDir.trim()
+            ? input.projectDir.trim()
+            : undefined;
+      }
       const flow: FlowDef = {
         id: existing?.id ?? input.id ?? newId(),
         name: input.name.trim() || "Untitled flow",
@@ -143,6 +157,7 @@ export function createFlowsStore(getDir: () => string) {
           .map(normalizeStep)
           .filter((s): s is FlowStep => Boolean(s)),
         ...(folder ? { folder } : {}),
+        ...(projectDir ? { projectDir } : {}),
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       };

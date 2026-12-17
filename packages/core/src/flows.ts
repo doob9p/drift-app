@@ -34,6 +34,11 @@ export type FlowDef = {
   steps: FlowStep[];
   /** Optional sidebar folder name (same idea as SSH host folders). */
   folder?: string;
+  /**
+   * Project repo this flow deploys (absolute path). Lets a Claude session find
+   * "the flow for the project I'm working in". Falls back to step cwds.
+   */
+  projectDir?: string;
   createdAt: string;
   updatedAt: string;
 };

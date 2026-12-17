@@ -35,6 +35,24 @@ type RunState = {
 const TAIL_MAX = 4000;
 const RUNS_MAX = 20;
 
+function normDir(p: string): string {
+  return p.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+function nested(a: string, b: string): boolean {
+  return a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+}
+
+/** True when the flow's projectDir (or, if unset, a local step's cwd) is the same as or nested with `project`. */
+export function flowMatchesProject(flow: FlowDef, project: string): boolean {
+  const p = normDir(project);
+  if (!p) return false;
+  if (flow.projectDir) return nested(normDir(flow.projectDir), p);
+  return flow.steps.some(
+    (s) => s.kind === "local" && s.cwd && nested(normDir(s.cwd), p)
+  );
+}
+
 export function createFlowMcp(deps: {
   store: FlowsStore;
   runner: FlowRunner;
@@ -146,6 +164,16 @@ export function createFlowMcp(deps: {
       out += `\n\nOutput of "${focus.label}" (last part):\n${focus.tail.trim()}`;
     }
     if (run.error && run.status === "error") out += `\n\nError: ${run.error}`;
+    if (run.status === "done") {
+      const hasCheck = run.steps.some((s) => /check|verify|health|검증|확인|헬스/i.test(s.label));
+      out += hasCheck
+        ? "\n\nAll steps passed, including the verification step."
+        : "\n\nAll steps finished, but this flow has no verification step. " +
+          "Confirm the deploy yourself (health-check URL, version/commit, page text) before telling the user it is done.";
+    }
+    if (run.status === "error") {
+      out += "\n\nThe deploy did NOT complete. Report the failing step to the user; do not re-run without asking.";
+    }
     return out;
   }
 
@@ -175,13 +203,23 @@ export function createFlowMcp(deps: {
     const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
 
     if (tool === "flow_list") {
-      const flows = await deps.store.list();
-      if (!flows.length) return { result: "No flows yet. Create one with flow_create." };
+      const all = await deps.store.list();
+      if (!all.length) return { result: "No flows yet. Create one with flow_create." };
+      const project = typeof a.project === "string" ? a.project.trim() : "";
+      const flows = project ? all.filter((f) => flowMatchesProject(f, project)) : all;
+      if (!flows.length) {
+        return {
+          result:
+            `No flow is linked to ${project}. Flows: ${all.map((f) => f.name).join(", ")}. ` +
+            "Ask the user which one deploys this project, then link it with flow_update (projectDir).",
+        };
+      }
       return {
         result: flows
           .map(
             (f) =>
-              `- ${f.name} (id ${f.id})${f.folder ? ` [${f.folder}]` : ""}: ` +
+              `- ${f.name} (id ${f.id})${f.folder ? ` [${f.folder}]` : ""}` +
+              `${f.projectDir ? ` {project ${f.projectDir}}` : ""}: ` +
               f.steps.map((s) => `${s.kind}:${s.label}`).join(" → ")
           )
           .join("\n"),
@@ -197,7 +235,18 @@ export function createFlowMcp(deps: {
         const name = sessions.find((x) => x.id === sessionId)?.name;
         return { ...rest, ...(name ? { session: name } : {}), ...(autoInputs?.length ? { hasAutoInputs: true } : {}) };
       });
-      return { result: JSON.stringify({ id: flow.flow.id, name: flow.flow.name, steps }, null, 2) };
+      return {
+        result: JSON.stringify(
+          {
+            id: flow.flow.id,
+            name: flow.flow.name,
+            ...(flow.flow.projectDir ? { projectDir: flow.flow.projectDir } : {}),
+            steps,
+          },
+          null,
+          2
+        ),
+      };
     }
 
     if (tool === "flow_create" || tool === "flow_update") {
@@ -207,21 +256,31 @@ export function createFlowMcp(deps: {
       if (parsed && !parsed.steps.length) {
         return { error: "steps must be a non-empty array of {kind, label, ...} objects (kind: local | ssh | upload | approve)." };
       }
+      const hasProjectDir = typeof a.projectDir === "string";
+      const projectDir = hasProjectDir ? String(a.projectDir).trim() : "";
       let saved: FlowDef;
       if (tool === "flow_create") {
         const name = String(a.name ?? "").trim();
         if (!name) return { error: "name is required" };
         if (!parsed) return { error: "steps is required" };
-        saved = await deps.store.upsert({ name, steps: parsed.steps });
+        saved = await deps.store.upsert({
+          name,
+          steps: parsed.steps,
+          ...(hasProjectDir ? { projectDir } : {}),
+        });
       } else {
         const found = await findFlow(String(a.flow ?? ""));
         if ("error" in found) return found;
         const name = typeof a.name === "string" && a.name.trim() ? a.name.trim() : found.flow.name;
-        if (!parsed && name === found.flow.name) return { error: "Pass name and/or steps to change." };
+        if (!parsed && name === found.flow.name && !hasProjectDir) {
+          return { error: "Pass name, steps and/or projectDir to change." };
+        }
         saved = await deps.store.upsert({
           id: found.flow.id,
           name,
+          // Keep the stored steps (and their autoInputs) unless new steps are given.
           steps: parsed ? parsed.steps : found.flow.steps,
+          ...(hasProjectDir ? { projectDir } : {}),
         });
       }
       let note = "";
