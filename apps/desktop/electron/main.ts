@@ -100,6 +100,8 @@ import { encodeFlowShare, decodeFlowShare } from "./flow-share";
 import { createWebAi } from "./web-ai";
 import { createPdfOcr } from "./pdf-ocr";
 import { createScreenAi } from "./screen-ai";
+import { createDesktopAi } from "./desktop-ai";
+import { createAppControlPolicy } from "./app-control-policy";
 import { randomUUID as webAiRequestId } from "node:crypto";
 import { createFlowRunner } from "./flow-runner";
 import { createFlowMcp } from "./flow-mcp";
@@ -309,7 +311,16 @@ async function createSessionFromMcp(
   };
 }
 
-const screenAi = createScreenAi();
+const appControlPolicy = createAppControlPolicy();
+const screenAi = createScreenAi(appControlPolicy);
+const desktopAi = createDesktopAi({
+  policy: appControlPolicy,
+  extraDirs: () => {
+    const dirs = [app.getAppPath(), process.resourcesPath];
+    if (process.resourcesPath) dirs.push(path.join(process.resourcesPath, "bin"));
+    return dirs.filter(Boolean);
+  },
+});
 const webAi = createWebAi({
   ask: (type, payload, timeoutMs = 8000) => {
     const win = mainWindow;
@@ -385,6 +396,7 @@ function ensureClaudeHost(): ClaudeHost {
       return webAi.handleTool(fromCardId, tool, args);
     },
     screenTool: (fromCardId, tool, args) => screenAi.handleTool(fromCardId, tool, args),
+    desktopTool: (fromCardId, tool, args) => desktopAi.handleTool(fromCardId, tool, args),
     sendToInbox: async (fromCardId, body) => {
       if (!inboxService) return { error: "수신함이 아직 준비되지 않았습니다" };
       const rec = claudeSessions.get(fromCardId);
