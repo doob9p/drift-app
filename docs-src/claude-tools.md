@@ -22,6 +22,13 @@ iPhone Mirroring 같은 다른 앱의 화면을 Claude가 보고 클릭·스와�
 
 ![권한 설정](/img/permissions.png)
 
+접근성 트리를 내려주는 앱(노트, 파인더, 브라우저 등)은 [agent-desktop](https://github.com/vercel-labs/agent-desktop) CLI로 더 정확하게 다룹니다.
+`desktop_snapshot`이 접근성 트리(macOS AX / Windows UI Automation / Linux AT-SPI)를 `ref`로 읽고, `desktop_act`가 그 `ref`를 클릭·입력·선택·스크롤합니다. 기본은 포커스를 뺏지 않는 headless 동작이고, 사용자가 확인을 요청한 경우에만 `headed`로 물리 입력을 보냅니다.
+`screen_*` 도구는 그대로 남아 있어 접근성 트리가 없는 화면(iPhone Mirroring)은 예전처럼 화면을 찍어 조작합니다. 앱 허용과 차단 목록은 두 도구가 함께 씁니다.
+
+`agent-desktop`은 함께 설치되지 않으므로 한 번 설치합니다: `npm install -g agent-desktop` (또는 프로젝트에 `npm install -D agent-desktop`).
+macOS에서는 손쉬운 사용 권한이 필요합니다: 터미널에서 `agent-desktop permissions --guide`. 설치·권한 상태는 Claude의 `desktop_status` 도구로 확인합니다.
+
 ## 보드의 움직임
 
 Claude가 PDF나 웹 카드를 읽을 때는 연결선을 따라 Claude 쪽으로, 조작할 때는 카드 쪽으로 주황색 입자가 흐릅니다.
