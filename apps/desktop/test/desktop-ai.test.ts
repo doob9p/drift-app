@@ -219,6 +219,17 @@ describe("resolveAgentDesktop", () => {
     expect(loc).toEqual({ ok: true, path: bin, source: "env" });
   });
 
+  it("prefers the bundled copy over local and global installs", () => {
+    const dir = tmp();
+    const bundled = path.join(dir, "bundled");
+    mkdirSync(bundled, { recursive: true });
+    const bin = path.join(bundled, "agent-desktop");
+    writeFileSync(bin, "#!/bin/sh\n", "utf8");
+    chmodSync(bin, 0o755);
+    const loc = resolveAgentDesktop({ env: {}, home: dir, cwd: dir, platform: "linux", bundledDirs: [bundled], usePathLookup: false });
+    expect(loc).toEqual({ ok: true, path: bin, source: "bundled" });
+  });
+
   it("finds a local node_modules/.bin install", () => {
     const dir = tmp();
     const binDir = path.join(dir, "node_modules", ".bin");

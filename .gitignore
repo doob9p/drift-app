@@ -12,3 +12,5 @@ apps/desktop/release
 apps/desktop/resources/win-openssh/*
 !apps/desktop/resources/win-openssh/README.md
 !apps/desktop/resources/win-openssh/.gitkeep
+apps/desktop/resources/agent-desktop/*
+!apps/desktop/resources/agent-desktop/.gitkeep

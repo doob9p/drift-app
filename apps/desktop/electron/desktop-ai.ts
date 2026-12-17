@@ -41,6 +41,7 @@ export type DesktopAiDeps = {
   policy: AppControlPolicy;
   /** Extra roots for local node_modules/.bin lookup (app dir, resources). */
   extraDirs?: () => string[];
+  bundledDirs?: () => string[];
   env?: NodeJS.ProcessEnv;
   /** Test seam: override binary resolution. */
   resolve?: (opts: ResolveAgentDesktopOptions) => AgentDesktopLocation;
@@ -69,6 +70,7 @@ export function createDesktopAi(deps: DesktopAiDeps) {
     const loc = resolve({
       env: deps.env ?? process.env,
       extraDirs: deps.extraDirs?.(),
+      bundledDirs: deps.bundledDirs?.(),
     });
     cached = { at: now, loc };
     return loc;

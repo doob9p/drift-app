@@ -315,6 +315,12 @@ const appControlPolicy = createAppControlPolicy();
 const screenAi = createScreenAi(appControlPolicy);
 const desktopAi = createDesktopAi({
   policy: appControlPolicy,
+  // Packaged: <resources>/agent-desktop (electron-builder extraResources).
+  // Dev: apps/desktop/resources/agent-desktop/<platform>-<arch> (scripts/fetch-agent-desktop.mjs).
+  bundledDirs: () =>
+    app.isPackaged
+      ? [path.join(process.resourcesPath, "agent-desktop")]
+      : [path.join(__dirname, "../resources/agent-desktop", `${process.platform}-${process.arch}`)],
   extraDirs: () => {
     const dirs = [app.getAppPath(), process.resourcesPath];
     if (process.resourcesPath) dirs.push(path.join(process.resourcesPath, "bin"));

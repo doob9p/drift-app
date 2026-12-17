@@ -28,6 +28,13 @@ mac:
   gatekeeperAssess: false
   extendInfo:
     NSMicrophoneUsageDescription: "Drift records meeting audio from your microphone for local transcripts and summaries."
+  # Prebuilt agent-desktop CLI (+ macos helper) for the arch being built.
+  extraResources:
+    - from: resources/agent-desktop/darwin-${arch}
+      to: agent-desktop
+      filter:
+        - "agent-desktop"
+        - "agent-desktop-macos-helper"
 dmg:
   artifactName: "${productName}-${version}-mac-${arch}.${ext}"
 win:
@@ -46,6 +53,10 @@ win:
         - x64
   # Portable OpenSSH so SSH works without the Windows optional feature.
   extraResources:
+    - from: resources/agent-desktop/win32-x64
+      to: agent-desktop
+      filter:
+        - "agent-desktop.exe"
     - from: resources/win-openssh
       to: win-openssh
       filter:

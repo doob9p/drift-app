@@ -3,12 +3,13 @@
  * locating the binary, building command lines, parsing its single-line JSON
  * envelope, and the pure safety checks shared by the `desktop_*` MCP tools.
  *
- * The CLI is not bundled with Drift. It is looked up in this order:
+ * Drift ships a pinned prebuilt CLI (scripts/fetch-agent-desktop.mjs →
+ * resources/agent-desktop/<platform>-<arch>/). It is looked up in this order:
  *   1. DRIFT_AGENT_DESKTOP_BIN environment variable
- *   2. a local node_modules/.bin (cwd, app dir, extra dirs) and their parents
- *   3. well-known global install locations (Homebrew, ~/.local/bin, npm -g, nvm, …)
- *   4. PATH as seen by a login shell (which/where)
- * Installing it: `npm install -g agent-desktop` (or `npm install -D agent-desktop`).
+ *   2. the bundled copy (bundledDirs)
+ *   3. a local node_modules/.bin (cwd, app dir, extra dirs) and their parents
+ *   4. well-known global install locations (Homebrew, ~/.local/bin, npm -g, nvm, …)
+ *   5. PATH as seen by a login shell (which/where)
  * macOS additionally needs Accessibility permission (`agent-desktop permissions --guide`).
  */
 import { execFileSync, spawn } from "node:child_process";
@@ -35,7 +36,7 @@ export type AdEnvelope = {
 };
 
 export type AgentDesktopLocation =
-  | { ok: true; path: string; source: "env" | "local" | "global" | "path" }
+  | { ok: true; path: string; source: "env" | "bundled" | "local" | "global" | "path" }
   | { ok: false; searched: string[] };
 
 export type ResolveAgentDesktopOptions = {
@@ -45,6 +46,8 @@ export type ResolveAgentDesktopOptions = {
   home?: string;
   /** Extra directories to anchor local node_modules lookups (app dir, resources). */
   extraDirs?: string[];
+  /** Directories holding the bundled CLI (agent-desktop[.exe] directly inside). */
+  bundledDirs?: string[];
   /** Skip the login-shell `which` fallback (tests). */
   usePathLookup?: boolean;
 };
@@ -164,6 +167,15 @@ export function resolveAgentDesktop(
     }
   }
 
+  const bundledName = platform === "win32" ? "agent-desktop.exe" : "agent-desktop";
+  for (const dir of opts.bundledDirs ?? []) {
+    const candidate = path.join(dir, bundledName);
+    searched.push(candidate);
+    if (isExecutableFile(candidate, platform)) {
+      return { ok: true, path: candidate, source: "bundled" };
+    }
+  }
+
   const localRoots = [opts.cwd ?? process.cwd(), ...(opts.extraDirs ?? [])].filter(Boolean);
   for (const root of localRoots) {
     for (const candidate of localCandidates(root, binName, platform)) {
@@ -198,7 +210,7 @@ export function resolveAgentDesktop(
 }
 
 export const AGENT_DESKTOP_INSTALL_HINT =
-  "Install the agent-desktop CLI: `npm install -g agent-desktop` (or add it to this project: `npm install -D agent-desktop`), then call desktop_status again. On macOS, run `agent-desktop permissions --guide` in Terminal to grant Accessibility permission.";
+  "The agent-desktop CLI that ships with Drift was not found (reinstall Drift), or install it yourself: `npm install -g agent-desktop`, then call desktop_status again. On macOS, run `agent-desktop permissions --guide` in Terminal to grant Accessibility permission.";
 
 export function notInstalledMessage(searched: string[] = []): string {
   const lines = [
@@ -206,7 +218,7 @@ export function notInstalledMessage(searched: string[] = []): string {
     AGENT_DESKTOP_INSTALL_HINT,
   ];
   if (searched.length) {
-    lines.push(`Looked for: DRIFT_AGENT_DESKTOP_BIN, local node_modules/.bin, Homebrew/npm/bun global bins and PATH.`);
+    lines.push(`Looked for: DRIFT_AGENT_DESKTOP_BIN, the bundled copy, local node_modules/.bin, Homebrew/npm/bun global bins and PATH.`);
   }
   return lines.join("\n");
 }

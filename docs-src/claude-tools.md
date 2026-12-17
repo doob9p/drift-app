@@ -26,7 +26,7 @@ iPhone Mirroring 같은 다른 앱의 화면을 Claude가 보고 클릭·스와�
 `desktop_snapshot`이 접근성 트리(macOS AX / Windows UI Automation / Linux AT-SPI)를 `ref`로 읽고, `desktop_act`가 그 `ref`를 클릭·입력·선택·스크롤합니다. 기본은 포커스를 뺏지 않는 headless 동작이고, 사용자가 확인을 요청한 경우에만 `headed`로 물리 입력을 보냅니다.
 `screen_*` 도구는 그대로 남아 있어 접근성 트리가 없는 화면(iPhone Mirroring)은 예전처럼 화면을 찍어 조작합니다. 앱 허용과 차단 목록은 두 도구가 함께 씁니다.
 
-`agent-desktop`은 함께 설치되지 않으므로 한 번 설치합니다: `npm install -g agent-desktop` (또는 프로젝트에 `npm install -D agent-desktop`).
+`agent-desktop`(Apache-2.0)은 Drift에 함께 들어 있어 따로 설치할 필요가 없습니다. 개발 중에는 `npm run fetch:agent-desktop:mac`(또는 `:win`)으로 받아 두면 됩니다. 직접 설치한 버전을 쓰려면 `DRIFT_AGENT_DESKTOP_BIN` 환경변수를 지정하세요.
 macOS에서는 손쉬운 사용 권한이 필요합니다: 터미널에서 `agent-desktop permissions --guide`. 설치·권한 상태는 Claude의 `desktop_status` 도구로 확인합니다.
 
 ## 보드의 움직임

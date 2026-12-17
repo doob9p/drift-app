@@ -16,11 +16,13 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "rebuild:native": "electron-rebuild -f -w node-pty -m ../..",
-    "dist:mac": "npm run build && electron-builder --mac --config electron-builder.yml --publish never",
-    "release:mac": "npm run build && electron-builder --mac --config electron-builder.yml --publish always",
+    "fetch:agent-desktop:mac": "node ../../scripts/fetch-agent-desktop.mjs darwin",
+    "fetch:agent-desktop:win": "node ../../scripts/fetch-agent-desktop.mjs win32",
+    "dist:mac": "npm run fetch:agent-desktop:mac && npm run build && electron-builder --mac --config electron-builder.yml --publish never",
+    "release:mac": "npm run fetch:agent-desktop:mac && npm run build && electron-builder --mac --config electron-builder.yml --publish always",
     "fetch:win-openssh": "node ../../scripts/fetch-win-openssh.mjs",
-    "dist:win": "npm run fetch:win-openssh && npm run rebuild:native && npm run build && electron-builder --win --config electron-builder.yml --publish never",
-    "release:win": "npm run fetch:win-openssh && npm run rebuild:native && npm run build && electron-builder --win --config electron-builder.yml --publish always"
+    "dist:win": "npm run fetch:win-openssh && npm run fetch:agent-desktop:win && npm run rebuild:native && npm run build && electron-builder --win --config electron-builder.yml --publish never",
+    "release:win": "npm run fetch:win-openssh && npm run fetch:agent-desktop:win && npm run rebuild:native && npm run build && electron-builder --win --config electron-builder.yml --publish always"
   },
   "dependencies": {
     "@codemirror/lang-cpp": "^6.0.3",
