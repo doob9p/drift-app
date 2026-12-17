@@ -1,4 +1,5 @@
 import { icons } from "./icons.js";
+import { fileIconSvg, folderIconSvg } from "./file-icons.js";
 import { t } from "./i18n.js";
 import { showToast } from "./toast.js";
 import { copyText } from "./clipboard.js";
@@ -827,7 +828,7 @@ function createPane(
         <div class="fs-row" data-kind="dir" data-path="${escapeHtml(entry.path)}" style="padding-left:${pad}px">
           <button type="button" class="fs-twist" data-twist aria-label="Toggle">${open ? icons.chevronDown(11) : icons.chevronRight(11)}</button>
           <button type="button" class="fs-name" data-select-path>
-            <span class="fs-ico">${open ? icons.folderOpen(13) : icons.folder(13)}</span>
+            <span class="fs-ico">${folderIconSvg(entry.name, open, 14)}</span>
             <span class="fs-label">${escapeHtml(entry.name)}</span>
           </button>
           <span class="fs-size"></span>
@@ -838,7 +839,7 @@ function createPane(
     return `
       <div class="fs-row" data-kind="file" data-path="${escapeHtml(entry.path)}" style="padding-left:${pad + 16}px">
         <button type="button" class="fs-name" data-select-path>
-          <span class="fs-ico">${icons.file(13)}</span>
+          <span class="fs-ico">${fileIconSvg(entry.name, 14)}</span>
           <span class="fs-label">${escapeHtml(entry.name)}</span>
         </button>
         <span class="fs-size">${escapeHtml(size)}</span>
@@ -937,9 +938,15 @@ function createPane(
       const row = select.closest("[data-path]") as HTMLElement | null;
       const p = row?.dataset.path;
       if (!p) return;
-      // Single click selects only. Folders open on double-click;
-      // chevron still expands/collapses in place.
+      // Single click selects; on a folder it also toggles expand/collapse.
+      // Double-click navigates into the folder (the second click of the
+      // pair is ignored here so the toggle doesn't flicker).
       selectRow(p);
+      if (row?.dataset.kind === "dir" && e.detail < 2) {
+        if (expanded.has(p)) expanded.delete(p);
+        else expanded.add(p);
+        void render(p);
+      }
     }
   });
 
