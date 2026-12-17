@@ -12,15 +12,14 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { dialog, nativeImage } from "electron";
+import { nativeImage } from "electron";
+import {
+  createAppControlPolicy,
+  type AppControlPolicy,
+} from "./app-control-policy";
 
 type ToolResult = { text?: string; image?: { data: string; mimeType: string }; error?: string };
 type WinInfo = { id: number; x: number; y: number; w: number; h: number; owner: string };
-
-const BLOCKED = [
-  "terminal", "iterm", "warp", "keychain", "system settings", "system preferences",
-  "1password", "bitwarden", "passwords", "drift", "electron", "claude", "activity monitor",
-];
 
 const JXA_WINDOW = `
 ObjC.import('CoreGraphics');
@@ -92,8 +91,9 @@ function sh(cmd: string, args: string[], timeout = 15000): Promise<void> {
   });
 }
 
-export function createScreenAi() {
-  const allowed = new Set<string>();
+export function createScreenAi(
+  policy: AppControlPolicy = createAppControlPolicy()
+) {
   const lastShot = new Map<string, { win: WinInfo; scale: number }>();
 
   async function findWindow(app: string): Promise<WinInfo | null> {
@@ -102,22 +102,7 @@ export function createScreenAi() {
   }
 
   async function ensureAllowed(app: string, owner: string): Promise<string | null> {
-    const key = owner.toLowerCase();
-    if (BLOCKED.some((b) => key.includes(b) || app.toLowerCase().includes(b))) {
-      return `"${owner}" is blocked for screen control (terminals, keychain, settings, Drift itself).`;
-    }
-    if (allowed.has(key)) return null;
-    const r = await dialog.showMessageBox({
-      type: "question",
-      buttons: ["Allow", "Deny"],
-      defaultId: 1,
-      cancelId: 1,
-      message: `Let Claude see and control "${owner}"?`,
-      detail: "Claude will take screenshots of this app's window and click/type in it until Drift restarts.",
-    });
-    if (r.response !== 0) return `The user denied control of "${owner}".`;
-    allowed.add(key);
-    return null;
+    return policy.ensureAllowed(app, owner);
   }
 
   async function handleTool(_fromCardId: string, tool: string, rawArgs: unknown): Promise<ToolResult> {
