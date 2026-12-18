@@ -13123,16 +13123,38 @@ button.git-session:hover {
   width: 22px;
   height: 22px;
 }
+/* Sleeping sinks to gray so it never competes with the species colors. */
 .crew-btn[data-s="idle"] .crew-ch {
-  opacity: 0.72;
+  filter: grayscale(1) brightness(0.85);
+  opacity: 0.55;
 }
-/* Just finished: a soft Claude-orange halo that breathes, gone when it settles to idle. */
+/* A small bar under each character carries the state color. */
+.crew-btn::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+  transform: translateX(-50%);
+  background: var(--text-3);
+  opacity: 0.4;
+}
+.crew-btn[data-s="run"]::after { background: var(--accent); opacity: 1; }
+.crew-btn[data-s="wait"]::after { background: #f0b04a; opacity: 1; }
+.crew-btn[data-s="done"]::after { background: var(--ok); opacity: 1; width: 16px; }
+.crew-btn[data-s="err"]::after { background: #ef6a6a; opacity: 1; }
+.crew-btn .crew-ch {
+  margin-top: -3px;
+}
+/* Just finished: a soft green halo that breathes, gone when it settles to idle. */
 .crew-btn[data-s="done"]::before {
   content: "";
   position: absolute;
   inset: -3px;
   border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, var(--claude) 45%, transparent) 0%, transparent 68%);
+  background: radial-gradient(circle, color-mix(in srgb, var(--ok) 50%, transparent) 0%, transparent 68%);
   pointer-events: none;
   animation: crew_halo 2.2s ease-in-out infinite;
 }
