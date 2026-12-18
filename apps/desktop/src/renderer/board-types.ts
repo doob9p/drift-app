@@ -277,3 +277,16 @@ export type BoardFocus = {
   cardId: string;
   tabId?: string;
 } | null;
+
+/** A Flow Drift suggests under a Claude card once its turn ends. */
+export type ClaudeNextPick = {
+  flowId: string;
+  name: string;
+  stage: "test" | "deploy" | "verify";
+  reason:
+    | { kind: "edited"; count: number }
+    | { kind: "deploy"; days?: number }
+    | { kind: "verify" };
+  lastOk?: boolean;
+  main: boolean;
+};

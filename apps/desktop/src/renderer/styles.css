@@ -4768,6 +4768,128 @@ body.is-resizing-col {
   min-width: 0.25rem;
 }
 
+/* Next-step suggestions live in the chrome row's free space, so showing or
+   hiding them never resizes the terminal above. */
+.claude-next {
+  flex: 1;
+  min-width: 0.25rem;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  overflow: hidden;
+}
+
+.claude-next-pick {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.55rem;
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.claude-next-pick:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.claude-next-pick.is-main {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--text);
+}
+
+.claude-next-go {
+  color: var(--accent);
+  font-size: 0.65rem;
+}
+
+.claude-next-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.claude-next-ok {
+  color: var(--ok);
+  font-size: 0.72rem;
+}
+
+.claude-next-x {
+  flex: none;
+  margin-left: auto;
+  width: 1.4rem;
+  height: 1.4rem;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 0.7rem;
+  cursor: pointer;
+}
+
+.claude-next-x:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.claude-next-pick:focus-visible,
+.claude-next-x:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.claude-next-run {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  color: var(--text-2);
+}
+
+.claude-next-run-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.claude-next-spin {
+  flex: none;
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  border-top-color: transparent;
+  animation: claude-next-spin 1s linear infinite;
+}
+
+@keyframes claude-next-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .claude-next-spin {
+    animation: none;
+  }
+}
+
 .claude-attach-btn {
   flex: none;
   width: 28px;

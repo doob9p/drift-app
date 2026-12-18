@@ -2900,6 +2900,42 @@ board = createBoardPane(els.boardStage, {
   onFlowRun(cardId) {
     void runFlowCard(cardId);
   },
+  onClaudeNextPick(cardId, pick) {
+    board.setClaudeNextSteps(cardId, []);
+    void api.claudeNextFeedback({
+      cardId,
+      flowId: pick.flowId,
+      stage: pick.stage,
+      action: "accept",
+    });
+    void placeFlowCard(pick.flowId).then((res) => {
+      if ("error" in res) {
+        showToast(res.error, "error");
+        return;
+      }
+      nextRunWatch.set(pick.flowId, cardId);
+    });
+  },
+  onClaudeNextDismiss(cardId, picks) {
+    for (const p of picks) {
+      void api.claudeNextFeedback({
+        cardId,
+        flowId: p.flowId,
+        stage: p.stage,
+        action: "dismiss",
+      });
+    }
+  },
+  onClaudeNextView(cardId) {
+    for (const [flowId, owner] of nextRunWatch) {
+      if (owner !== cardId) continue;
+      const fc = board
+        .getCards()
+        .find((c): c is FlowCard => c.kind === "flow" && c.flowId === flowId);
+      if (fc) board.focusCard(fc.id);
+      return;
+    }
+  },
   onFlowAbort(cardId) {
     const card = board.findCard(cardId);
     if (!card || card.kind !== "flow" || !card.runId) return;
@@ -3850,41 +3886,70 @@ function applyFlowEvent(event: FlowEvent): void {
   }
 }
 
-api.onFlowEvent((event) => applyFlowEvent(event));
+api.onFlowEvent((event) => {
+  applyFlowEvent(event);
+  updateNextRun(event);
+});
 // Claude's flow_run: show the Flow on the board first so its logs and the
 // approve button are visible, then main starts the run on that card.
+/** Put a Flow's card on the board (reusing its card) and focus it; never runs it. */
+async function placeFlowCard(
+  flowId: string
+): Promise<{ cardId: string } | { error: string }> {
+  const flow = await api.getFlow(flowId);
+  if (!flow) return { error: "Flow not found" };
+  let card = board
+    .getCards()
+    .find((c): c is FlowCard => c.kind === "flow" && c.flowId === flow.id);
+  if (card?.runId) return { error: "This flow is already running." };
+  if (card) {
+    board.updateFlowCard(card.id, {
+      title: flow.name,
+      steps: flowStepsToCardStates(flow),
+      runStatus: "idle",
+    });
+  } else {
+    card = board.addFlow({
+      flowId: flow.id,
+      title: flow.name,
+      steps: flowStepsToCardStates(flow),
+    });
+  }
+  board.focusCard(card.id);
+  void refreshFlowList();
+  return { cardId: card.id };
+}
+
 api.onFlowMcpOpen(({ reqId, flowId }) => {
-  void (async () => {
-    const flow = await api.getFlow(flowId);
-    if (!flow) {
-      api.flowMcpOpened(reqId, { error: "Flow not found" });
-      return;
-    }
-    let card = board
-      .getCards()
-      .find((c): c is FlowCard => c.kind === "flow" && c.flowId === flow.id);
-    if (card?.runId) {
-      api.flowMcpOpened(reqId, { error: "This flow is already running." });
-      return;
-    }
-    if (card) {
-      board.updateFlowCard(card.id, {
-        title: flow.name,
-        steps: flowStepsToCardStates(flow),
-        runStatus: "idle",
-      });
-    } else {
-      card = board.addFlow({
-        flowId: flow.id,
-        title: flow.name,
-        steps: flowStepsToCardStates(flow),
-      });
-    }
-    board.focusCard(card.id);
-    void refreshFlowList();
-    api.flowMcpOpened(reqId, { cardId: card.id });
-  })();
+  void placeFlowCard(flowId).then((res) => api.flowMcpOpened(reqId, res));
 });
+
+// Next-step suggestions under Claude cards. flowId → the Claude card whose
+// suggestion opened it, so the strip can show that run's progress.
+const nextRunWatch = new Map<string, string>();
+api.onClaudeNextSteps(({ cardId, picks }) =>
+  board.setClaudeNextSteps(cardId, picks)
+);
+function updateNextRun(event: FlowEvent): void {
+  const claudeCardId = nextRunWatch.get(event.flowId);
+  if (!claudeCardId) return;
+  if (event.type === "finished" || event.type === "aborted") {
+    nextRunWatch.delete(event.flowId);
+    board.setClaudeNextRun(claudeCardId, null);
+    return;
+  }
+  if (event.type === "output") return;
+  const flowCard = board
+    .getCards()
+    .find((c): c is FlowCard => c.kind === "flow" && c.flowId === event.flowId);
+  if (!flowCard) return;
+  const steps = flowCard.steps || [];
+  board.setClaudeNextRun(claudeCardId, {
+    name: flowCard.title,
+    done: steps.filter((s) => s.status === "ok").length,
+    total: steps.length,
+  });
+}
 // Claude's session_create: a new Claude card grows out of the caller, linked to
 // it. The prompt is pasted into the input box once it is ready, never sent.
 api.onClaudeMcpCreate(({ reqId, sourceCardId, cwd, title, prompt }) => {

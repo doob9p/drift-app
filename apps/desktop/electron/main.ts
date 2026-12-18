@@ -105,6 +105,7 @@ import { createAppControlPolicy } from "./app-control-policy";
 import { randomUUID as webAiRequestId } from "node:crypto";
 import { createFlowRunner } from "./flow-runner";
 import { createFlowMcp } from "./flow-mcp";
+import { createNextStepHost } from "./next-step-host";
 import type { FlowStep } from "@drift/core";
 import {
   createClaudeHost,
@@ -173,6 +174,14 @@ let sessionStore: SessionStore;
 let flowsStore: ReturnType<typeof createFlowsStore>;
 let flowRunner: ReturnType<typeof createFlowRunner>;
 let flowMcp: ReturnType<typeof createFlowMcp> | null = null;
+/** Suggests the next Flow under a Claude session once a turn ends. */
+const nextSteps = createNextStepHost({
+  dataDir: () => dataDir(),
+  listFlows: () => flowsStore.list(),
+  cwdOf: (cardId) => claudeSessions.get(cardId)?.cwd,
+  cardIds: () => [...claudeSessions.keys()],
+  send: (payload) => mainWindow?.webContents.send("claude:next-steps", payload),
+});
 const tabs = new Map<string, Tab>();
 /** Open Claude board cards (for MCP list_sessions / send_to_session). */
 const claudeSessions = new Map<string, ClaudeSessionRecord>();
@@ -363,6 +372,7 @@ function ensureClaudeHost(): ClaudeHost {
       const prev = rec?.status;
       if (rec) rec.status = payload.status;
       mainWindow?.webContents.send("claude:hook", payload);
+      nextSteps.onHook(payload);
       notifyClaudeStatus({
         win: mainWindow,
         locale: appSettings.locale,
@@ -426,6 +436,7 @@ function unregisterClaudeByTab(tabId: string): void {
   if (!cardId) return;
   claudeTabToCard.delete(tabId);
   claudeSessions.delete(cardId);
+  nextSteps.forget(cardId);
 }
 function clampUnit(value: unknown, fallback: number): number {
   const n = typeof value === "number" ? value : Number(value);
@@ -2531,6 +2542,22 @@ function registerIpc(): void {
   );
 
   ipcMain.handle(
+    "claude:next-feedback",
+    async (
+      _e,
+      input: {
+        cardId: string;
+        flowId: string;
+        stage: "test" | "deploy" | "verify";
+        action: "accept" | "dismiss";
+      }
+    ) => {
+      if (!input || typeof input.cardId !== "string" || typeof input.flowId !== "string") return;
+      await nextSteps.feedback(input);
+    }
+  );
+
+  ipcMain.handle(
     "claude:update-session",
     async (
       _e,
@@ -3867,6 +3894,7 @@ app.whenReady().then(async () => {
     localPtyOpts,
     emit: (event) => {
       flowMcp?.observe(event);
+      nextSteps.onFlowEvent(event);
       mainWindow?.webContents.send("flows:event", event);
     },
   });

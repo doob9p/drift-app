@@ -50,7 +50,7 @@ import type {
   PdfCardInk,
   TerminalCard,
 } from "./board-types.js";
-import type { WebCard } from "./board-types.js";
+import type { WebCard, ClaudeNextPick } from "./board-types.js";
 import { basenamePath, highlightArtifactHtml, renderArtifactHtml } from "./artifact-preview.js";
 import { renderMarkdown } from "./markdown.js";
 import {
@@ -181,6 +181,12 @@ export type BoardPaneHandlers = {
   onDropPdfFiles?: (files: File[], at: { x: number; y: number }) => void;
   /** Talk to Claude about this PDF: focus the linked Claude card or open one. quote = selected text. */
   onPdfAsk?: (pdfCardId: string, quote?: PdfSelection) => void;
+  /** A suggested next Flow was clicked under a Claude card. */
+  onClaudeNextPick?: (cardId: string, pick: ClaudeNextPick) => void;
+  /** The suggestion strip under a Claude card was closed. */
+  onClaudeNextDismiss?: (cardId: string, picks: ClaudeNextPick[]) => void;
+  /** "보기" on a running suggested Flow: focus its card. */
+  onClaudeNextView?: (cardId: string) => void;
   onFlowRun: (cardId: string) => void;
   onFlowAbort: (cardId: string) => void;
   onFlowApprove: (cardId: string, stepId: string) => void;
@@ -536,6 +542,13 @@ export type BoardPane = {
     >
   ) => void;
   setClaudeAgentStatus: (cardId: string, status: ClaudeAgentStatus) => void;
+  /** Next-step suggestions under a Claude card (empty hides the strip). */
+  setClaudeNextSteps: (cardId: string, picks: ClaudeNextPick[]) => void;
+  /** Progress of a suggested Flow that is running (null clears it). */
+  setClaudeNextRun: (
+    cardId: string,
+    run: { name: string; done: number; total: number } | null
+  ) => void;
   /** Branch and git status marks in a Claude card's header (null clears them). */
   setClaudeGit: (cardId: string, marks: Array<{ text: string; tone: string; title: string }> | null) => void;
   /** Outline these cards (e.g. while their branch is hovered in the Git drawer). */
@@ -4341,6 +4354,93 @@ export function createBoardPane(
     document.addEventListener("keydown", onOverflowKeydown, true);
   }
 
+  const nextPicks = new Map<string, ClaudeNextPick[]>();
+  const nextRun = new Map<
+    string,
+    { name: string; done: number; total: number }
+  >();
+
+  function nextReasonText(p: ClaudeNextPick): string {
+    const r = p.reason;
+    if (r.kind === "edited") return t("next.reason.edited", { count: String(r.count) });
+    if (r.kind === "verify") return t("next.reason.verify");
+    return r.days === undefined
+      ? t("next.reason.deployFirst")
+      : t("next.reason.deploy", { days: String(r.days) });
+  }
+
+  function syncClaudeNextUi(cardId: string): void {
+    const host = cardEls
+      .get(cardId)
+      ?.querySelector("[data-claude-next]") as HTMLElement | null;
+    if (!host) return;
+    host.replaceChildren();
+    const run = nextRun.get(cardId);
+    const picks = nextPicks.get(cardId) ?? [];
+    if (run) {
+      const label = document.createElement("span");
+      label.className = "claude-next-run";
+      const spin = document.createElement("span");
+      spin.className = "claude-next-spin";
+      spin.setAttribute("aria-hidden", "true");
+      const text = document.createElement("span");
+      text.className = "claude-next-run-text";
+      text.textContent = t("next.run", {
+        name: run.name,
+        done: String(run.done),
+        total: String(run.total),
+      });
+      const view = document.createElement("button");
+      view.type = "button";
+      view.className = "claude-next-pick";
+      view.textContent = t("next.view");
+      view.addEventListener("click", () => handlers.onClaudeNextView?.(cardId));
+      label.append(spin, text);
+      host.append(label, view);
+      return;
+    }
+    if (!picks.length) return;
+    for (const p of picks) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "claude-next-pick" + (p.main ? " is-main" : "");
+      b.title = nextReasonText(p);
+      if (p.main) {
+        const go = document.createElement("span");
+        go.className = "claude-next-go";
+        go.setAttribute("aria-hidden", "true");
+        go.textContent = "▶";
+        b.append(go);
+      }
+      const name = document.createElement("span");
+      name.className = "claude-next-name";
+      name.textContent = p.name;
+      b.append(name);
+      if (p.lastOk) {
+        const ok = document.createElement("span");
+        ok.className = "claude-next-ok";
+        ok.setAttribute("aria-hidden", "true");
+        ok.textContent = "✓";
+        b.append(ok);
+      }
+      b.addEventListener("click", () => handlers.onClaudeNextPick?.(cardId, p));
+      host.append(b);
+    }
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "claude-next-x";
+    x.title = t("next.dismiss");
+    x.setAttribute("aria-label", t("next.dismiss"));
+    x.textContent = "✕";
+    x.addEventListener("click", () => {
+      const cur = nextPicks.get(cardId) ?? [];
+      nextPicks.delete(cardId);
+      syncClaudeNextUi(cardId);
+      handlers.onClaudeNextDismiss?.(cardId, cur);
+    });
+    host.append(x);
+  }
+
   function buildClaudeCard(card: ClaudeCard): HTMLElement {
     const el = document.createElement("article");
     el.className = "board-card board-card-claude";
@@ -4374,7 +4474,7 @@ export function createBoardPane(
             <span data-claude-model-label></span>
             <span class="mode-caret" aria-hidden="true">${icons.chevronDown(12)}</span>
           </button>
-          <span class="claude-chrome-spacer" aria-hidden="true"></span>
+          <div class="claude-next" data-claude-next></div>
           <input type="file" class="claude-file-input" data-claude-file-input multiple hidden />
           <button type="button" class="icon ghost claude-attach-btn" data-claude-attach data-i18n-title="claude.attach" title="${t("claude.attach")}" aria-label="${t("claude.attach")}">${icons.attach(15)}</button>
           <button type="button" class="icon ghost claude-attach-btn board-card-handoff" data-claude-handoff draggable="true" data-i18n-title="board.handoff" title="${t("board.handoff")}" aria-label="${t("board.handoff")}">${icons.paperPlane(15)}</button>
@@ -4389,6 +4489,7 @@ export function createBoardPane(
     syncClaudeUsageUi(card);
     syncClaudeChromeUi(card);
     syncClaudeConflictUi(card);
+    queueMicrotask(() => syncClaudeNextUi(card.id));
 
     // File paths → Claude prompt (DnD + paperclip picker).
     const body = el.querySelector(".board-card-body") as HTMLElement;
@@ -8293,6 +8394,16 @@ export function createBoardPane(
         setUnseen(el, attention && !seen ? status : undefined);
       }
       schedulePersist();
+    },
+    setClaudeNextSteps(cardId, picks) {
+      if (picks.length) nextPicks.set(cardId, picks);
+      else nextPicks.delete(cardId);
+      syncClaudeNextUi(cardId);
+    },
+    setClaudeNextRun(cardId, run) {
+      if (run) nextRun.set(cardId, run);
+      else nextRun.delete(cardId);
+      syncClaudeNextUi(cardId);
     },
     setClaudeUsage(cardId, usage) {
       const card = cards.find(

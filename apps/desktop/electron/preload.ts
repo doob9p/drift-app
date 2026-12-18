@@ -199,6 +199,29 @@ export type DesktopApi = {
   removeWorktree: (
     worktreePath: string
   ) => Promise<{ ok: true } | { error: string }>;
+  /** Flows Drift suggests under a Claude card once its turn ends (empty = hide). */
+  onClaudeNextSteps: (
+    cb: (payload: {
+      cardId: string;
+      picks: Array<{
+        flowId: string;
+        name: string;
+        stage: "test" | "deploy" | "verify";
+        reason:
+          | { kind: "edited"; count: number }
+          | { kind: "deploy"; days?: number }
+          | { kind: "verify" };
+        lastOk?: boolean;
+        main: boolean;
+      }>;
+    }) => void
+  ) => () => void;
+  claudeNextFeedback: (input: {
+    cardId: string;
+    flowId: string;
+    stage: "test" | "deploy" | "verify";
+    action: "accept" | "dismiss";
+  }) => Promise<void>;
   onClaudeHook: (
     cb: (payload: {
       cardId: string;
@@ -1031,6 +1054,13 @@ const api: DesktopApi = {
   addWorktree: (input) => ipcRenderer.invoke("git:worktree-add", input),
   removeWorktree: (worktreePath) =>
     ipcRenderer.invoke("git:worktree-remove", worktreePath),
+  onClaudeNextSteps: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, payload: Parameters<typeof cb>[0]) =>
+      cb(payload);
+    ipcRenderer.on("claude:next-steps", listener);
+    return () => ipcRenderer.removeListener("claude:next-steps", listener);
+  },
+  claudeNextFeedback: (input) => ipcRenderer.invoke("claude:next-feedback", input),
   onClaudeHook: (cb) => {
     const listener = (
       _e: Electron.IpcRendererEvent,
