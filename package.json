@@ -13,6 +13,7 @@
     "build": "npm run build -w @drift/desktop",
     "typecheck": "npm run typecheck -ws --if-present",
     "test": "npm run test -w @drift/desktop",
+    "verify": "bash scripts/verify.sh",
     "rebuild:native": "npm run rebuild:native -w @drift/desktop",
     "dist:mac": "npm run dist:mac -w @drift/desktop",
     "release:mac": "npm run release:mac -w @drift/desktop",

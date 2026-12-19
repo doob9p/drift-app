@@ -1,0 +1,72 @@
+# CLAUDE.md
+
+Drift — 보드 위에 터미널·SSH·Claude Code·PDF 카드를 펼치는 Electron 데스크톱 앱. 이 파일은 이 저장소에서 작업하는 에이전트가 지킬 규칙이다.
+
+## 저장소 지도
+
+| 경로 | 내용 |
+| --- | --- |
+| `apps/desktop/electron/` | Electron 메인 프로세스·IPC·MCP·정책: `main.ts`, `screen-ai.ts`, `desktop-ai.ts`, `app-blocklist.ts`, `app-control-policy.ts`, `claude-mcp.ts`, `claude-mcp-sessions.cjs`, `handoff.ts` |
+| `apps/desktop/src/renderer/` | 보드 UI (Vite 렌더러, TypeScript) |
+| `apps/desktop/test/` | Vitest 단위 테스트 (`test/**/*.test.ts`) |
+| `packages/core`, `packages/host-local`, `packages/host-ssh` | `@drift/*` npm 워크스페이스 패키지 (TS 소스를 직접 import) |
+| `docs-src/` → `docs/guide/` | VitePress 가이드 원본 → 빌드 결과. `docs-src/`만 고치고 `cd docs-src && npm install && npm run build`로 다시 만든다 |
+| `tools/docs-capture/` | 가이드 스크린샷 캡처 (Puppeteer, 별도 패키지) |
+| `scripts/` | `release.mjs`, `fetch-agent-desktop.mjs`, `fetch-win-openssh.mjs`, `patch-electron-name.mjs`, `after-sign-mac.cjs`, `verify.sh` |
+| `services/pickle-relay/` | Cloudflare Workers 릴레이 (루트 워크스페이스 밖) |
+| `.github/workflows/release-windows.yml` | Windows 릴리스 CI (태그 `v*` / 수동 실행) |
+
+## 명세 고정
+
+작업 전에 세 줄을 먼저 정하고 쉽게 바꾸지 않는다.
+
+- **Goal** — 이번 작업이 끝내야 할 한 가지.
+- **Non-goals** — 이번에 건드리지 않을 것.
+- **DoD** — 실행할 검증 명령과 기대 결과(예: `./scripts/verify.sh` 통과).
+
+범위가 달라지면 코드보다 명세를 먼저 갱신한다. 없는 명령·파일명을 지어내지 말고 `package.json`과 실제 파일에서 확인한다.
+
+## 검증 (실제 명령)
+
+```bash
+npm install          # 의존성 설치 (postinstall에서 node-pty 재빌드)
+npm run typecheck    # 모든 워크스페이스 tsc --noEmit
+npm test             # @drift/desktop vitest run (test/**/*.test.ts)
+npm run build        # vite build → apps/desktop/dist(무시), dist-electron(추적)
+./scripts/verify.sh  # typecheck → test → build (--fast: build 생략)
+```
+
+- `apps/desktop/dist-electron/*.js`는 저장소에 커밋된 빌드 산출물이다. 기능 변경 diff와 섞지 않는다 (`verify.sh`는 실행 전 깨끗했던 경우 원복한다).
+- `npm run release`, `release:*`, `dist:*`는 검증 명령이 아니다.
+
+## 검증·재시도 루프
+
+1. 변경 후 검증 명령을 실행한다. **Exit 0**이면 종료 보고로 넘어간다(무엇을 실행했는지 적는다).
+2. 실패하면 에러 원문을 읽고 원인을 좁혀 고친 뒤 다시 시도한다. 같은 실패에 대한 재시도는 **최대 3회**.
+3. 3회 안에 풀리지 않으면 추측으로 우회하지 말고 멈춘다 — **Ask**: 지금까지 시도, 에러 로그, 의심 지점을 붙여 사용자에게 묻는다.
+4. 테스트를 통과시키려고 테스트·타입 검사·안전 검사를 약화하거나 삭제하지 않는다.
+
+## 절대 규칙 (안전 경계)
+
+- `apps/desktop/electron/app-blocklist.ts`의 `BLOCKED_APPS`와 `app-control-policy.ts`의 앱별 허용 다이얼로그를 약화·우회·제거하지 않는다. `screen-ai.ts`(`screen_*`)와 `desktop-ai.ts`(`desktop_*`)는 같은 정책을 공유하며, 새 앱 제어 도구도 같은 정책을 통과시킨다.
+- 비밀번호 차단 우회 금지: `screen-ai.ts`의 `screen_type` 비밀번호 유사 문자열 거부와 `desktop-ai.ts`의 보안 필드(sensitive ref) 입력 거부를 건드리지 않는다. 비밀번호를 읽거나 대신 입력하지 않는다.
+- `docs/guide/`를 직접 수정하지 않는다. 원본은 `docs-src/`이고 빌드 결과만 커밋한다.
+- 승인 없이 릴리스·배포·버전 범프(`release.mjs`, `release:*`, `dist:*`, `package.json`의 `version`), 강제 푸시(`git push --force`), 파일·브랜치·태그 삭제, PR 머지를 하지 않는다.
+- 비밀(SSH 비밀번호, `.env`, 토큰)을 커밋하거나 로그에 출력하지 않는다. `scripts/release.mjs`는 작업 트리에 커밋되지 않은 변경이 없고 HEAD가 `origin/main`에 포함될 때만 실행된다.
+
+## 분업형 handoff 4칸
+
+다른 세션·카드에 일을 넘길 때는 이 네 칸만 적는다.
+
+```md
+## 목표 (Goal) — 한 줄
+## 맥락 (Context) — 결정된 것, 확인한 파일 경로:줄
+## 완료 조건 (Done when) — 실행할 명령과 기대 결과
+## 경계 (Guardrails) — 하지 말 것, 사용자 제약
+```
+
+## 작업 종료 보고
+
+- **바꾼 것** — 파일 경로와 한 줄 요약
+- **검증** — 실행한 명령과 실제 결과(통과/실패, 테스트 수)
+- **남은 것** — 못 한 일, 확인이 필요한 것, 위험
