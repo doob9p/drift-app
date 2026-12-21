@@ -531,6 +531,15 @@ export type DesktopApi = {
     hostLabel?: string;
     error?: string;
   }>;
+  searchFiles: (input: {
+    id: number;
+    root: string;
+    query: string;
+    mode: "content" | "name";
+    caseSensitive?: boolean;
+    regex?: boolean;
+    wholeWord?: boolean;
+  }) => Promise<import("./file-search").SearchResult>;
   listDir: (dirPath?: string) => Promise<{
     path: string;
     home?: string;
@@ -1328,6 +1337,7 @@ const api: DesktopApi = {
     ipcRenderer.invoke("ssh:install-public-key", input),
   getLocalMetrics: () => ipcRenderer.invoke("metrics:local"),
   getTabMetrics: (tabId) => ipcRenderer.invoke("metrics:tab", tabId),
+  searchFiles: (input) => ipcRenderer.invoke("fs:search", input),
   listDir: (dirPath) => ipcRenderer.invoke("fs:list", dirPath),
   listTabDir: (tabId, dirPath) =>
     ipcRenderer.invoke("fs:list-tab", { tabId, dirPath }),

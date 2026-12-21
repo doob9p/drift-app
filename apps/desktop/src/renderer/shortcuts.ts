@@ -60,6 +60,13 @@ export const SHORTCUTS: ShortcutDef[] = [
     win: "Ctrl+F",
   },
   {
+    id: "search-files",
+    category: "general",
+    labelKey: "shortcuts.searchFiles",
+    mac: "⌘⇧F",
+    win: "Ctrl+Shift+F",
+  },
+  {
     id: "save",
     category: "general",
     labelKey: "shortcuts.save",

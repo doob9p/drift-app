@@ -1,5 +1,5 @@
 /**
- * Files tab → "Changes": branch, staged / unstaged files with line counts,
+ * Files tab segment (Files | Search | Changes). Changes: branch, staged / unstaged files with line counts,
  * a commit message box (with an AI draft) and Commit. Only shown for a local
  * folder inside a git repo.
  */
@@ -11,13 +11,14 @@ import { escapeHtml } from "./html.js";
 import { icons } from "./icons.js";
 import { t } from "./i18n.js";
 import { showToast } from "./toast.js";
+import { mountSearch } from "./search-pane.js";
 
 type Api = Pick<
   DesktopApi,
-  "readGitChanges" | "stageGitPaths" | "commitGitStaged" | "suggestGitMessage"
+  "readGitChanges" | "stageGitPaths" | "commitGitStaged" | "suggestGitMessage" | "searchFiles"
 >;
 
-type Mode = "files" | "changes";
+type Mode = "files" | "search" | "changes";
 const VIEW_KEY = "drift.gc.view";
 const POLL_MS = 5000;
 
@@ -75,7 +76,7 @@ export function mountGitChanges(deps: {
   onOpenDiff: (w: WorkingTarget) => void;
   /** Close that diff when its file is committed or gone. */
   onCloseDiff: () => void;
-  onOpenFile: (absPath: string) => void;
+  onOpenFile: (absPath: string, loc?: { line?: number; column?: number; length?: number }) => void;
 }) {
   const { api, view, filesPanel } = deps;
 
@@ -83,11 +84,21 @@ export function mountGitChanges(deps: {
   seg.className = "gc-seg hidden";
   seg.innerHTML = `
     <button type="button" data-mode="files">${escapeHtml(t("gc.files"))}</button>
+    <button type="button" data-mode="search">${escapeHtml(t("gc.search"))}</button>
     <button type="button" data-mode="changes">${escapeHtml(t("gc.changes"))}<span class="gc-count hidden"></span></button>`;
   const host = document.createElement("div");
   host.className = "gc-host hidden";
+  const searchHost = document.createElement("div");
+  searchHost.className = "gc-host sr-host hidden";
   view.insertBefore(seg, filesPanel);
+  view.appendChild(searchHost);
   view.appendChild(host);
+  const search = mountSearch({
+    api,
+    host: searchHost,
+    getRoot: deps.getRoot,
+    onOpenFile: (p, loc) => deps.onOpenFile(p, loc),
+  });
 
   let mode: Mode = "files";
   let rootSeen = "";
@@ -156,18 +167,21 @@ export function mountGitChanges(deps: {
   function apply(): void {
     decorate();
     const isRepo = data.repo;
-    seg.classList.toggle("hidden", !isRepo);
-    if (!isRepo) mode = "files";
+    seg.classList.toggle("hidden", !rootSeen);
+    if (!isRepo && mode === "changes") mode = "files";
+    if (!rootSeen) mode = "files";
     const n = total();
     const count = seg.querySelector(".gc-count") as HTMLElement;
     count.textContent = String(n);
     count.classList.toggle("hidden", n === 0);
+    seg.querySelector<HTMLElement>('[data-mode="changes"]')!.classList.toggle("hidden", !isRepo);
     seg.querySelectorAll<HTMLElement>("button").forEach((b) => {
       const on = b.dataset.mode === mode;
       b.classList.toggle("on", on);
       b.setAttribute("aria-pressed", String(on));
     });
-    filesPanel.classList.toggle("hidden", mode === "changes" && isRepo);
+    filesPanel.classList.toggle("hidden", mode !== "files");
+    searchHost.classList.toggle("hidden", mode !== "search");
     host.classList.toggle("hidden", !(mode === "changes" && isRepo));
     if (mode === "changes" && isRepo) render();
   }
@@ -436,6 +450,7 @@ export function mountGitChanges(deps: {
     if (!b) return;
     mode = b.dataset.mode as Mode;
     apply();
+    if (mode === "search") search.focus();
     void refresh();
   });
 
@@ -448,12 +463,22 @@ export function mountGitChanges(deps: {
       mode = "files";
       open = null;
       message = "";
+      search.reset();
       apply();
       void refresh();
     } else if (Date.now() - lastFetch >= POLL_MS) void refresh();
   }, 1200);
 
-  return { refresh };
+  /** Open the Search view (⌘⇧F). Needs a local folder on the Files tab. */
+  function showSearch(): void {
+    if (!deps.getRoot()) return;
+    rootSeen = deps.getRoot();
+    mode = "search";
+    apply();
+    search.focus();
+  }
+
+  return { refresh, showSearch };
 }
 
 export type GitChangesController = ReturnType<typeof mountGitChanges>;

@@ -428,7 +428,6 @@ function createPane(
   const backBtn = root.querySelector(
     "[data-path-back]"
   ) as HTMLButtonElement | null;
-  const filterEl = root.querySelector(".files-filter") as HTMLInputElement;
   const treeEl = root.querySelector(".files-tree") as HTMLElement;
   const emptyEl = root.querySelector(".files-empty") as HTMLElement;
   const refreshBtn = root.querySelector("[data-refresh]") as HTMLButtonElement | null;
@@ -448,7 +447,6 @@ function createPane(
   let sessionKey = "";
   let home = "";
   let rootPath = "";
-  let filter = "";
   let enabled = false;
   let emptyMessage = "";
   let metaLabel = "";
@@ -475,9 +473,9 @@ function createPane(
   const transferFill = transferEl.querySelector(
     ".files-transfer-fill"
   ) as HTMLElement;
-  const toolbarEl = root.querySelector(".files-toolbar");
-  if (toolbarEl?.parentElement) {
-    toolbarEl.insertAdjacentElement("afterend", transferEl);
+  const pathbarEl = root.querySelector(".files-pathbar");
+  if (pathbarEl?.parentElement) {
+    pathbarEl.insertAdjacentElement("afterend", transferEl);
   }
 
   function restoreHostMeta(): void {
@@ -794,10 +792,8 @@ function createPane(
     return res.entries;
   }
 
-  function matchesFilter(name: string): boolean {
-    if (!showHidden && isHiddenName(name)) return false;
-    if (!filter) return true;
-    return name.toLowerCase().includes(filter);
+  function isVisible(name: string): boolean {
+    return showHidden || !isHiddenName(name);
   }
 
   function syncShowHiddenBtn(): void {
@@ -807,9 +803,7 @@ function createPane(
     showHiddenBtn.title = showHidden
       ? t("files.hideHidden")
       : t("files.showHidden");
-    showHiddenBtn.innerHTML = showHidden
-      ? icons.eye(12)
-      : icons.eyeOff(12);
+    showHiddenBtn.innerHTML = icons.eye(13);
   }
 
   syncShowHiddenBtn();
@@ -858,7 +852,7 @@ function createPane(
   }
 
   async function fill(container: HTMLElement, dir: string, depth: number): Promise<void> {
-    const entries = (await load(dir)).filter((e) => matchesFilter(e.name));
+    const entries = (await load(dir)).filter((e) => isVisible(e.name));
     const err = errors.get(dir);
     if (err && entries.length === 0) {
       container.innerHTML = `<div class="fs-muted fs-error">${escapeHtml(err)}</div>`;
@@ -871,7 +865,7 @@ function createPane(
     }
     container.innerHTML =
       parts.join("") ||
-      `<div class="fs-muted">${filter ? "No matches" : "Empty"}</div>`;
+      `<div class="fs-muted">Empty</div>`;
     for (const e of entries) {
       if (e.kind !== "dir" || !expanded.has(e.path)) continue;
       const child = childOf(container, e.path);
@@ -1159,11 +1153,6 @@ function createPane(
         }
       };
     });
-  });
-
-  filterEl.addEventListener("input", () => {
-    filter = filterEl.value.trim().toLowerCase();
-    void render();
   });
 
   showHiddenBtn?.addEventListener("click", () => {

@@ -615,14 +615,8 @@ app.innerHTML = `
                     <div class="files-pathbar">
                       <button type="button" class="icon ghost files-back" data-path-back data-i18n-title="files.up" title="Go up" aria-label="Go up" disabled>${icons.back(16)}</button>
                       <nav class="files-path" aria-label="Path"></nav>
-                    </div>
-                    <div class="files-toolbar">
-                      <label class="files-filter-wrap">
-                        <span class="files-filter-ico">${icons.search(12)}</span>
-                        <input class="files-filter" type="search" data-i18n-placeholder="files.filter" placeholder="Filter" />
-                      </label>
-                      <button type="button" class="icon ghost" data-show-hidden data-i18n-title="files.showHidden" title="Show hidden files" aria-pressed="false">${icons.eyeOff(12)}</button>
-                      <button type="button" class="icon ghost" data-refresh data-i18n-title="files.refresh" title="Refresh">${icons.refresh(12)}</button>
+                      <button type="button" class="icon ghost files-act" data-show-hidden data-i18n-title="files.showHidden" title="Show hidden files" aria-pressed="false">${icons.eye(13)}</button>
+                      <button type="button" class="icon ghost files-act" data-refresh data-i18n-title="files.refresh" title="Refresh">${icons.refresh(13)}</button>
                     </div>
                     <div class="files-tree"></div>
                     <div class="files-empty" data-i18n="files.serverEmpty">Connect an SSH session to browse the server</div>
@@ -640,15 +634,9 @@ app.innerHTML = `
                     <div class="files-pathbar">
                       <button type="button" class="icon ghost files-back" data-path-back data-i18n-title="files.up" title="Go up" aria-label="Go up" disabled>${icons.back(16)}</button>
                       <nav class="files-path" aria-label="Path"></nav>
+                      <button type="button" class="icon ghost files-act" data-show-hidden data-i18n-title="files.showHidden" title="Show hidden files" aria-pressed="false">${icons.eye(13)}</button>
+                      <button type="button" class="icon ghost files-act" data-refresh data-i18n-title="files.refresh" title="Refresh">${icons.refresh(13)}</button>
                       <button type="button" class="icon ghost files-open-folder" data-open-folder data-i18n-title="files.openFolder" title="Open folder" aria-label="Open folder">${icons.folderOpen(13)}</button>
-                    </div>
-                    <div class="files-toolbar">
-                      <label class="files-filter-wrap">
-                        <span class="files-filter-ico">${icons.search(12)}</span>
-                        <input class="files-filter" type="search" data-i18n-placeholder="files.filter" placeholder="Filter" />
-                      </label>
-                      <button type="button" class="icon ghost" data-show-hidden data-i18n-title="files.showHidden" title="Show hidden files" aria-pressed="false">${icons.eyeOff(12)}</button>
-                      <button type="button" class="icon ghost" data-refresh data-i18n-title="files.refresh" title="Refresh">${icons.refresh(12)}</button>
                     </div>
                     <div class="files-tree"></div>
                     <div class="files-empty hidden"></div>
@@ -6803,8 +6791,22 @@ const gitChanges = mountGitChanges({
   getRoot: () => (filesPanelEl.classList.contains("has-local") ? filesBrowser.localRootPath() : ""),
   onOpenDiff: (w) => gitPane?.showWorking(w),
   onCloseDiff: () => gitPane?.closeWorking(),
-  onOpenFile: (absPath) => void editorPane.openLocal(absPath),
+  onOpenFile: (absPath, loc) => void editorPane.openLocal(absPath, loc),
 });
+
+// ⌘⇧F: capture phase so a focused terminal or editor never sees it.
+window.addEventListener(
+  "keydown",
+  (ev) => {
+    const mod = isMacPlatform() ? ev.metaKey : ev.ctrlKey;
+    if (!mod || !ev.shiftKey || ev.altKey || ev.key.toLowerCase() !== "f") return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    setNav("files");
+    gitChanges.showSearch();
+  },
+  true
+);
 
 async function handleTerminalWebLink(
   href: string,

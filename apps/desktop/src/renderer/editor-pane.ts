@@ -277,12 +277,12 @@ export function createEditorPane(opts: {
 }): {
   openLocal: (
     path: string,
-    loc?: { line?: number; column?: number }
+    loc?: { line?: number; column?: number; length?: number }
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
   openRemote: (
     tabId: string,
     path: string,
-    loc?: { line?: number; column?: number }
+    loc?: { line?: number; column?: number; length?: number }
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
   isOpen: () => boolean;
   isFocused: () => boolean;
@@ -543,7 +543,7 @@ export function createEditorPane(opts: {
     return openSearchPanel(view);
   }
 
-  function jumpToLocation(line?: number, column?: number): void {
+  function jumpToLocation(line?: number, column?: number, length?: number): void {
     if (line == null || line < 1) return;
     const doc = view.state.doc;
     if (doc.lines < 1) return;
@@ -554,8 +554,9 @@ export function createEditorPane(opts: {
         ? Math.min(column, lineObj.length + 1)
         : 1;
     const pos = lineObj.from + (col - 1);
+    const end = length && length > 0 ? Math.min(pos + length, lineObj.to) : pos;
     view.dispatch({
-      selection: { anchor: pos, head: pos },
+      selection: { anchor: pos, head: end },
       scrollIntoView: true,
     });
     view.focus();
@@ -567,6 +568,7 @@ export function createEditorPane(opts: {
     path: string;
     line?: number;
     column?: number;
+    length?: number;
   }): Promise<{ ok: true } | { ok: false; error: string }> {
     if (activeId) persistActiveFromView();
     const existing = docs.find(
@@ -577,7 +579,7 @@ export function createEditorPane(opts: {
     );
     if (existing) {
       await activate(existing.id);
-      jumpToLocation(input.line, input.column);
+      jumpToLocation(input.line, input.column, input.length);
       return { ok: true };
     }
     const result =
@@ -621,7 +623,7 @@ export function createEditorPane(opts: {
         };
     docs.push(doc);
     await activate(doc.id);
-    jumpToLocation(input.line, input.column);
+    jumpToLocation(input.line, input.column, input.length);
     return { ok: true };
   }
 
@@ -737,18 +739,19 @@ export function createEditorPane(opts: {
   return {
     openLocal: (
       path: string,
-      loc?: { line?: number; column?: number }
+      loc?: { line?: number; column?: number; length?: number }
     ) =>
       openDoc({
         scope: "local",
         path,
         line: loc?.line,
         column: loc?.column,
+        length: loc?.length,
       }),
     openRemote: (
       tabId: string,
       path: string,
-      loc?: { line?: number; column?: number }
+      loc?: { line?: number; column?: number; length?: number }
     ) =>
       openDoc({
         scope: "remote",
@@ -756,6 +759,7 @@ export function createEditorPane(opts: {
         path,
         line: loc?.line,
         column: loc?.column,
+        length: loc?.length,
       }),
     isOpen: () => !root.classList.contains("hidden") && docs.length > 0,
     isFocused: () => {

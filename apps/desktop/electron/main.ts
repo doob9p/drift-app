@@ -148,6 +148,7 @@ import {
   unstagePaths,
 } from "./git-changes";
 import { findCommitSession, readCommit, readFileDiff } from "./git-commit";
+import { searchFiles } from "./file-search";
 import { readBranchPrs } from "./git-prs";
 import { createPotomonService, registerPotomonIpc } from "./potomon/service";
 import { createInboxService, registerInboxIpc, type InboxService } from "./inbox/service";
@@ -3431,6 +3432,24 @@ function registerIpc(): void {
       return collectRemoteMetrics(tab.backend as SshPtyBackend);
     }
     return collectLocalMetrics();
+  });
+
+  // Only the newest search keeps running; an older one stops as soon as it notices.
+  let latestSearch = 0;
+  ipcMain.handle("fs:search", async (_e, input?: { id?: number; root?: string; query?: string; mode?: string; caseSensitive?: boolean; regex?: boolean; wholeWord?: boolean }) => {
+    const id = typeof input?.id === "number" ? input.id : 0;
+    latestSearch = Math.max(latestSearch, id);
+    return searchFiles(
+      {
+        root: typeof input?.root === "string" ? input.root : "",
+        query: typeof input?.query === "string" ? input.query : "",
+        mode: input?.mode === "name" ? "name" : "content",
+        caseSensitive: input?.caseSensitive === true,
+        regex: input?.regex === true,
+        wholeWord: input?.wholeWord === true,
+      },
+      () => id < latestSearch
+    );
   });
 
   ipcMain.handle("fs:list", async (_e, dirPath?: string) => {
