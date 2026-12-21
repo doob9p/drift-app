@@ -10,7 +10,19 @@ import { escapeHtml } from "./html.js";
 import { icons } from "./icons.js";
 import { getLocale, t } from "./i18n.js";
 
-type Api = Pick<DesktopApi, "readGitCommit" | "readGitFileDiff" | "findGitCommitSession">;
+type Api = Pick<DesktopApi, "readGitCommit" | "readGitFileDiff" | "findGitCommitSession" | "readGitChangeDiff">;
+
+/** One file of the working tree (not a commit): shown with its diff in the same panel. */
+export type WorkingTarget = {
+  repo: string;
+  path: string;
+  side: "staged" | "unstaged";
+  untracked: boolean;
+  status: string;
+  add: number;
+  del: number;
+  binary: boolean;
+};
 
 export type DetailTarget = {
   repo: string;
@@ -30,6 +42,8 @@ export type DetailDeps = {
   openSession: (s: CommitSession) => void;
   openFile: (absPath: string) => void;
   onClose: () => void;
+  /** The X of an uncommitted file's diff: nothing else is showing, so close the drawer. */
+  onCloseWorking?: () => void;
 };
 
 const DIFF_LINES = 600;
@@ -70,6 +84,50 @@ export function diffLines(diff: string, max = DIFF_LINES): { lines: Array<{ kind
   return { lines: out.slice(0, max), more: Math.max(0, out.length - max) };
 }
 
+export type SplitCell = { no: number; text: string; kind: "ctx" | "add" | "del" } | null;
+export type SplitRow = { hunk: string } | { left: SplitCell; right: SplitCell };
+
+/** Unified diff lines → before/after rows with line numbers. A run of removed lines pairs with the added lines that follow it. */
+export function splitRows(lines: Array<{ kind: "add" | "del" | "hunk" | "ctx"; text: string }>): SplitRow[] {
+  const rows: SplitRow[] = [];
+  let oldNo = 0;
+  let newNo = 0;
+  let dels: Array<{ no: number; text: string }> = [];
+  let adds: Array<{ no: number; text: string }> = [];
+  const flush = () => {
+    const n = Math.max(dels.length, adds.length);
+    for (let i = 0; i < n; i++) {
+      const d = dels[i];
+      const a = adds[i];
+      rows.push({
+        left: d ? { no: d.no, text: d.text, kind: "del" } : null,
+        right: a ? { no: a.no, text: a.text, kind: "add" } : null,
+      });
+    }
+    dels = [];
+    adds = [];
+  };
+  for (const l of lines) {
+    if (l.kind === "hunk") {
+      flush();
+      const m = l.text.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+      oldNo = m ? Number(m[1]) : 0;
+      newNo = m ? Number(m[2]) : 0;
+      rows.push({ hunk: l.text });
+    } else if (l.kind === "del") {
+      dels.push({ no: oldNo++, text: l.text.slice(1) });
+    } else if (l.kind === "add") {
+      adds.push({ no: newNo++, text: l.text.slice(1) });
+    } else {
+      flush();
+      const text = l.text.slice(1);
+      rows.push({ left: { no: oldNo++, text, kind: "ctx" }, right: { no: newNo++, text, kind: "ctx" } });
+    }
+  }
+  flush();
+  return rows;
+}
+
 export function mountGitDetail(deps: DetailDeps) {
   const { api, host } = deps;
   const split = document.createElement("div");
@@ -98,6 +156,7 @@ export function mountGitDetail(deps: DetailDeps) {
   function setOpen(on: boolean): void {
     panel.classList.toggle("hidden", !on);
     split.classList.toggle("hidden", !on);
+    if (!on) panel.classList.remove("is-working");
   }
 
   function renderSession(s: CommitSession | null | "loading"): void {
@@ -123,9 +182,22 @@ export function mountGitDetail(deps: DetailDeps) {
     box.querySelector("[data-session-open]")!.addEventListener("click", () => deps.openSession(s));
   }
 
+  /** Last diff drawn, so it can be redrawn when the panel is resized across the split threshold. */
+  let lastDiff: { text: string | null; opts: { truncated?: boolean; error?: boolean; binary?: boolean } } | null = null;
+  let wide = false;
+  const SPLIT_ON = 760;
+  const SPLIT_OFF = 720;
+
+  function splitCell(c: SplitCell, side: "l" | "r"): string {
+    if (!c) return `<span class="gsr-ln"></span><span class="gsr-tx is-empty"></span>`;
+    return `<span class="gsr-ln is-${c.kind}">${c.no}</span><span class="gsr-tx is-${c.kind}">${escapeHtml(c.text) || " "}</span>`;
+  }
+
   function renderDiff(text: string | null, opts: { truncated?: boolean; error?: boolean; binary?: boolean } = {}): void {
+    lastDiff = { text, opts };
     const pre = panel.querySelector<HTMLElement>("[data-diff]");
     if (!pre) return;
+    pre.classList.remove("is-split");
     if (opts.binary) {
       pre.innerHTML = `<span class="git-diff-note">${escapeHtml(t("git.diff.binary"))}</span>`;
       return;
@@ -139,10 +211,32 @@ export function mountGitDetail(deps: DetailDeps) {
       pre.innerHTML = `<span class="git-diff-note">${escapeHtml(t("git.diff.empty"))}</span>`;
       return;
     }
-    pre.innerHTML =
-      lines.map((l) => `<span class="git-diff-line is-${l.kind}">${escapeHtml(l.text) || " "}</span>`).join("") +
-      (more || opts.truncated ? `<span class="git-diff-note">${escapeHtml(t("git.diff.more", { n: String(more) }))}</span>` : "");
+    const note =
+      more || opts.truncated ? `<span class="git-diff-note">${escapeHtml(t("git.diff.more", { n: String(more) }))}</span>` : "";
+    if (wide) {
+      pre.classList.add("is-split");
+      pre.innerHTML =
+        splitRows(lines)
+          .map((r) =>
+            "hunk" in r
+              ? `<div class="gsr gsr-hunk">${escapeHtml(r.hunk)}</div>`
+              : `<div class="gsr">${splitCell(r.left, "l")}${splitCell(r.right, "r")}</div>`
+          )
+          .join("") + note;
+      return;
+    }
+    pre.innerHTML = lines.map((l) => `<span class="git-diff-line is-${l.kind}">${escapeHtml(l.text) || " "}</span>`).join("") + note;
   }
+
+  // Wide drawer: before and after side by side, like an editor's diff. Narrow: one column.
+  new ResizeObserver(() => {
+    const w = panel.clientWidth;
+    if (!w) return;
+    const next = wide ? w >= SPLIT_OFF : w >= SPLIT_ON;
+    if (next === wide) return;
+    wide = next;
+    if (lastDiff) renderDiff(lastDiff.text, lastDiff.opts);
+  }).observe(panel);
 
   async function loadDiff(f: CommitFile): Promise<void> {
     if (!target || !detail) return;
@@ -231,8 +325,48 @@ export function mountGitDetail(deps: DetailDeps) {
     if (pick) pickFile(Number(pick.dataset.pick));
   });
 
+  async function showWorking(w: WorkingTarget): Promise<void> {
+    const my = ++seq;
+    target = null;
+    detail = null;
+    setOpen(true);
+    panel.classList.add("is-working");
+    const sideLabel = t(w.side === "staged" ? "gc.staged" : "gc.unstaged");
+    panel.innerHTML = `
+      <div class="git-detail-head">
+        <h3 class="git-detail-subject">${fileNameHtml(w.path)}</h3>
+        <button type="button" class="icon ghost" data-open-working aria-label="${escapeHtml(t("git.detail.open"))}" title="${escapeHtml(t("git.detail.open"))}" ${
+          w.status === "D" ? "disabled" : ""
+        }>${icons.externalLink(13)}</button>
+        <button type="button" class="icon ghost" data-detail-close aria-label="${escapeHtml(t("git.detail.close"))}" title="${escapeHtml(
+          t("git.detail.close")
+        )}">${icons.close(13)}</button>
+      </div>
+      <div class="git-detail-meta">
+        <span class="git-file-st st-${escapeHtml(w.status)}">${escapeHtml(w.status)}</span>
+        <span>${escapeHtml(sideLabel)}</span>
+        ${w.binary ? "" : `<span class="git-add">+${w.add}</span><span class="git-del">−${w.del}</span>`}
+      </div>
+      <pre class="git-diff" data-diff></pre>`;
+    panel.querySelector("[data-detail-close]")!.addEventListener("click", () => {
+      close();
+      deps.onCloseWorking ? deps.onCloseWorking() : deps.onClose();
+    });
+    panel.querySelector("[data-open-working]")!.addEventListener("click", () => deps.openFile(joinPath(w.repo, w.path)));
+    if (w.binary) {
+      renderDiff(null, { binary: true });
+      return;
+    }
+    renderDiff(null);
+    const res = await api.readGitChangeDiff({ repo: w.repo, path: w.path, side: w.side, untracked: w.untracked });
+    if (my !== seq) return;
+    if ("error" in res) renderDiff(null, { error: true });
+    else renderDiff(res.diff, { truncated: res.truncated });
+  }
+
   async function show(next: DetailTarget): Promise<void> {
     const my = ++seq;
+    panel.classList.remove("is-working");
     target = next;
     detail = null;
     setOpen(true);
@@ -287,7 +421,9 @@ export function mountGitDetail(deps: DetailDeps) {
     split.addEventListener("pointercancel", end);
   });
 
-  return { show, close, isOpen };
+  const isWorking = () => panel.classList.contains("is-working");
+
+  return { show, showWorking, close, isOpen, isWorking };
 }
 
 export type GitDetailController = ReturnType<typeof mountGitDetail>;

@@ -1,0 +1,163 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  buildChanges,
+  cleanMessage,
+  commitMessageOk,
+  commitStaged,
+  parseNumstat,
+  parsePorcelain,
+  readChangeDiff,
+  readChanges,
+  safePaths,
+  stagePaths,
+  unstagePaths,
+} from "../electron/git-changes";
+
+describe("parsePorcelain", () => {
+  it("reads staged, unstaged, untracked and renames", () => {
+    const out = ["M  a.ts", " M b.ts", "MM c.ts", "?? new dir/x.txt", "R  new.ts", "old.ts", "A  d.ts", ""].join("\0");
+    expect(parsePorcelain(out)).toEqual([
+      { x: "M", y: " ", path: "a.ts" },
+      { x: " ", y: "M", path: "b.ts" },
+      { x: "M", y: "M", path: "c.ts" },
+      { x: "?", y: "?", path: "new dir/x.txt" },
+      { x: "R", y: " ", path: "new.ts", oldPath: "old.ts" },
+      { x: "A", y: " ", path: "d.ts" },
+    ]);
+  });
+});
+
+describe("parseNumstat", () => {
+  it("reads counts, binaries and renames", () => {
+    const out = ["3\t1\ta.ts", "-\t-\timg.png", "5\t0\t", "old.ts", "new.ts", ""].join("\0");
+    const m = parseNumstat(out);
+    expect(m.get("a.ts")).toEqual({ add: 3, del: 1, binary: false });
+    expect(m.get("img.png")).toEqual({ add: 0, del: 0, binary: true });
+    expect(m.get("new.ts")).toEqual({ add: 5, del: 0, binary: false });
+  });
+});
+
+describe("buildChanges", () => {
+  it("splits a file into staged and unstaged sides with counts", () => {
+    const staged = new Map([["c.ts", { add: 2, del: 1, binary: false }]]);
+    const unstaged = new Map([["c.ts", { add: 7, del: 0, binary: false }]]);
+    const files = buildChanges(
+      parsePorcelain(["MM c.ts", "?? n.txt", "!! ignored.log", ""].join("\0")),
+      staged,
+      unstaged
+    );
+    expect(files).toEqual([
+      {
+        path: "c.ts",
+        staged: { status: "M", add: 2, del: 1, binary: false },
+        unstaged: { status: "M", add: 7, del: 0, binary: false },
+      },
+      { path: "n.txt", unstaged: { status: "U", add: 0, del: 0, binary: false } },
+    ]);
+  });
+});
+
+describe("safePaths", () => {
+  it("accepts repo-relative paths only", () => {
+    expect(safePaths(["a/b.ts", "c.ts"])).toEqual(["a/b.ts", "c.ts"]);
+    expect(safePaths(["../x"])).toBeNull();
+    expect(safePaths(["/etc/passwd"])).toBeNull();
+    expect(safePaths(["C:\\x"])).toBeNull();
+    expect(safePaths([])).toBeNull();
+    expect(safePaths("a")).toBeNull();
+  });
+});
+
+describe("commit message helpers", () => {
+  it("rejects empty messages", () => {
+    expect(commitMessageOk("  ")).toBe(false);
+    expect(commitMessageOk("fix: x")).toBe(true);
+  });
+  it("strips code fences from generated text", () => {
+    expect(cleanMessage("```\nfeat: add x\n```")).toBe("feat: add x");
+  });
+});
+
+describe("working tree flow (real git repo)", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  function sh(cwd: string, ...args: string[]): void {
+    execFileSync("git", ["-C", cwd, ...args], { stdio: "ignore" });
+  }
+
+  it("shows, stages, unstages and commits", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "drift-gc-"));
+    dirs.push(dir);
+    sh(dir, "init", "-q", "-b", "main");
+    sh(dir, "config", "user.email", "t@example.com");
+    sh(dir, "config", "user.name", "t");
+    sh(dir, "config", "commit.gpgsign", "false");
+    writeFileSync(path.join(dir, "a.txt"), "one\n");
+    sh(dir, "add", "-A");
+    sh(dir, "commit", "-q", "-m", "init");
+
+    writeFileSync(path.join(dir, "a.txt"), "one\ntwo\n");
+    writeFileSync(path.join(dir, "b.txt"), "new\n");
+
+    let ch = await readChanges(dir);
+    if (!ch.repo) throw new Error("not a repo");
+    expect(ch.branch).toBe("main");
+    expect(ch.files.map((f) => [f.path, f.staged?.status, f.unstaged?.status])).toEqual([
+      ["a.txt", undefined, "M"],
+      ["b.txt", undefined, "U"],
+    ]);
+    expect(ch.files[0].unstaged).toMatchObject({ add: 1, del: 0 });
+
+    expect(await stagePaths(dir, ["a.txt", "b.txt"])).toEqual({ ok: true });
+    ch = await readChanges(dir);
+    if (!ch.repo) throw new Error("not a repo");
+    expect(ch.files.map((f) => [f.path, f.staged?.status, f.unstaged?.status])).toEqual([
+      ["a.txt", "M", undefined],
+      ["b.txt", "A", undefined],
+    ]);
+
+    expect(await unstagePaths(dir, ["b.txt"])).toEqual({ ok: true });
+    const diff = await readChangeDiff(dir, "b.txt", "unstaged", true);
+    expect("diff" in diff && diff.diff).toContain("+new");
+
+    const done = await commitStaged(dir, "feat: add two");
+    expect("ok" in done && done.hash.length).toBeGreaterThan(0);
+    ch = await readChanges(dir);
+    if (!ch.repo) throw new Error("not a repo");
+    expect(ch.files.map((f) => f.path)).toEqual(["b.txt"]);
+  });
+
+  it("reports a non-repo folder", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "drift-gc-"));
+    dirs.push(dir);
+    expect(await readChanges(dir)).toEqual({ repo: false });
+  });
+});
+
+describe("splitRows (side-by-side diff)", () => {
+  it("numbers lines and pairs removed with added", async () => {
+    const { splitRows } = await import("../src/renderer/git-detail");
+    const rows = splitRows([
+      { kind: "hunk", text: "@@ -10,3 +10,4 @@" },
+      { kind: "ctx", text: " keep" },
+      { kind: "del", text: "-old" },
+      { kind: "add", text: "+new" },
+      { kind: "add", text: "+extra" },
+      { kind: "ctx", text: " tail" },
+    ]);
+    expect(rows).toEqual([
+      { hunk: "@@ -10,3 +10,4 @@" },
+      { left: { no: 10, text: "keep", kind: "ctx" }, right: { no: 10, text: "keep", kind: "ctx" } },
+      { left: { no: 11, text: "old", kind: "del" }, right: { no: 11, text: "new", kind: "add" } },
+      { left: null, right: { no: 12, text: "extra", kind: "add" } },
+      { left: { no: 12, text: "tail", kind: "ctx" }, right: { no: 13, text: "tail", kind: "ctx" } },
+    ]);
+  });
+});

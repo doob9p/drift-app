@@ -20,7 +20,7 @@ import {
   type LaneRow,
   type Seg,
 } from "./git-lanes.js";
-import { mountGitDetail } from "./git-detail.js";
+import { mountGitDetail, type WorkingTarget } from "./git-detail.js";
 import type { CommitSession } from "../../electron/git-commit";
 import type { BranchPr } from "../../electron/git-prs";
 
@@ -30,6 +30,7 @@ type Api = Pick<
   | "listClaudeProjects"
   | "readGitCommit"
   | "readGitFileDiff"
+  | "readGitChangeDiff"
   | "findGitCommitSession"
   | "readGitPrs"
   | "openExternal"
@@ -286,6 +287,7 @@ export function mountGitPane(deps: {
     openSession: deps.openSession,
     openFile: deps.openFile,
     onClose: () => select(null),
+    onCloseWorking: () => close(),
   });
 
   let repo: string | null = null;
@@ -584,6 +586,8 @@ export function mountGitPane(deps: {
   }
 
   function open(path: string): void {
+    // Opening the history again leaves a file diff behind.
+    if (detail.isWorking()) detail.close();
     const changed = !repo || normPath(repo) !== normPath(path);
     stage.classList.add("open");
     if (changed) {
@@ -777,6 +781,17 @@ export function mountGitPane(deps: {
     isOpen,
     scheduleRefresh,
     refreshCards,
+    /** Drop a working-file diff if one is showing (a commit's detail stays). */
+    closeWorking() {
+      if (detail.isWorking()) detail.close();
+    },
+    /** Open the drawer on `w.repo` and show one uncommitted file's diff. */
+    showWorking(w: WorkingTarget) {
+      open(w.repo);
+      selected = null;
+      queuePaint();
+      void detail.showWorking(w);
+    },
   };
 }
 

@@ -130,6 +130,27 @@ export type DesktopApi = {
     at: number;
     paths: string[];
   }) => Promise<import("./git-commit").CommitSession | null>;
+  readGitChanges: (input: {
+    repo: string;
+  }) => Promise<import("./git-changes").GitChanges>;
+  stageGitPaths: (input: {
+    repo: string;
+    paths: string[];
+    unstage?: boolean;
+  }) => Promise<{ ok: true } | { error: string }>;
+  commitGitStaged: (input: {
+    repo: string;
+    message: string;
+  }) => Promise<{ ok: true; hash: string } | { error: string }>;
+  readGitChangeDiff: (input: {
+    repo: string;
+    path: string;
+    side: "staged" | "unstaged";
+    untracked?: boolean;
+  }) => Promise<{ diff: string; truncated: boolean } | { error: string }>;
+  suggestGitMessage: (input: {
+    repo: string;
+  }) => Promise<{ message: string } | { error: string }>;
   listClaudeTranscripts: () => Promise<{
     sessions: Array<{
       id: string;
@@ -1034,6 +1055,11 @@ const api: DesktopApi = {
   readGitPeek: (input) => ipcRenderer.invoke("git:peek", input),
   readGitFileDiff: (input) => ipcRenderer.invoke("git:file-diff", input),
   findGitCommitSession: (input) => ipcRenderer.invoke("git:commit-session", input),
+  readGitChanges: (input) => ipcRenderer.invoke("git:changes", input),
+  stageGitPaths: (input) => ipcRenderer.invoke("git:stage", input),
+  commitGitStaged: (input) => ipcRenderer.invoke("git:commit-staged", input),
+  readGitChangeDiff: (input) => ipcRenderer.invoke("git:change-diff", input),
+  suggestGitMessage: (input) => ipcRenderer.invoke("git:suggest-message", input),
   listClaudeTranscripts: () => ipcRenderer.invoke("claude:list-transcripts"),
   deleteClaudeTranscript: (sessionId) =>
     ipcRenderer.invoke("claude:delete-transcript", sessionId),

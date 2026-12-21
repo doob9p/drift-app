@@ -86,6 +86,7 @@ import {
   Eraser,
   Undo2,
   List,
+  FolderTree,
 } from "lucide";
 
 type IconOpts = {
@@ -167,6 +168,7 @@ export const icons = {
   eraser: (size = 14) => lucideSvg(Eraser, { size }),
   undo: (size = 14) => lucideSvg(Undo2, { size }),
   list: (size = 14) => lucideSvg(List, { size }),
+  folderTree: (size = 14) => lucideSvg(FolderTree, { size }),
   save: (size = 14) => lucideSvg(Save, { size }),
   close: (size = 14) => lucideSvg(X, { size, strokeWidth: 2 }),
   inbox: (size = 16) => lucideSvg(Inbox, { size }),

@@ -961,10 +961,8 @@ function createPane(
     if (!p || !kind) return;
     e.preventDefault();
     selectRow(p);
-    if (kind === "dir") {
-      goToDir(p);
-      return;
-    }
+    // Folders only expand or collapse on click; going into one is in the right-click menu.
+    if (kind === "dir") return;
     if (opts.onOpenFile) {
       void opts.onOpenFile(p);
     } else {
@@ -990,7 +988,7 @@ function createPane(
       danger?: boolean;
       disabled?: boolean;
     }> = [];
-    items.push({ id: "insert", label: t("files.insertPath") });
+    if (kind === "dir") items.push({ id: "enter", label: t("files.goInto") });
     if (kind === "file" && opts.onOpenFile) {
       items.push({ id: "open", label: t("files.openEditor") });
     }
@@ -1034,8 +1032,8 @@ function createPane(
           extras[Number(action.slice(6))]?.run();
           return;
         }
-        if (action === "insert") {
-          void opts.onInsertPath(targetPath);
+        if (action === "enter") {
+          goToDir(targetPath);
           return;
         }
         if (action === "open" && opts.onOpenFile) {

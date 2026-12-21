@@ -30,6 +30,7 @@ import {
 } from "./meeting-pane.js";
 import { showToast } from "./toast.js";
 import { openHandoffSheet } from "./handoff-sheet.js";
+import { mountGitChanges } from "./git-changes.js";
 import { mountGitPane, type GitPaneController } from "./git-pane.js";
 import { escapeHtml } from "./html.js";
 import { createJournalSidebar } from "./journal-sidebar.js";
@@ -3114,6 +3115,7 @@ window.addEventListener("focus", () => {
   if (settingsModalOpen && settingsCategory === "permissions") void renderSettingsPermissions();
   projectsRail?.scheduleRefresh();
   gitPane?.scheduleRefresh();
+  void gitChanges.refresh();
 });
 
 function flowStepsToCardStates(flow: FlowDef): FlowCardStepState[] {
@@ -6793,6 +6795,17 @@ const filesBrowser = createFilesBrowser({
   onTransferProgress: (cb) => api.onTransferProgress(cb),
 });
 
+const filesPanelEl = document.getElementById("files-panel")!;
+const gitChanges = mountGitChanges({
+  api,
+  view: filesPanelEl.parentElement as HTMLElement,
+  filesPanel: filesPanelEl,
+  getRoot: () => (filesPanelEl.classList.contains("has-local") ? filesBrowser.localRootPath() : ""),
+  onOpenDiff: (w) => gitPane?.showWorking(w),
+  onCloseDiff: () => gitPane?.closeWorking(),
+  onOpenFile: (absPath) => void editorPane.openLocal(absPath),
+});
+
 async function handleTerminalWebLink(
   href: string,
   tabId: string,
@@ -7128,6 +7141,7 @@ api.onClaudeHook((payload) => {
   if (payload.editedFile || payload.status !== "running") {
     projectsRail?.scheduleRefresh(1500);
     gitPane?.scheduleRefresh();
+    void gitChanges.refresh();
   } else {
     gitPane?.refreshCards();
   }

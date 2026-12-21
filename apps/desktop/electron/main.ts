@@ -137,6 +137,16 @@ import {
   resolveGitRoot,
 } from "./claude-projects";
 import { readGitGraph, readGitPeek } from "./git-graph";
+import {
+  commitMessageOk,
+  commitStaged,
+  generateMessage,
+  readChangeDiff,
+  readChanges,
+  safePaths,
+  stagePaths,
+  unstagePaths,
+} from "./git-changes";
 import { findCommitSession, readCommit, readFileDiff } from "./git-commit";
 import { readBranchPrs } from "./git-prs";
 import { createPotomonService, registerPotomonIpc } from "./potomon/service";
@@ -2638,6 +2648,29 @@ function registerIpc(): void {
       });
     }
   );
+
+  ipcMain.handle("git:changes", async (_e, p?: { repo?: unknown }) => {
+    if (!str(p?.repo)) return { repo: false };
+    return readChanges(str(p?.repo));
+  });
+  ipcMain.handle("git:stage", async (_e, p?: { repo?: unknown; paths?: unknown; unstage?: unknown }) => {
+    const paths = safePaths(p?.paths);
+    if (!str(p?.repo) || !paths) return { error: "Missing file" };
+    return p?.unstage === true ? unstagePaths(str(p?.repo), paths) : stagePaths(str(p?.repo), paths);
+  });
+  ipcMain.handle("git:commit-staged", async (_e, p?: { repo?: unknown; message?: unknown }) => {
+    if (!str(p?.repo) || !commitMessageOk(p?.message)) return { error: "Message is required" };
+    return commitStaged(str(p?.repo), p.message);
+  });
+  ipcMain.handle("git:change-diff", async (_e, p?: { repo?: unknown; path?: unknown; side?: unknown; untracked?: unknown }) => {
+    const paths = safePaths([p?.path]);
+    if (!str(p?.repo) || !paths) return { error: "Missing file" };
+    return readChangeDiff(str(p?.repo), paths[0], p?.side === "staged" ? "staged" : "unstaged", p?.untracked === true);
+  });
+  ipcMain.handle("git:suggest-message", async (_e, p?: { repo?: unknown }) => {
+    if (!str(p?.repo)) return { error: "Repository path is required" };
+    return generateMessage(str(p?.repo));
+  });
 
   ipcMain.handle("claude:list-transcripts", async () => {
     const onBoard = new Set(
