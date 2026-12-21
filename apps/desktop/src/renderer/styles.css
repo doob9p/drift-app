@@ -6693,7 +6693,8 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   flex-direction: column;
   gap: 0.55rem;
   padding: 0 0.55rem 1rem;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   min-height: 0;
 }
 
