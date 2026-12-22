@@ -38,6 +38,7 @@ import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { languages } from "@codemirror/language-data";
 import { icons } from "./icons.js";
+import { renderMarkdown } from "./markdown.js";
 import { t } from "./i18n.js";
 import { showToast } from "./toast.js";
 import { conflictExtension, conflictTheme, gotoConflict, type ConflictAiPayload } from "./conflict-ext.js";
@@ -408,12 +409,16 @@ export function createEditorPane(opts: {
       <div class="editor-path" id="editor-path"></div>
       <div class="editor-actions">
         <button type="button" class="ghost hidden" id="btn-editor-inbox" title="수신함으로 보내기 (⌘⇧I)" aria-label="수신함으로 보내기">${icons.paperPlane(14)}<span>수신함으로 보내기</span></button>
+        <button type="button" class="ghost hidden" id="btn-editor-preview" aria-pressed="true" title="${t("editor.preview")} (⌘⇧V)" aria-label="${t("editor.preview")}">${icons.eye(14)}<span>${t("editor.preview")}</span></button>
         <button type="button" class="ghost" id="btn-editor-pin" data-i18n-title="editor.pinBoard" title="${t("editor.pinBoard")}" aria-label="${t("editor.pinBoard")}">${icons.pin(14)}<span data-i18n="editor.pinBoard">${t("editor.pinBoard")}</span></button>
         <button type="button" class="ghost" id="btn-editor-save" title="Save">${icons.save(14)}<span data-i18n="editor.save">${t("editor.save")}</span></button>
         <button type="button" class="ghost" id="btn-editor-close" title="Close">${icons.close(14)}</button>
       </div>
     </div>
-    <div class="editor-body" id="editor-body"></div>
+    <div class="editor-main" id="editor-main">
+      <div class="editor-body" id="editor-body"></div>
+      <div class="editor-preview msg-body md hidden" id="editor-preview"></div>
+    </div>
     <div class="editor-image hidden" id="editor-image">
       <img id="editor-image-el" alt="" />
     </div>
@@ -423,6 +428,9 @@ export function createEditorPane(opts: {
   const tabsEl = root.querySelector("#editor-tabs") as HTMLElement;
   const pathEl = root.querySelector("#editor-path") as HTMLElement;
   const bodyEl = root.querySelector("#editor-body") as HTMLElement;
+  const mainEl = root.querySelector("#editor-main") as HTMLElement;
+  const previewEl = root.querySelector("#editor-preview") as HTMLElement;
+  const previewBtn = root.querySelector("#btn-editor-preview") as HTMLButtonElement;
   const imageWrap = root.querySelector("#editor-image") as HTMLElement;
   const imageEl = root.querySelector("#editor-image-el") as HTMLImageElement;
   const statusEl = root.querySelector("#editor-status") as HTMLElement;
@@ -452,6 +460,61 @@ export function createEditorPane(opts: {
     /* ignore */
   }
 
+  // Markdown files get a rendered preview next to the source.
+  const PREVIEW_KEY = "drift.editor.mdPreview";
+  let previewOn = true;
+  try {
+    previewOn = localStorage.getItem(PREVIEW_KEY) !== "0";
+  } catch {
+    /* ignore */
+  }
+  let previewTimer: number | undefined;
+  let syncingScroll = false;
+
+  function isMarkdownDoc(doc: EditorDoc | null): boolean {
+    return !!doc && doc.kind === "text" && /\.(md|markdown|mdx)$/i.test(doc.path);
+  }
+
+  function renderPreview(): void {
+    const doc = activeDoc();
+    if (!isMarkdownDoc(doc) || !previewOn) return;
+    // YAML front matter would render as a rule plus a stray heading; show it as code.
+    const src = view.state.doc
+      .toString()
+      .replace(/^---\r?\n([\s\S]*?)\r?\n---[ \t]*(\r?\n|$)/, "```yaml\n$1\n```\n");
+    previewEl.innerHTML = renderMarkdown(src);
+  }
+
+  function schedulePreview(): void {
+    window.clearTimeout(previewTimer);
+    previewTimer = window.setTimeout(renderPreview, 120);
+  }
+
+  function syncPreviewChrome(): void {
+    const isMd = isMarkdownDoc(activeDoc());
+    const show = isMd && previewOn;
+    previewBtn.classList.toggle("hidden", !isMd);
+    previewBtn.setAttribute("aria-pressed", previewOn ? "true" : "false");
+    previewBtn.classList.toggle("is-on", previewOn);
+    const was = !previewEl.classList.contains("hidden");
+    previewEl.classList.toggle("hidden", !show);
+    mainEl.classList.toggle("has-preview", show);
+    if (show && !was) renderPreview();
+  }
+
+  function togglePreview(): boolean {
+    if (!isMarkdownDoc(activeDoc())) return false;
+    previewOn = !previewOn;
+    try {
+      localStorage.setItem(PREVIEW_KEY, previewOn ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+    syncPreviewChrome();
+    return true;
+  }
+  previewBtn.addEventListener("click", () => togglePreview());
+
   function activeDoc(): EditorDoc | null {
     return docs.find((d) => d.id === activeId) ?? null;
   }
@@ -478,13 +541,14 @@ export function createEditorPane(opts: {
   }
 
   function showMode(mode: "text" | "image" | "none"): void {
-    bodyEl.classList.toggle("hidden", mode !== "text");
+    mainEl.classList.toggle("hidden", mode !== "text");
     imageWrap.classList.toggle("hidden", mode !== "image");
     saveBtn.classList.toggle("hidden", mode === "image");
   }
 
   function syncChrome(): void {
     const doc = activeDoc();
+    syncPreviewChrome();
     // 내 PC 의 .md 만 수신함으로 보낼 수 있다
     inboxBtn.classList.toggle("hidden", !opts.onSendToInbox || !doc || doc.scope !== "local" || doc.kind !== "text" || !/\.md$/i.test(doc.path));
     if (!doc) {
@@ -613,6 +677,9 @@ export function createEditorPane(opts: {
       });
       await applyLanguage(doc.path);
       await applyIndent(doc);
+      syncPreviewChrome();
+      renderPreview();
+      previewEl.scrollTop = 0;
       view.focus();
     } finally {
       applyingDoc = false;
@@ -825,6 +892,10 @@ export function createEditorPane(opts: {
               run: () => openFind(),
             },
             {
+              key: "Mod-Shift-v",
+              run: () => togglePreview(),
+            },
+            {
               key: "Alt-z",
               run: () => {
                 wrapOn = !wrapOn;
@@ -870,6 +941,7 @@ export function createEditorPane(opts: {
           if (update.docChanged && !applyingDoc) {
             doc.content = update.state.doc.toString();
             doc.dirty = doc.content !== doc.original;
+            schedulePreview();
             renderTabs();
             syncChrome();
           } else if (update.selectionSet) {
@@ -878,6 +950,19 @@ export function createEditorPane(opts: {
         }),
       ],
     }),
+  });
+
+  // Keep the preview roughly aligned with the source while scrolling.
+  view.scrollDOM.addEventListener("scroll", () => {
+    if (previewEl.classList.contains("hidden") || syncingScroll) return;
+    const src = view.scrollDOM;
+    const max = src.scrollHeight - src.clientHeight;
+    if (max <= 0) return;
+    syncingScroll = true;
+    previewEl.scrollTop = (src.scrollTop / max) * (previewEl.scrollHeight - previewEl.clientHeight);
+    requestAnimationFrame(() => {
+      syncingScroll = false;
+    });
   });
 
   pinBtn.onclick = () => {
