@@ -5284,7 +5284,13 @@ body.is-resizing-editor {
   color: var(--text);
 }
 
-.editor-tab.dirty .editor-tab-name {
+.editor-tab.dirty .editor-tab-ico {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+
+.editor-tab-name {
   color: var(--warn);
 }
 
@@ -10270,7 +10276,7 @@ html.is-mac .update-bar {
 
 .conflict-diff-hunk {
   margin: 0;
-  font: 0.72rem/1.45 var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font: 12px/1.5 var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   background: var(--panel);
   border-radius: 8px;
   padding: 0.35rem 0;
@@ -11498,6 +11504,7 @@ button.git-session:hover {
 }
 
 .git-file-name {
+  font-size: 13px;
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -11538,8 +11545,8 @@ button.git-session:hover {
   border-radius: 9px;
   background: var(--term);
   font-family: var(--mono);
-  font-size: 0.7rem;
-  line-height: 1.6;
+  font-size: 13px;
+  line-height: 1.55;
   overflow-x: auto;
   flex: none;
 }
@@ -13474,6 +13481,7 @@ button.git-session:hover {
   min-height: 0;
   overflow: auto;
   padding-bottom: 0.8rem;
+  font-size: 13px;
 }
 .gc-grp {
   display: flex;
@@ -13861,6 +13869,7 @@ button.git-session:hover {
   flex: none;
 }
 .sr-base {
+  font-size: 13px;
   flex: none;
   max-width: 60%;
   overflow: hidden;
@@ -13885,7 +13894,7 @@ button.git-session:hover {
   cursor: pointer;
   color: var(--text-2);
   font-family: var(--mono, ui-monospace, monospace);
-  font-size: 0.72rem;
+  font-size: 12px;
 }
 .sr-ln {
   flex: none;

@@ -8,6 +8,7 @@ import type { CommitDetail, CommitFile, CommitSession } from "../../electron/git
 import { copyText } from "./clipboard.js";
 import { escapeHtml } from "./html.js";
 import { icons } from "./icons.js";
+import { highlightLinesHtml } from "./artifact-preview.js";
 import { getLocale, t } from "./i18n.js";
 
 type Api = Pick<DesktopApi, "readGitCommit" | "readGitFileDiff" | "findGitCommitSession" | "readGitChangeDiff">;
@@ -63,9 +64,11 @@ function fileNameHtml(p: string): string {
 }
 
 /** Unified diff → colored lines, without the file header git prints first. */
-export function diffLines(diff: string, max = DIFF_LINES): { lines: Array<{ kind: "add" | "del" | "hunk" | "ctx"; text: string }>; more: number } {
+export type DiffLine = { kind: "add" | "del" | "hunk" | "ctx"; text: string; html?: string };
+
+export function diffLines(diff: string, max = DIFF_LINES): { lines: DiffLine[]; more: number } {
   const all = diff.split("\n");
-  const out: Array<{ kind: "add" | "del" | "hunk" | "ctx"; text: string }> = [];
+  const out: DiffLine[] = [];
   let body = false;
   for (const line of all) {
     if (!body) {
@@ -84,24 +87,24 @@ export function diffLines(diff: string, max = DIFF_LINES): { lines: Array<{ kind
   return { lines: out.slice(0, max), more: Math.max(0, out.length - max) };
 }
 
-export type SplitCell = { no: number; text: string; kind: "ctx" | "add" | "del" } | null;
+export type SplitCell = { no: number; text: string; kind: "ctx" | "add" | "del"; html?: string } | null;
 export type SplitRow = { hunk: string } | { left: SplitCell; right: SplitCell };
 
 /** Unified diff lines → before/after rows with line numbers. A run of removed lines pairs with the added lines that follow it. */
-export function splitRows(lines: Array<{ kind: "add" | "del" | "hunk" | "ctx"; text: string }>): SplitRow[] {
+export function splitRows(lines: DiffLine[]): SplitRow[] {
   const rows: SplitRow[] = [];
   let oldNo = 0;
   let newNo = 0;
-  let dels: Array<{ no: number; text: string }> = [];
-  let adds: Array<{ no: number; text: string }> = [];
+  let dels: Array<{ no: number; text: string; html?: string }> = [];
+  let adds: Array<{ no: number; text: string; html?: string }> = [];
   const flush = () => {
     const n = Math.max(dels.length, adds.length);
     for (let i = 0; i < n; i++) {
       const d = dels[i];
       const a = adds[i];
       rows.push({
-        left: d ? { no: d.no, text: d.text, kind: "del" } : null,
-        right: a ? { no: a.no, text: a.text, kind: "add" } : null,
+        left: d ? { no: d.no, text: d.text, kind: "del", html: d.html } : null,
+        right: a ? { no: a.no, text: a.text, kind: "add", html: a.html } : null,
       });
     }
     dels = [];
@@ -115,13 +118,16 @@ export function splitRows(lines: Array<{ kind: "add" | "del" | "hunk" | "ctx"; t
       newNo = m ? Number(m[2]) : 0;
       rows.push({ hunk: l.text });
     } else if (l.kind === "del") {
-      dels.push({ no: oldNo++, text: l.text.slice(1) });
+      dels.push({ no: oldNo++, text: l.text.slice(1), html: l.html });
     } else if (l.kind === "add") {
-      adds.push({ no: newNo++, text: l.text.slice(1) });
+      adds.push({ no: newNo++, text: l.text.slice(1), html: l.html });
     } else {
       flush();
       const text = l.text.slice(1);
-      rows.push({ left: { no: oldNo++, text, kind: "ctx" }, right: { no: newNo++, text, kind: "ctx" } });
+      rows.push({
+        left: { no: oldNo++, text, kind: "ctx", html: l.html },
+        right: { no: newNo++, text, kind: "ctx", html: l.html },
+      });
     }
   }
   flush();
@@ -190,7 +196,32 @@ export function mountGitDetail(deps: DetailDeps) {
 
   function splitCell(c: SplitCell, side: "l" | "r"): string {
     if (!c) return `<span class="gsr-ln"></span><span class="gsr-tx is-empty"></span>`;
-    return `<span class="gsr-ln is-${c.kind}">${c.no}</span><span class="gsr-tx is-${c.kind}">${escapeHtml(c.text) || " "}</span>`;
+    return `<span class="gsr-ln is-${c.kind}">${c.no}</span><span class="gsr-tx is-${c.kind}">${c.html ?? (escapeHtml(c.text) || " ")}</span>`;
+  }
+
+  /** File the diff on screen belongs to; picks the syntax colors. */
+  let diffPath = "";
+
+  /** Color each hunk's before/after text with the file's grammar, like the editor does. Context lines take the after side. */
+  async function highlightDiff(lines: DiffLine[], path: string): Promise<boolean> {
+    let done = false;
+    let start = 0;
+    while (start < lines.length) {
+      let end = start + 1;
+      while (end < lines.length && lines[end].kind !== "hunk") end++;
+      const body = lines.slice(start, end).filter((l) => l.kind !== "hunk");
+      const oldSide = body.filter((l) => l.kind !== "add");
+      const newSide = body.filter((l) => l.kind !== "del");
+      const [o, n] = await Promise.all([
+        highlightLinesHtml(path, oldSide.map((l) => l.text.slice(1))),
+        highlightLinesHtml(path, newSide.map((l) => l.text.slice(1))),
+      ]);
+      if (o) oldSide.forEach((l, i) => (l.html = o[i] || " "));
+      if (n) newSide.forEach((l, i) => (l.html = n[i] || " "));
+      if (o || n) done = true;
+      start = end;
+    }
+    return done;
   }
 
   function renderDiff(text: string | null, opts: { truncated?: boolean; error?: boolean; binary?: boolean } = {}): void {
@@ -213,6 +244,7 @@ export function mountGitDetail(deps: DetailDeps) {
     }
     const note =
       more || opts.truncated ? `<span class="git-diff-note">${escapeHtml(t("git.diff.more", { n: String(more) }))}</span>` : "";
+    const draw = (): void => {
     if (wide) {
       pre.classList.add("is-split");
       pre.innerHTML =
@@ -225,7 +257,22 @@ export function mountGitDetail(deps: DetailDeps) {
           .join("") + note;
       return;
     }
-    pre.innerHTML = lines.map((l) => `<span class="git-diff-line is-${l.kind}">${escapeHtml(l.text) || " "}</span>`).join("") + note;
+    pre.innerHTML =
+      lines
+        .map((l) =>
+          l.html != null
+            ? `<span class="git-diff-line is-${l.kind}">${escapeHtml(l.text[0] ?? "")}${l.html}</span>`
+            : `<span class="git-diff-line is-${l.kind}">${escapeHtml(l.text) || " "}</span>`
+        )
+        .join("") + note;
+    };
+    draw();
+    const path = diffPath;
+    if (path) {
+      void highlightDiff(lines, path).then((ok) => {
+        if (ok && lastDiff?.text === text) draw();
+      });
+    }
   }
 
   // Wide drawer: before and after side by side, like an editor's diff. Narrow: one column.
@@ -245,6 +292,7 @@ export function mountGitDetail(deps: DetailDeps) {
       return;
     }
     const my = seq;
+    diffPath = f.path;
     renderDiff(null);
     const res = await api.readGitFileDiff({ repo: target.repo, hash: detail.hash, path: f.path, oldPath: f.oldPath });
     if (my !== seq) return;
@@ -357,6 +405,7 @@ export function mountGitDetail(deps: DetailDeps) {
       renderDiff(null, { binary: true });
       return;
     }
+    diffPath = w.path;
     renderDiff(null);
     const res = await api.readGitChangeDiff({ repo: w.repo, path: w.path, side: w.side, untracked: w.untracked });
     if (my !== seq) return;

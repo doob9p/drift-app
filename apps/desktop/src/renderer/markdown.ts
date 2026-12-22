@@ -16,6 +16,31 @@ document.addEventListener("click", (e) => {
   });
 });
 
+// 코드 블록 문법 색: 어디에 그려지든 한 곳에서 비동기로 입힌다 (에디터와 같은 One Dark 색)
+const HL_MAX_CHARS = 20_000;
+let hlQueued = false;
+function highlightPending(): void {
+  hlQueued = false;
+  for (const code of document.querySelectorAll<HTMLElement>("pre.md-code code[data-lang]:not([data-hl])")) {
+    code.dataset.hl = "1";
+    const text = code.textContent ?? "";
+    if (!text || text.length > HL_MAX_CHARS) continue;
+    const lang = code.dataset.lang ?? "";
+    void import("./artifact-preview.js")
+      .then((m) => m.highlightLinesByLang(lang, text.split("\n")))
+      .then((lines) => {
+      if (lines && code.isConnected && code.textContent === text) code.innerHTML = lines.join("\n");
+    });
+  }
+}
+if (typeof MutationObserver !== "undefined" && typeof document !== "undefined" && document.documentElement) {
+  new MutationObserver(() => {
+    if (hlQueued) return;
+    hlQueued = true;
+    requestAnimationFrame(highlightPending);
+  }).observe(document.documentElement, { childList: true, subtree: true });
+}
+
 function escapeHtml(s: string): string {
   return s
     .replaceAll("&", "&amp;")
@@ -46,7 +71,7 @@ const md = new Marked({
     code({ text, lang }: Tokens.Code) {
       const label = (lang || "").trim().split(/\s+/)[0] || "code";
       const copy = escapeHtml(t("chat.copyCode"));
-      return `<pre class="md-code"><div class="md-code-bar"><span class="md-code-lang">${escapeHtml(label)}</span><button type="button" class="md-copy" data-copy-code data-i18n-title="chat.copyCode" title="${copy}" aria-label="${copy}">${icons.copy(12)}</button></div><code>${escapeHtml(text.replace(/\n$/, ""))}</code></pre>`;
+      return `<pre class="md-code"><div class="md-code-bar"><span class="md-code-lang">${escapeHtml(label)}</span><button type="button" class="md-copy" data-copy-code data-i18n-title="chat.copyCode" title="${copy}" aria-label="${copy}">${icons.copy(12)}</button></div><code${lang ? ` data-lang="${escapeHtml(label)}"` : ""}>${escapeHtml(text.replace(/\n$/, ""))}</code></pre>`;
     },
     codespan({ text }: Tokens.Codespan) {
       return `<code class="md-inline">${escapeHtml(text)}</code>`;

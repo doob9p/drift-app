@@ -95,3 +95,51 @@ export async function highlightArtifactHtml(path: string, raw: string): Promise<
     return null;
   }
 }
+
+async function highlightLinesWith(
+  desc: LanguageDescription | null,
+  lines: string[]
+): Promise<string[] | null> {
+  if (!desc || !lines.length) return null;
+  try {
+    const support = await desc.load();
+    const text = lines.join("\n");
+    const tree = support.language.parser.parse(text);
+    ensureHlStyle();
+    const out: string[] = [];
+    let cur = "";
+    highlightCode(
+      text,
+      tree,
+      hlHighlighter,
+      (code, classes) => {
+        const e = escapeHtml(code);
+        cur += classes ? `<span class="${classes}">${e}</span>` : e;
+      },
+      () => {
+        out.push(cur);
+        cur = "";
+      }
+    );
+    out.push(cur);
+    return out.length === lines.length ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Per-line highlighted HTML (same colors as the editor). Null when no grammar matches the path. */
+export async function highlightLinesHtml(path: string, lines: string[]): Promise<string[] | null> {
+  if (isMarkdownPath(path) || isDiffPath(path)) return null;
+  return highlightLinesWith(LanguageDescription.matchFilename(languages, basenamePath(path)), lines);
+}
+
+/** Same, for a code fence language name (```tsx, ```json …). */
+export async function highlightLinesByLang(lang: string, lines: string[]): Promise<string[] | null> {
+  const name = lang.trim().toLowerCase();
+  if (!name || name === "md" || name === "markdown" || name === "diff") return null;
+  const desc =
+    LanguageDescription.matchLanguageName(languages, name, true) ??
+    LanguageDescription.matchFilename(languages, `x.${name}`);
+  return highlightLinesWith(desc, lines);
+}

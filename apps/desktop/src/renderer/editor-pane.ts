@@ -40,6 +40,7 @@ import { languages } from "@codemirror/language-data";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { t } from "./i18n.js";
+import { fileIconSvg } from "./file-icons.js";
 import { showToast } from "./toast.js";
 import { conflictExtension, conflictTheme, gotoConflict, type ConflictAiPayload } from "./conflict-ext.js";
 import { hasConflictMarkers } from "./conflict-marks.js";
@@ -588,7 +589,7 @@ export function createEditorPane(opts: {
       .map((d) => {
         const active = d.id === activeId ? " active" : "";
         const dirty = d.dirty ? " dirty" : "";
-        return `<button type="button" class="editor-tab${active}${dirty}" data-id="${escapeHtml(d.id)}" title="${escapeHtml(d.path)}"><span class="editor-tab-name">${escapeHtml(d.name)}${d.dirty ? " •" : ""}</span><span class="editor-tab-close" data-close="${escapeHtml(d.id)}" aria-label="Close">${icons.close(12)}</span></button>`;
+        return `<button type="button" class="editor-tab${active}${dirty}" data-id="${escapeHtml(d.id)}" title="${escapeHtml(d.path)}"><span class="editor-tab-ico">${fileIconSvg(d.name, 14)}</span><span class="editor-tab-name">${escapeHtml(d.name)}${d.dirty ? " •" : ""}</span><span class="editor-tab-close" data-close="${escapeHtml(d.id)}" aria-label="Close">${icons.close(12)}</span></button>`;
       })
       .join("");
   }

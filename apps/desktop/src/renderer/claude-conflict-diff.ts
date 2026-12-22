@@ -1,6 +1,7 @@
 import { icons } from "./icons.js";
 import { t } from "./i18n.js";
 import { lineDiff, type CardEdits } from "./claude-conflicts.js";
+import { highlightLinesHtml } from "./artifact-preview.js";
 
 function esc(s: string): string {
   return s
@@ -92,4 +93,25 @@ export function openConflictDiff(input: {
     input.onFocusCard(btn.dataset.focusCard);
   });
   document.body.append(backdrop);
+  void highlightHunks(backdrop, input.file);
+}
+
+/** Syntax colors per hunk: removed + context lines are one document, added + context lines the other. */
+async function highlightHunks(root: HTMLElement, file: string): Promise<void> {
+  for (const hunk of root.querySelectorAll<HTMLElement>(".conflict-diff-hunk")) {
+    const rows = [...hunk.querySelectorAll<HTMLElement>(".conflict-diff-line")];
+    const texts = rows.map((r) => (r.textContent ?? "").slice(2));
+    const side = (skip: string) => rows.map((r, i) => i).filter((i) => !rows[i].classList.contains(skip));
+    for (const skip of ["op-add", "op-del"]) {
+      const idx = side(skip);
+      const html = await highlightLinesHtml(file, idx.map((i) => texts[i]));
+      if (!html) continue;
+      idx.forEach((i, k) => {
+        const row = rows[i];
+        // context lines take the "after" side, which runs last
+        if (skip === "op-add" && row.classList.contains("op-ctx")) return;
+        row.innerHTML = `${esc((row.textContent ?? "").slice(0, 2))}${html[k] || " "}`;
+      });
+    }
+  }
 }
