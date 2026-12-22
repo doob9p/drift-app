@@ -5178,6 +5178,40 @@ body.is-resizing-col {
   flex: 1 1 auto;
 }
 
+.main-stage.has-editor.has-terminal.board-collapsed .editor-pane {
+  flex: 1 1 auto;
+}
+
+.main-stage.has-editor.has-terminal.board-collapsed .board-stage {
+  display: none;
+}
+
+/* Folded board: a thin strip at the bottom — click or drag up to reopen. */
+.main-stage.has-editor.has-terminal.board-collapsed .main-split {
+  flex: 0 0 7px;
+  height: 7px;
+  background: var(--chrome);
+  border-top: 1px solid var(--line-strong);
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.main-stage.has-editor.has-terminal.board-collapsed .main-split::after {
+  top: 0;
+  height: 100%;
+  transform: none;
+  cursor: pointer;
+}
+
+.main-stage.has-editor.has-terminal.board-collapsed .main-split::before {
+  top: 0;
+  transform: none;
+}
+
+.main-stage.has-editor.has-terminal.board-collapsed .main-split:hover {
+  background: var(--accent-soft);
+}
+
 .main-stage.editor-only .editor-pane {
   flex: 1 1 auto;
   min-height: 0;

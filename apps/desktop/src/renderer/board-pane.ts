@@ -2534,6 +2534,8 @@ export function createBoardPane(
       tileRelayoutRaf = 0;
       const mode = tileLayoutMode;
       if (!mode) return;
+      // Board folded away under the editor: keep the tiles as they were.
+      if (viewport.clientWidth < 40 || viewport.clientHeight < 40) return;
       const vw = Math.max(1, viewport.clientWidth);
       const vh = Math.max(1, viewport.clientHeight);
       if (
