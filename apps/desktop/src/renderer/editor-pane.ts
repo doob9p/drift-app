@@ -371,6 +371,8 @@ export function createEditorPane(opts: {
     content: string
   ) => Promise<WriteResult>;
   onVisibilityChange?: (open: boolean) => void;
+  /** 보고 있는 문서가 바뀔 때(탭 전환·새로 열기). */
+  onActivate?: (doc: { path: string; scope: EditorScope; tabId?: string }) => void;
   /** Pin the active file onto the board as a sticky artifact card. */
   onPinToBoard?: (info: {
     path: string;
@@ -395,6 +397,7 @@ export function createEditorPane(opts: {
   isOpen: () => boolean;
   isFocused: () => boolean;
   getActivePath: () => string | null;
+  getActiveDoc: () => { path: string; scope: EditorScope; tabId?: string } | null;
   getActiveLocalMd: () => { path: string; dirty: boolean } | null;
   listOpenPaths: () => { path: string; name: string }[];
   closeActive: () => Promise<boolean>;
@@ -705,6 +708,8 @@ export function createEditorPane(opts: {
     if (activeId && activeId !== id) persistActiveFromView();
     activeId = id;
     await renderActive();
+    const d = activeDoc();
+    if (d) opts.onActivate?.({ path: d.path, scope: d.scope, tabId: d.tabId });
   }
 
   async function closeDoc(id: string): Promise<void> {
@@ -1028,6 +1033,10 @@ export function createEditorPane(opts: {
       return !!active && root.contains(active);
     },
     getActivePath: () => activeDoc()?.path ?? null,
+    getActiveDoc: () => {
+      const d = activeDoc();
+      return d ? { path: d.path, scope: d.scope, tabId: d.tabId } : null;
+    },
     /** 지금 보고 있는 것이 내 PC 의 .md 면 그 경로·저장 안 됨 여부 */
     getActiveLocalMd: () => {
       const d = activeDoc();

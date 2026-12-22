@@ -617,6 +617,7 @@ app.innerHTML = `
                       <nav class="files-path" aria-label="Path"></nav>
                       <button type="button" class="icon ghost files-act" data-show-hidden data-i18n-title="files.showHidden" title="Show hidden files" aria-pressed="false">${icons.eye(13)}</button>
                       <button type="button" class="icon ghost files-act" data-refresh data-i18n-title="files.refresh" title="Refresh">${icons.refresh(13)}</button>
+                      <button type="button" class="icon ghost files-act" data-collapse-all data-i18n-title="files.collapseAll" title="Collapse all folders">${icons.foldVertical(13)}</button>
                     </div>
                     <div class="files-tree"></div>
                     <div class="files-empty" data-i18n="files.serverEmpty">Connect an SSH session to browse the server</div>
@@ -636,6 +637,7 @@ app.innerHTML = `
                       <nav class="files-path" aria-label="Path"></nav>
                       <button type="button" class="icon ghost files-act" data-show-hidden data-i18n-title="files.showHidden" title="Show hidden files" aria-pressed="false">${icons.eye(13)}</button>
                       <button type="button" class="icon ghost files-act" data-refresh data-i18n-title="files.refresh" title="Refresh">${icons.refresh(13)}</button>
+                      <button type="button" class="icon ghost files-act" data-collapse-all data-i18n-title="files.collapseAll" title="Collapse all folders">${icons.foldVertical(13)}</button>
                       <button type="button" class="icon ghost files-open-folder" data-open-folder data-i18n-title="files.openFolder" title="Open folder" aria-label="Open folder">${icons.folderOpen(13)}</button>
                     </div>
                     <div class="files-tree"></div>
@@ -6542,6 +6544,7 @@ const editorPane = createEditorPane({
     api.writeTabFile(tabId, filePath, content),
   onResolveConflictAI: (filePath, payload) => gitChanges.resolveWithAI(filePath, payload),
   onVisibilityChange: setEditorVisible,
+  onActivate: () => void revealActiveEditorFile(),
   onSendToInbox: (doc) => void sendEditorDocToInbox(doc),
   onPinToBoard({ path, tabId }) {
     void pinArtifact({
@@ -6550,6 +6553,9 @@ const editorPane = createEditorPane({
     });
   },
 });
+document
+  .getElementById("editor-pane")!
+  .addEventListener("focusin", () => void revealActiveEditorFile());
 {
   let dragging = false;
   mainSplit.addEventListener("mousedown", (e) => {
@@ -7099,7 +7105,24 @@ async function applyCwdToFiles(tabId: string, cwd: string): Promise<void> {
   });
 }
 
+/** 열려 있는 에디터 파일을, 지금 보이는 트리 루트 안에 있으면 폴더를 펼쳐 보여 준다. */
+async function revealActiveEditorFile(): Promise<void> {
+  const doc = editorPane.getActiveDoc();
+  if (!doc || !editorPane.isOpen()) return;
+  if (doc.scope === "remote") {
+    if (!doc.tabId || doc.tabId !== filesServerTabId) return;
+    await filesBrowser.revealServer(doc.path, true);
+  } else {
+    await filesBrowser.revealLocal(doc.path, true);
+  }
+}
+
 async function syncFilesPanel(_force = false): Promise<void> {
+  await syncFilesPanelInner();
+  void revealActiveEditorFile();
+}
+
+async function syncFilesPanelInner(): Promise<void> {
   const tab = filesFollowTabId
     ? state.tabs.get(filesFollowTabId)
     : undefined;

@@ -369,7 +369,7 @@ type PaneApi = {
   refresh: () => Promise<void>;
   rootPath: () => string;
   /** Expand ancestors and highlight a file/dir under the pane root. */
-  revealPath: (filePath: string) => Promise<void>;
+  revealPath: (filePath: string, keepRoot?: boolean) => Promise<void>;
   /** Collapse open/closed is remembered per terminal session. */
   setSessionKey: (sessionKey: string | null) => void;
 };
@@ -446,6 +446,9 @@ function createPane(
   const errors = new Map<string, string>();
   /** In-memory tree expand state per terminal, survives tab switches. */
   const sessionExpanded = new Map<string, string[]>();
+  const sessionRoot = new Map<string, string>();
+  /** 세션 복원 직후, 같은 루트가 다시 들어오면 펼침을 지우지 않는다. */
+  let restoreRoot = "";
   let sessionKey = "";
   let home = "";
   let rootPath = "";
@@ -584,6 +587,7 @@ function createPane(
     const key = next || "";
     if (sessionKey && sessionKey !== key) {
       sessionExpanded.set(sessionKey, [...expanded]);
+      if (rootPath) sessionRoot.set(sessionKey, rootPath);
     }
     if (key === sessionKey) {
       applyCollapsed(key ? readCollapsed(key) : false, false);
@@ -595,6 +599,7 @@ function createPane(
     if (saved) {
       for (const p of saved) expanded.add(p);
     }
+    restoreRoot = (key && sessionRoot.get(key)) || "";
     applyCollapsed(key ? readCollapsed(key) : false, false);
   }
 
@@ -1173,6 +1178,15 @@ function createPane(
     void api.refresh();
   });
 
+  root
+    .querySelector("[data-collapse-all]")
+    ?.addEventListener("click", () => {
+      if (!rootPath || !enabled) return;
+      expanded.clear();
+      expanded.add(rootPath);
+      void render();
+    });
+
   pathEl.addEventListener("click", (e) => {
     if (!rootPath || !enabled || pathEditing) return;
     const crumb = (e.target as HTMLElement).closest(
@@ -1356,7 +1370,11 @@ function createPane(
         await render();
         return;
       }
-      const pathChanged = !rootPath || !samePath(rootPath, next);
+      let pathChanged = !rootPath || !samePath(rootPath, next);
+      if (pathChanged && restoreRoot && expanded.size > 0 && samePath(restoreRoot, next)) {
+        pathChanged = false;
+      }
+      restoreRoot = "";
       rootPath = next;
       // New cwd (terminal follow / external set): drop stale expands so a
       // previously visited child is not shown open with "Empty" mid-list.
@@ -1376,6 +1394,8 @@ function createPane(
       if (pathChanged || expanded.size === 0) {
         expanded.clear();
         expanded.add(rootPath);
+      } else {
+        expanded.add(rootPath);
       }
       if (res.path && res.path !== next) {
         cache.set(next, res.entries);
@@ -1389,7 +1409,7 @@ function createPane(
       await render();
     },
     rootPath: () => rootPath,
-    async revealPath(filePath) {
+    async revealPath(filePath, keepRoot = false) {
       if (!enabled || !filePath) return;
       const target = normalizePath(filePath).replace(/\/+$/, "") || "/";
       const parent = pathDirname(target);
@@ -1403,6 +1423,7 @@ function createPane(
           parent === rootNorm ||
           parent.startsWith(`${rootNorm}/`));
       if (!underRoot) {
+        if (keepRoot) return;
         await api.setRoot(parent);
       }
       const rootN = normalizePath(rootPath).replace(/\/+$/, "") || "/";
@@ -1451,8 +1472,8 @@ export type FilesBrowser = {
     message?: string;
   }) => Promise<void>;
   /** Highlight a path in the local or server files pane. */
-  revealLocal: (filePath: string) => Promise<void>;
-  revealServer: (filePath: string) => Promise<void>;
+  revealLocal: (filePath: string, keepRoot?: boolean) => Promise<void>;
+  revealServer: (filePath: string, keepRoot?: boolean) => Promise<void>;
   /** No terminal selected — hide both panes and show an idle hint. */
   setIdle: (message: string) => void;
   /** Bind pane collapse/expand memory to a terminal tab id. */
@@ -1597,8 +1618,8 @@ export function createFilesBrowser(opts: {
       else await local.refresh();
     },
     localRootPath: () => local.rootPath(),
-    revealLocal: (filePath) => local.revealPath(filePath),
-    revealServer: (filePath) => server.revealPath(filePath),
+    revealLocal: (filePath, keepRoot) => local.revealPath(filePath, keepRoot),
+    revealServer: (filePath, keepRoot) => server.revealPath(filePath, keepRoot),
     setServer: async ({ enabled, label, rootPath, message }) => {
       if (label != null) server.setMeta(label);
       if (!enabled) {

@@ -339,8 +339,8 @@ html.is-win .titlebar {
 }
 
 .chrome-btn {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
   border-radius: 8px;
@@ -385,7 +385,7 @@ html.is-win .titlebar {
   padding: 0.2rem 0.35rem;
   border-radius: 999px;
   color: var(--text-2);
-  font-size: 0.68rem;
+  font-size: 0.62rem;
   flex: 0 0 auto;
 }
 
@@ -529,8 +529,8 @@ button.strip-pill {
 }
 
 .strip-icon {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
   border-radius: 8px;
@@ -2898,7 +2898,7 @@ body.is-resizing-col {
   min-height: 0;
   overflow: auto;
   padding: 0.1rem 0.4rem 0.45rem;
-  font-size: 0.78rem;
+  font-size: 13px;
 }
 
 .files-tree.hidden,
@@ -3000,7 +3000,7 @@ body.is-resizing-col {
   display: flex;
   align-items: center;
   gap: 0;
-  min-height: 26px;
+  min-height: 28px;
   border-radius: 8px;
   color: var(--text-2);
 }
