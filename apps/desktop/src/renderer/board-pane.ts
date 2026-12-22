@@ -2,6 +2,13 @@ import { savePdfMarks, loadPdfMarks } from "./pdf-marks-store";
 import type { BoardSizeId } from "@drift/core";
 import { icons } from "./icons.js";
 import { t } from "./i18n.js";
+import {
+  claudeModelOptionFor,
+  claudeModelsMore,
+  claudeModelsPrimary,
+  refreshClaudeModelCatalog,
+  type ClaudeModelOption,
+} from "./claude-model-catalog.js";
 import { isBoardChordEvent, labelWithChord } from "./shortcuts.js";
 import {
   createBoardSnow,
@@ -152,6 +159,8 @@ export type BoardPaneHandlers = {
     cardId: string,
     mode: ClaudePermissionMode
   ) => void;
+  /** Read the live mode from the Claude footer (and sync the card); null = unknown. */
+  onClaudeReadPermissionMode?: (cardId: string) => ClaudePermissionMode | null;
   /** `/model <id>` — alias or full model id. */
   onClaudeSetModel: (cardId: string, model: string) => void;
   onClaudeSetEffort: (cardId: string, effort: ClaudeEffortLevel) => void;
@@ -247,16 +256,6 @@ const CLAUDE_PERMISSION_MODES: Array<{
   },
 ];
 
-type ClaudeModelOption = {
-  /** Value passed to `/model`. */
-  id: string;
-  label: string;
-  /** Substrings matched against statusline model id/label. */
-  match: string[];
-  /** Show “usage credits required” (Fable family). */
-  credits?: boolean;
-};
-
 function claudeModelCreditsBadge(opt: ClaudeModelOption): string {
   if (!opt.credits) return "";
   return `<span class="claude-picker-badge claude-picker-badge-credits" title="${t("claude.model.creditsTip")}">${t("claude.model.credits")}</span>`;
@@ -274,92 +273,6 @@ function claudeModelRowHtml(opt: ClaudeModelOption, card: ClaudeCard): string {
         ${trailing}
       </button>`;
 }
-
-/** Primary picker rows — aliases resolve to the latest of each family. */
-const CLAUDE_MODELS_PRIMARY: ClaudeModelOption[] = [
-  {
-    id: "opus",
-    label: "Opus 5.5",
-    match: ["opus 5.5", "opus-5-5", "claude-opus-5-5", "opus"],
-  },
-  {
-    id: "sonnet",
-    label: "Sonnet 5.5",
-    match: ["sonnet 5.5", "sonnet-5-5", "claude-sonnet-5-5", "sonnet"],
-  },
-  {
-    id: "fable",
-    label: "Fable 5.2",
-    match: ["fable 5.2", "fable-5-2", "claude-fable-5-2", "fable"],
-    credits: true,
-  },
-  {
-    id: "haiku",
-    label: "Haiku 5.5",
-    match: ["haiku 5.5", "haiku-5-5", "claude-haiku-5-5", "haiku"],
-  },
-];
-
-/** “More models” submenu — pinned versions + opusplan. */
-const CLAUDE_MODELS_MORE: ClaudeModelOption[] = [
-  {
-    id: "claude-fable-5-1",
-    label: "Fable 5.1",
-    match: ["fable 5.1", "fable-5-1", "claude-fable-5-1"],
-    credits: true,
-  },
-  {
-    id: "claude-haiku-4-5",
-    label: "Haiku 4.5",
-    match: ["haiku 4.5", "haiku-4-5", "claude-haiku-4-5"],
-  },
-  {
-    id: "claude-sonnet-5",
-    label: "Sonnet 5",
-    match: ["sonnet 5", "claude-sonnet-5"],
-  },
-  {
-    id: "claude-opus-5",
-    label: "Opus 5",
-    match: ["opus 5", "claude-opus-5"],
-  },
-  {
-    id: "claude-fable-5",
-    label: "Fable 5",
-    match: ["fable 5", "claude-fable-5"],
-    credits: true,
-  },
-  {
-    id: "claude-opus-4-8",
-    label: "Opus 4.8",
-    match: ["opus 4.8", "opus-4-8", "claude-opus-4-8"],
-  },
-  {
-    id: "claude-opus-4-7",
-    label: "Opus 4.7",
-    match: ["opus 4.7", "opus-4-7", "claude-opus-4-7"],
-  },
-  {
-    id: "claude-opus-4-6",
-    label: "Opus 4.6",
-    match: ["opus 4.6", "opus-4-6", "claude-opus-4-6"],
-  },
-  {
-    id: "claude-sonnet-4-6",
-    label: "Sonnet 4.6",
-    match: ["sonnet 4.6", "sonnet-4-6", "claude-sonnet-4-6"],
-  },
-  {
-    id: "opusplan",
-    label: "Opus plan",
-    match: ["opusplan", "opus plan"],
-  },
-  {
-    id: "default",
-    label: "Default",
-    match: ["default"],
-  },
-];
 
 const CLAUDE_EFFORT_LEVELS: Array<{
   id: ClaudeEffortLevel;
@@ -400,6 +313,15 @@ function claudeEffortLabel(
   return row ? t(row.labelKey) : level;
 }
 
+/** Effort rows the card's current model accepts (all when unknown). */
+function claudeEffortLevelsFor(card: ClaudeCard): typeof CLAUDE_EFFORT_LEVELS {
+  const opt = claudeModelOptionFor(card.usage?.modelId, card.usage?.modelLabel);
+  const allowed = opt?.effortLevels;
+  if (!allowed?.length) return CLAUDE_EFFORT_LEVELS;
+  const rows = CLAUDE_EFFORT_LEVELS.filter((e) => allowed.includes(e.id));
+  return rows.length ? rows : CLAUDE_EFFORT_LEVELS;
+}
+
 function claudeModelChipLabel(card: ClaudeCard): string {
   const model =
     card.usage?.modelLabel?.trim() || t("claude.model.unknown");
@@ -413,18 +335,8 @@ function modelOptionSelected(
   opt: ClaudeModelOption,
   card: ClaudeCard
 ): boolean {
-  const hay = `${card.usage?.modelId || ""} ${card.usage?.modelLabel || ""}`
-    .toLowerCase()
-    .replace(/_/g, "-");
-  if (!hay.trim()) return false;
-  // Prefer the most specific match first (longer needles).
-  const needles = [...opt.match].sort((a, b) => b.length - a.length);
-  const bestPrimary = CLAUDE_MODELS_PRIMARY.concat(CLAUDE_MODELS_MORE)
-    .flatMap((o) => o.match.map((m) => ({ id: o.id, m })))
-    .sort((a, b) => b.m.length - a.m.length)
-    .find((x) => hay.includes(x.m.toLowerCase()));
-  if (bestPrimary) return bestPrimary.id === opt.id;
-  return needles.some((m) => hay.includes(m.toLowerCase()));
+  const best = claudeModelOptionFor(card.usage?.modelId, card.usage?.modelLabel);
+  return best?.id === opt.id;
 }
 
 type PtyBoardCard = TerminalCard | ClaudeCard;
@@ -4095,7 +4007,10 @@ export function createBoardPane(
 
   function openClaudeModeMenu(anchor: HTMLElement, card: ClaudeCard): void {
     closeTerminalOverflowMenu();
-    const current = card.permissionMode || "auto";
+    const current =
+      handlers.onClaudeReadPermissionMode?.(card.id) ||
+      card.permissionMode ||
+      "auto";
     const menu = document.createElement("div");
     menu.className = "board-overflow-menu claude-chrome-menu";
     menu.setAttribute("role", "menu");
@@ -4125,6 +4040,8 @@ export function createBoardPane(
 
   function openClaudeModelMenu(anchor: HTMLElement, card: ClaudeCard): void {
     closeTerminalOverflowMenu();
+    // Picks up a `claude` update for the next time the menu opens.
+    void refreshClaudeModelCatalog();
     const effortNow =
       card.effortLevel ||
       (card.usage?.effortLevel as ClaudeEffortLevel | undefined) ||
@@ -4137,7 +4054,7 @@ export function createBoardPane(
     menu.setAttribute("role", "menu");
     menu.innerHTML = `
       <div class="claude-picker-head">${t("claude.model.pickerTitle")}</div>
-      ${CLAUDE_MODELS_PRIMARY.map((m) => claudeModelRowHtml(m, card)).join("")}
+      ${claudeModelsPrimary().map((m) => claudeModelRowHtml(m, card)).join("")}
       <button type="button" class="board-overflow-item claude-picker-sub" data-open-effort>
         <span class="board-overflow-label">${t("claude.effort.label")}</span>
         <span class="claude-picker-subval">${effortLabel}</span>
@@ -4197,7 +4114,7 @@ export function createBoardPane(
         fly.classList.add("claude-effort-flyout");
         fly.innerHTML = `
         <div class="claude-effort-desc">${t("claude.effort.desc")}</div>
-        ${CLAUDE_EFFORT_LEVELS.map((e) => {
+        ${claudeEffortLevelsFor(card).map((e) => {
           const selected = e.id === effortNow;
           const badge = e.recommended
             ? `<span class="claude-picker-badge">${t("claude.effort.recommended")}</span>`
@@ -4211,7 +4128,7 @@ export function createBoardPane(
         }).join("")}`;
       } else {
         fly.classList.add("claude-more-flyout");
-        fly.innerHTML = CLAUDE_MODELS_MORE.map((m) =>
+        fly.innerHTML = claudeModelsMore().map((m) =>
           claudeModelRowHtml(m, card)
         ).join("");
       }

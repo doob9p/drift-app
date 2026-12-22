@@ -75,6 +75,7 @@ import {
   shouldRunScheduledJournalBackup,
 } from "./journal-backup";
 import { runClaudePrint } from "./claude-print";
+import { createClaudeModelStore } from "./claude-models";
 import { createAutomationsService } from "./automations";
 import { createAgentRelayService } from "./agent-relay";
 import { createAgentLead } from "./agent-lead";
@@ -691,6 +692,11 @@ function registerAgentRelay(): void {
 function dataDir(): string {
   return path.join(app.getPath("userData"), "drift");
 }
+
+/** `/model` list read from the installed `claude` CLI (cached on disk). */
+const claudeModels = createClaudeModelStore(() =>
+  path.join(dataDir(), "claude-models.json")
+);
 
 function brandAsset(...parts: string[]): string {
   return path.join(__dirname, "../resources/brand", ...parts);
@@ -2483,6 +2489,7 @@ function registerIpc(): void {
     return permissionStatus();
   });
   ipcMain.handle("claude:detect", async () => ensureClaudeHost().detectClaudeCli());
+  ipcMain.handle("claude:models", async () => claudeModels.get());
   ipcMain.handle("claude:get-usage-cache", async () => loadClaudeUsageCache());
 
   ipcMain.handle(

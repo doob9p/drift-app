@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { PipelineRun, PipelineStageKey } from "./pipelines";
+import type { ClaudeModelCatalog } from "./claude-models";
 import type {
   AppLocale,
   AppSettings,
@@ -54,6 +55,8 @@ export type DesktopApi = {
     | { ok: true; path: string; source: "path" | "bundled" }
     | { ok: false; error: string }
   >;
+  /** Models the installed `claude` CLI offers in `/model`; null if unknown. */
+  getClaudeModels: () => Promise<ClaudeModelCatalog | null>;
   openClaude: (input: {
     cwd: string;
     cardId?: string;
@@ -1070,6 +1073,7 @@ const api: DesktopApi = {
   openSsh: (sessionId, size) =>
     ipcRenderer.invoke("term:open-ssh", sessionId, size),
   detectClaude: () => ipcRenderer.invoke("claude:detect"),
+  getClaudeModels: () => ipcRenderer.invoke("claude:models"),
   openClaude: (input) => ipcRenderer.invoke("claude:open", input),
   updateClaudeSession: (input) =>
     ipcRenderer.invoke("claude:update-session", input),

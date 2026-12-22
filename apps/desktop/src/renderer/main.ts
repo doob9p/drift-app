@@ -1,6 +1,8 @@
 import { mountCrew, type CrewState } from "./crew";
 import "./styles.css";
 import { extractEditHunks } from "./claude-conflicts.js";
+import { claudeModelLabel, refreshClaudeModelCatalog } from "./claude-model-catalog.js";
+import { detectClaudePermissionMode } from "./claude-mode-screen.js";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
@@ -89,6 +91,8 @@ declare global {
 }
 
 const api = window.cursorTerm;
+// Model picker rows come from the installed `claude` CLI (falls back to built-ins).
+void refreshClaudeModelCatalog();
 
 type TabView = {
   id: string;
@@ -2742,6 +2746,9 @@ board = createBoardPane(els.boardStage, {
   onClaudeSetPermissionMode(cardId, mode) {
     void setClaudePermissionMode(cardId, mode);
   },
+  onClaudeReadPermissionMode(cardId) {
+    return syncClaudePermissionMode(cardId);
+  },
   onClaudeSetModel(cardId, model) {
     void setClaudeModel(cardId, model);
   },
@@ -4681,6 +4688,19 @@ window.cursorTerm.potomon.onEvent((ev, data) => {
   // 수락 시에만 게임 창을 연다(위 accept 핸들러).
 });
 
+/** 껐다 켜도 돌아올 탭. 보드를 가리거나 임시로 뜨는 화면(회의·에이전트·설정·게임)은 뺀다. */
+const LAST_NAV_KEY = "drift.lastNav";
+const RESTORABLE_NAVS = new Set<NavId>(["sessions", "projects", "files", "flows", "automations", "journal", "inbox"]);
+
+function restoreLastNav(): void {
+  let saved: string | null = null;
+  try {
+    saved = localStorage.getItem(LAST_NAV_KEY);
+  } catch { /* 저장소를 못 읽으면 기본 탭 */ }
+  if (!saved || saved === "sessions" || !RESTORABLE_NAVS.has(saved as NavId)) return;
+  setNav(saved as NavId);
+}
+
 function setNav(id: NavId): void {
   if (id === "potomon" && (!isPotomonUnlocked() || potomonPcHidden)) return;
   if (id === "potomon") {
@@ -4698,6 +4718,11 @@ function setNav(id: NavId): void {
     els.modalSettings.classList.add("hidden");
   }
   activeNav = id;
+  if (RESTORABLE_NAVS.has(id)) {
+    try {
+      localStorage.setItem(LAST_NAV_KEY, id);
+    } catch { /* 저장 못 해도 동작에는 영향 없음 */ }
+  }
   document.querySelectorAll<HTMLElement>(".rail-btn[data-nav]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.nav === id);
   });
@@ -6067,41 +6092,71 @@ async function writeClaudeShiftTabs(tabId: string, count: number): Promise<void>
   }
 }
 
+/** Live Shift+Tab mode read from the Claude card's footer; null = can't tell. */
+function readClaudeScreenMode(tabId: string): ClaudePermissionMode | "other" | null {
+  const tab = state.tabs.get(tabId);
+  if (!tab) return null;
+  const buf = tab.term.buffer.active;
+  let screen = "";
+  for (let i = 0; i < tab.term.rows; i++) {
+    screen += (buf.getLine(buf.viewportY + i)?.translateToString(true) ?? "") + "\n";
+  }
+  return detectClaudePermissionMode(screen);
+}
+
+/** Keep the card's mode chip in step with what the CLI footer shows. */
+function syncClaudePermissionMode(cardId: string): ClaudePermissionMode | null {
+  const card = board.findCard(cardId);
+  if (!card || card.kind !== "claude") return null;
+  const live = readClaudeScreenMode(card.tabId);
+  if (live && live !== "other" && live !== card.permissionMode) {
+    board.setClaudePermissionMode(cardId, live);
+  }
+  return live && live !== "other" ? live : null;
+}
+
+async function waitClaudeScreenModeChange(
+  tabId: string,
+  prev: ClaudePermissionMode | "other" | null,
+  timeoutMs = 1200
+): Promise<ClaudePermissionMode | "other" | null> {
+  const started = Date.now();
+  for (;;) {
+    await sleepMs(60);
+    const now = readClaudeScreenMode(tabId);
+    if (now !== prev || Date.now() - started > timeoutMs) return now;
+  }
+}
+
 async function setClaudePermissionMode(
   cardId: string,
   mode: ClaudePermissionMode
 ): Promise<void> {
   const card = board.findCard(cardId);
   if (!card || card.kind !== "claude") return;
+  await focusClaudeTab(card.tabId);
+  let live = readClaudeScreenMode(card.tabId);
+  if (live) {
+    // Press Shift+Tab until the footer shows the target (the real cycle can
+    // include modes Drift doesn't list, e.g. bypass permissions).
+    for (let i = 0; i < CLAUDE_MODE_CYCLE.length + 2 && live !== mode; i++) {
+      await api.writeTerminal(card.tabId, "\x1b[Z");
+      live = await waitClaudeScreenModeChange(card.tabId, live);
+      if (!live) break;
+    }
+    if (live && live !== "other") {
+      board.setClaudePermissionMode(cardId, live);
+      return;
+    }
+  }
+  // Footer unreadable: count from the remembered mode.
   const from = card.permissionMode || "auto";
   const fromIdx = CLAUDE_MODE_CYCLE.indexOf(from);
   const toIdx = CLAUDE_MODE_CYCLE.indexOf(mode);
   if (fromIdx < 0 || toIdx < 0) return;
   const steps = (toIdx - fromIdx + CLAUDE_MODE_CYCLE.length) % CLAUDE_MODE_CYCLE.length;
   board.setClaudePermissionMode(cardId, mode);
-  await focusClaudeTab(card.tabId);
   if (steps > 0) await writeClaudeShiftTabs(card.tabId, steps);
-}
-
-function claudeModelDisplayLabel(model: string): string {
-  const known: Record<string, string> = {
-    opus: "Opus 5.5",
-    sonnet: "Sonnet 5.5",
-    fable: "Fable 5.2",
-    haiku: "Haiku 5.5",
-    default: "Default",
-    opusplan: "Opus plan",
-    "claude-fable-5-1": "Fable 5.1",
-    "claude-haiku-4-5": "Haiku 4.5",
-    "claude-sonnet-5": "Sonnet 5",
-    "claude-opus-5": "Opus 5",
-    "claude-fable-5": "Fable 5",
-    "claude-opus-4-8": "Opus 4.8",
-    "claude-opus-4-7": "Opus 4.7",
-    "claude-opus-4-6": "Opus 4.6",
-    "claude-sonnet-4-6": "Sonnet 4.6",
-  };
-  return known[model] || model;
 }
 
 async function setClaudeModel(cardId: string, model: string): Promise<void> {
@@ -6114,7 +6169,7 @@ async function setClaudeModel(cardId: string, model: string): Promise<void> {
   board.setClaudeUsage(cardId, {
     ...card.usage,
     modelId: model,
-    modelLabel: claudeModelDisplayLabel(model),
+    modelLabel: claudeModelLabel(model),
     updatedAt: Date.now(),
   });
 }
@@ -7164,6 +7219,7 @@ document.getElementById("btn-local")!.onclick = () => void openLocal();
 
 api.onClaudeHook((payload) => {
   board.setClaudeAgentStatus(payload.cardId, payload.status);
+  syncClaudePermissionMode(payload.cardId);
   stripCrew.refresh();
   // A Claude card edited files or stopped: its worktree's git state changed.
   if (payload.editedFile || payload.status !== "running") {
@@ -8341,6 +8397,7 @@ void (async () => {
       if (!document.hidden) void refreshStripMetrics();
     });
 
+    restoreLastNav();
     setSplashProgress(SPLASH_AT.ready, t("splash.ready"));
     // 업데이트 확인은 시작을 막지 않는다. 새 버전이 있으면 위쪽 바로 알리고, 받기는 사용자가 누를 때
     void api.checkForUpdate().then((updateCheck) => {
