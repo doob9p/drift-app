@@ -617,7 +617,7 @@ app.innerHTML = `
                       <nav class="files-path" aria-label="Path"></nav>
                       <button type="button" class="icon ghost files-act" data-show-hidden data-i18n-title="files.showHidden" title="Show hidden files" aria-pressed="false">${icons.eye(13)}</button>
                       <button type="button" class="icon ghost files-act" data-refresh data-i18n-title="files.refresh" title="Refresh">${icons.refresh(13)}</button>
-                      <button type="button" class="icon ghost files-act" data-collapse-all data-i18n-title="files.collapseAll" title="Collapse all folders">${icons.foldVertical(13)}</button>
+                      <button type="button" class="icon ghost files-act" data-collapse-all data-i18n-title="files.collapseAll" title="Collapse all folders">${icons.collapseAll(13)}</button>
                     </div>
                     <div class="files-tree"></div>
                     <div class="files-empty" data-i18n="files.serverEmpty">Connect an SSH session to browse the server</div>
@@ -637,7 +637,7 @@ app.innerHTML = `
                       <nav class="files-path" aria-label="Path"></nav>
                       <button type="button" class="icon ghost files-act" data-show-hidden data-i18n-title="files.showHidden" title="Show hidden files" aria-pressed="false">${icons.eye(13)}</button>
                       <button type="button" class="icon ghost files-act" data-refresh data-i18n-title="files.refresh" title="Refresh">${icons.refresh(13)}</button>
-                      <button type="button" class="icon ghost files-act" data-collapse-all data-i18n-title="files.collapseAll" title="Collapse all folders">${icons.foldVertical(13)}</button>
+                      <button type="button" class="icon ghost files-act" data-collapse-all data-i18n-title="files.collapseAll" title="Collapse all folders">${icons.collapseAll(13)}</button>
                       <button type="button" class="icon ghost files-open-folder" data-open-folder data-i18n-title="files.openFolder" title="Open folder" aria-label="Open folder">${icons.folderOpen(13)}</button>
                     </div>
                     <div class="files-tree"></div>
@@ -1648,7 +1648,8 @@ const stripCrew = mountCrew(els.stripCrew, {
         status: c.agentStatus === "done" && !board.isUnseenDone(c.id) ? "idle" : crewStateOf(c.agentStatus),
       })),
   onSelect: (id) => {
-    if (activeNav !== "sessions") setNav("sessions");
+    // 보드가 가려진 화면(회의·에이전트)에서만 세션 탭으로 돌아온다. 그 밖의 탭은 그대로 둔다.
+    if (activeNav === "meetings" || activeNav === "agents") setNav("sessions");
     board.focusCard(id);
   },
   label: (s) => `${s.title} · ${t(`crew.${s.status}`)}`,

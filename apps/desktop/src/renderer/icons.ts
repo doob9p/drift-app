@@ -24,6 +24,7 @@ import {
   FolderPlus,
   FolderUp,
   FoldVertical,
+  CopyMinus,
   HardDrive,
   Import,
   LoaderCircle,
@@ -142,6 +143,8 @@ export const icons = {
   folderUp: (size = 14) => lucideSvg(FolderUp, { size }),
   /** Collapse all open folder groups (Cursor explorer–style). */
   foldVertical: (size = 14) => lucideSvg(FoldVertical, { size }),
+  /** Files list "collapse all" — two stacked squares with a minus, like Cursor. */
+  collapseAll: (size = 14) => lucideSvg(CopyMinus, { size }),
   back: (size = 14) => lucideSvg(ChevronLeft, { size, strokeWidth: 2.25 }),
   importConfig: (size = 14) => lucideSvg(Import, { size }),
   file: (size = 14) => lucideSvg(File, { size }),
