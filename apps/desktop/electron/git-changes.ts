@@ -3,6 +3,7 @@
  * what is not, stage/unstage, commit, and an AI-written commit message.
  */
 import { execFile } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { runClaudePrint } from "./claude-print";
 
@@ -16,11 +17,19 @@ export type ChangeFile = {
   staged?: ChangeSide;
   /** Set when the file differs in the working tree (or is untracked). */
   unstaged?: ChangeSide;
+  /** Two-letter unmerged status (UU, AA, DU, ...) while a merge has this file in conflict. */
+  conflict?: string;
 };
+
+/** A merge that has stopped and is waiting to be finished. */
+export type MergeState = { message: string; head: string | null };
 
 export type GitChanges =
   | { repo: false }
-  | { repo: true; root: string; branch: string | null; files: ChangeFile[] };
+  | { repo: true; root: string; branch: string | null; files: ChangeFile[]; merge?: MergeState };
+
+/** `git status` codes for a path that is unmerged. */
+const CONFLICT_CODES = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
 
 type Raw = { x: string; y: string; path: string; oldPath?: string };
 
@@ -85,6 +94,10 @@ export function buildChanges(
     .map((r): ChangeFile => {
       const f: ChangeFile = { path: r.path };
       if (r.oldPath) f.oldPath = r.oldPath;
+      if (CONFLICT_CODES.has(r.x + r.y)) {
+        f.conflict = r.x + r.y;
+        return f;
+      }
       if (r.x === "?" && r.y === "?") {
         f.unstaged = { status: "U", ...none };
         return f;
@@ -94,8 +107,41 @@ export function buildChanges(
       if (r.y !== " " && r.y !== "?") f.unstaged = { status: r.y, ...(unstaged.get(r.path) ?? none) };
       return f;
     })
-    .filter((f) => f.staged || f.unstaged)
+    .filter((f) => f.staged || f.unstaged || f.conflict)
     .sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** Merge in progress? Then MERGE_HEAD exists and MERGE_MSG holds git's prepared message. */
+export async function readMergeState(root: string): Promise<MergeState | undefined> {
+  const [headFile, msgFile] = await Promise.all([
+    git(root, ["rev-parse", "--git-path", "MERGE_HEAD"]),
+    git(root, ["rev-parse", "--git-path", "MERGE_MSG"]),
+  ]);
+  const abs = (p: string | null) => (p ? path.resolve(root, p.trim()) : "");
+  const mergeHead = abs(headFile);
+  if (!mergeHead || !fs.existsSync(mergeHead)) return undefined;
+  let message = "";
+  try {
+    message = cleanMergeMessage(fs.readFileSync(abs(msgFile), "utf8"));
+  } catch {
+    /* no prepared message */
+  }
+  let head: string | null = null;
+  try {
+    head = fs.readFileSync(mergeHead, "utf8").trim().slice(0, 12) || null;
+  } catch {
+    /* ignore */
+  }
+  return { message, head };
+}
+
+/** MERGE_MSG ends with `# Conflicts:` / `#\tpath` comment lines that must not become the commit message. */
+export function cleanMergeMessage(text: string): string {
+  return text
+    .split("\n")
+    .filter((l) => !l.startsWith("#"))
+    .join("\n")
+    .trim();
 }
 
 export async function readChanges(cwd: string): Promise<GitChanges> {
@@ -108,11 +154,13 @@ export async function readChanges(cwd: string): Promise<GitChanges> {
     git(root, ["symbolic-ref", "--short", "-q", "HEAD"]),
   ]);
   if (status == null) return { repo: false };
+  const merge = await readMergeState(root);
   return {
     repo: true,
     root,
     branch: branch?.trim() || null,
     files: buildChanges(parsePorcelain(status), parseNumstat(cached ?? ""), parseNumstat(work ?? "")),
+    ...(merge ? { merge } : {}),
   };
 }
 
@@ -131,7 +179,30 @@ export function safePaths(paths: unknown): string[] | null {
 
 type Result = { ok: true } | { error: string };
 
+/** A file that still has `<<<<<<<` / `=======` / `>>>>>>>` lines in it. */
+export function hasMarkers(text: string): boolean {
+  return /^<{7}(?: |$)/m.test(text) && /^={7}\r?$/m.test(text) && /^>{7}(?: |$)/m.test(text);
+}
+
+/** Unmerged paths among `paths` whose file still holds conflict markers. */
+async function unresolvedAmong(repo: string, paths: string[]): Promise<string[]> {
+  const out = await git(repo, ["ls-files", "-u", "-z", "--", ...paths]);
+  if (!out) return [];
+  const unmerged = new Set(out.split("\0").map((r) => r.split("\t")[1]).filter(Boolean));
+  const left: string[] = [];
+  for (const p of unmerged) {
+    try {
+      if (hasMarkers(fs.readFileSync(path.join(repo, p), "utf8"))) left.push(p);
+    } catch {
+      /* deleted in the working tree: nothing to resolve */
+    }
+  }
+  return left;
+}
+
 export async function stagePaths(repo: string, paths: string[]): Promise<Result> {
+  const left = await unresolvedAmong(repo, paths);
+  if (left.length) return { error: "conflict_markers" };
   const out = await git(repo, ["add", "-A", "--", ...paths]);
   return out == null ? { error: "Could not stage" } : { ok: true };
 }
@@ -232,4 +303,74 @@ export async function generateMessage(repo: string): Promise<{ message: string }
   if (!res.ok) return { error: res.error };
   const message = cleanMessage(res.text);
   return message ? { message } : { error: "empty" };
+}
+
+/** Settle a conflicted file by taking one whole side, then mark it resolved. */
+export async function resolveConflictFile(
+  repo: string,
+  file: string,
+  side: "current" | "incoming"
+): Promise<Result> {
+  const flag = side === "current" ? "--ours" : "--theirs";
+  const co = await git(repo, ["checkout", flag, "--", file]);
+  // That side deleted the file: accepting it means deleting it.
+  const done = co == null ? await git(repo, ["rm", "-q", "--", file]) : await git(repo, ["add", "--", file]);
+  return done == null ? { error: "Could not resolve" } : { ok: true };
+}
+
+export async function abortMerge(repo: string): Promise<Result> {
+  const out = await git(repo, ["merge", "--abort"]);
+  return out == null ? { error: "Could not abort the merge" } : { ok: true };
+}
+
+export type ConflictAskInput = {
+  repo: string;
+  path: string;
+  currentLabel: string;
+  incomingLabel: string;
+  current: string;
+  incoming: string;
+  before: string;
+  after: string;
+};
+
+export function conflictPrompt(i: Omit<ConflictAskInput, "repo">): string {
+  return [
+    `Resolve one git merge conflict in ${i.path}.`,
+    "Combine both sides so that the intent of both changes is kept. Output ONLY the final lines that replace the whole conflict block: no conflict markers, no code fences, no commentary.",
+    "",
+    "Code before the conflict:",
+    i.before,
+    "",
+    `Current change (${i.currentLabel || "HEAD"}):`,
+    i.current,
+    "",
+    `Incoming change (${i.incomingLabel || "incoming"}):`,
+    i.incoming,
+    "",
+    "Code after the conflict:",
+    i.after,
+  ].join("\n");
+}
+
+export async function resolveConflictWithAI(input: ConflictAskInput): Promise<{ text: string } | { error: string }> {
+  const cap = (s: string) => s.slice(0, 12_000);
+  const res = await runClaudePrint({
+    prompt: conflictPrompt({
+      path: input.path,
+      currentLabel: input.currentLabel,
+      incomingLabel: input.incomingLabel,
+      current: cap(input.current),
+      incoming: cap(input.incoming),
+      before: cap(input.before),
+      after: cap(input.after),
+    }),
+    cwd: input.repo,
+    timeoutMs: 120_000,
+  });
+  if (!res.ok) return { error: res.error };
+  // Keep the first line's indentation: only fences and trailing blank lines go.
+  const text = res.text.replace(/^\s*```[a-z]*\r?\n/i, "").replace(/\r?\n?```\s*$/, "").replace(/\s+$/, "");
+  if (!text.trim() || /^(<{7}|={7}|>{7})/m.test(text)) return { error: "empty" };
+  return { text };
 }

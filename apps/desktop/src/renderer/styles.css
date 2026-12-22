@@ -13508,6 +13508,28 @@ button.git-session:hover {
 .gc-C {
   color: var(--accent);
 }
+/* merge conflicts */
+.gc-cf {
+  color: var(--danger);
+}
+.gc-cf-row .gc-base {
+  color: var(--danger);
+}
+.gc-badge-cf {
+  color: var(--danger);
+}
+.gc-left {
+  color: var(--danger);
+  font-size: 0.7rem;
+  white-space: nowrap;
+}
+.fs-row[data-git="!"]::after {
+  content: "!";
+  color: var(--danger);
+}
+.fs-row[data-git="!"] .fs-label {
+  color: var(--danger);
+}
 .gc-acts {
   display: none;
   flex: none;

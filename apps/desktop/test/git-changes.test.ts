@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,6 +12,7 @@ import {
   parsePorcelain,
   readChangeDiff,
   readChanges,
+  resolveConflictFile,
   safePaths,
   stagePaths,
   unstagePaths,
@@ -159,5 +160,62 @@ describe("splitRows (side-by-side diff)", () => {
       { left: null, right: { no: 12, text: "extra", kind: "add" } },
       { left: { no: 12, text: "tail", kind: "ctx" }, right: { no: 13, text: "tail", kind: "ctx" } },
     ]);
+  });
+});
+
+describe("merge conflicts in a real repo", () => {
+  const dirs: string[] = [];
+  afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+  function conflicted(): string {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "drift-merge-"));
+    dirs.push(dir);
+    const g = (...a: string[]) => execFileSync("git", ["-C", dir, ...a], { stdio: "pipe" });
+    g("init", "-q", "-b", "main");
+    g("config", "user.email", "t@t");
+    g("config", "user.name", "t");
+    writeFileSync(path.join(dir, "f.txt"), "one\n");
+    g("add", ".");
+    g("commit", "-qm", "base");
+    g("checkout", "-qb", "other");
+    writeFileSync(path.join(dir, "f.txt"), "incoming\n");
+    g("commit", "-qam", "other");
+    g("checkout", "-q", "main");
+    writeFileSync(path.join(dir, "f.txt"), "current\n");
+    g("commit", "-qam", "main");
+    try {
+      g("merge", "other");
+    } catch {
+      /* the conflict is the point */
+    }
+    return dir;
+  }
+
+  it("reports the merge, its message, and the conflicted file", async () => {
+    const dir = conflicted();
+    const res = await readChanges(dir);
+    if (!res.repo) throw new Error("not a repo");
+    expect(res.merge?.message).toMatch(/Merge branch 'other'/);
+    expect(res.files).toEqual([{ path: "f.txt", conflict: "UU" }]);
+  });
+
+  it("refuses to stage a file that still has markers, then accepts it once resolved", async () => {
+    const dir = conflicted();
+    expect(await stagePaths(dir, ["f.txt"])).toEqual({ error: "conflict_markers" });
+    writeFileSync(path.join(dir, "f.txt"), "merged\n");
+    expect(await stagePaths(dir, ["f.txt"])).toEqual({ ok: true });
+    const res = await readChanges(dir);
+    if (!res.repo) throw new Error("not a repo");
+    expect(res.files.some((f) => f.conflict)).toBe(false);
+    const done = await commitStaged(dir, res.merge!.message);
+    expect("ok" in done).toBe(true);
+    const after = await readChanges(dir);
+    expect(after.repo && after.merge).toBeFalsy();
+  });
+
+  it("takes a whole side for a file", async () => {
+    const dir = conflicted();
+    expect(await resolveConflictFile(dir, "f.txt", "incoming")).toEqual({ ok: true });
+    expect(readFileSync(path.join(dir, "f.txt"), "utf8")).toBe("incoming\n");
   });
 });

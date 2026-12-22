@@ -404,6 +404,8 @@ function setShowHidden(on: boolean): void {
 }
 
 function isHiddenName(name: string): boolean {
+  // .env 계열은 개발자가 자주 여는 파일이라 숨김 토글과 무관하게 항상 보인다.
+  if (name === ".env" || name.startsWith(".env.")) return false;
   return name.startsWith(".");
 }
 

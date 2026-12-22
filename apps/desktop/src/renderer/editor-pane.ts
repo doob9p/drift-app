@@ -23,12 +23,25 @@ import {
   SearchQuery,
   setSearchQuery,
 } from "@codemirror/search";
-import { oneDark } from "@codemirror/theme-one-dark";
-import { LanguageDescription } from "@codemirror/language";
+import { oneDarkTheme } from "@codemirror/theme-one-dark";
+import {
+  HighlightStyle,
+  indentUnit,
+  LanguageDescription,
+  StreamLanguage,
+  syntaxHighlighting,
+  type StreamParser,
+} from "@codemirror/language";
+import { tags as t_ } from "@lezer/highlight";
+import { properties } from "@codemirror/legacy-modes/mode/properties";
+import { shell } from "@codemirror/legacy-modes/mode/shell";
+import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { languages } from "@codemirror/language-data";
 import { icons } from "./icons.js";
 import { t } from "./i18n.js";
 import { showToast } from "./toast.js";
+import { conflictExtension, conflictTheme, gotoConflict, type ConflictAiPayload } from "./conflict-ext.js";
+import { hasConflictMarkers } from "./conflict-marks.js";
 
 export type EditorScope = "local" | "remote";
 
@@ -69,24 +82,112 @@ function escapeHtml(s: string): string {
 
 const languageCache = new Map<string, Extension>();
 
-async function languageForPath(filePath: string): Promise<Extension> {
+// language-data가 파일명으로 못 찾는 설정 파일들을 직접 매핑한다.
+function fallbackParser(name: string): StreamParser<unknown> | null {
+  const n = name.toLowerCase();
+  if (n === ".env" || n.startsWith(".env.") || n.endsWith(".env")) return properties;
+  if (
+    n === ".editorconfig" ||
+    n === ".gitconfig" ||
+    n === ".npmrc" ||
+    n === ".prettierrc" ||
+    n === ".gitattributes"
+  )
+    return properties;
+  if (
+    /^\.(zsh|bash)(rc|_profile|_aliases)$/.test(n) ||
+    n === ".profile" ||
+    n === ".zshenv" ||
+    n === ".zprofile" ||
+    n.endsWith(".zsh")
+  )
+    return shell;
+  if (n === ".gitignore" || n === ".dockerignore" || n === ".npmignore") return shell;
+  if (n === "cargo.lock" || n === "poetry.lock") return toml;
+  return null;
+}
+
+function shebangParser(firstLine: string): StreamParser<unknown> | null {
+  if (!firstLine.startsWith("#!")) return null;
+  return /\b(ba|z|da|k)?sh\b/.test(firstLine) ? shell : null;
+}
+
+async function languageForPath(filePath: string, firstLine = ""): Promise<Extension> {
   const name = basename(filePath);
-  const cached = languageCache.get(name);
+  const cacheKey = shebangParser(firstLine) && !name.includes(".") ? `${name}#!` : name;
+  const cached = languageCache.get(cacheKey);
   if (cached) return cached;
   const desc = LanguageDescription.matchFilename(languages, name);
-  if (!desc) {
-    languageCache.set(name, []);
-    return [];
+  let result: Extension = [];
+  if (desc) {
+    try {
+      result = await desc.load();
+    } catch {
+      result = [];
+    }
+  } else {
+    const parser =
+      fallbackParser(name) ?? (name.includes(".") ? null : shebangParser(firstLine));
+    if (parser) result = StreamLanguage.define(parser);
   }
-  try {
-    const support = await desc.load();
-    languageCache.set(name, support);
-    return support;
-  } catch {
-    languageCache.set(name, []);
-    return [];
-  }
+  languageCache.set(cacheKey, result);
+  return result;
 }
+
+export function inferIndent(content: string): { useTabs?: boolean; tabWidth?: number } {
+  let tabs = 0;
+  let spaces = 0;
+  const widths = new Map<number, number>();
+  let prev = 0;
+  for (const line of content.split("\n", 2000)) {
+    if (!line.trim()) continue;
+    if (line[0] === "\t") {
+      tabs++;
+      continue;
+    }
+    const lead = /^ */.exec(line)![0].length;
+    if (lead > 0) {
+      spaces++;
+      const d = Math.abs(lead - prev);
+      if (d >= 2 && d <= 8) widths.set(d, (widths.get(d) ?? 0) + 1);
+    }
+    prev = lead;
+  }
+  if (tabs + spaces < 3) return {};
+  if (tabs > spaces) return { useTabs: true };
+  let best = 0;
+  let bestN = 0;
+  for (const [w, n] of widths) {
+    if (n > bestN || (n === bestN && w < best)) {
+      best = w;
+      bestN = n;
+    }
+  }
+  return best ? { useTabs: false, tabWidth: best } : { useTabs: false };
+}
+
+// VS Code Dark+ 계열 색상.
+const driftHighlightStyle = HighlightStyle.define([
+  { tag: [t_.keyword, t_.controlKeyword, t_.moduleKeyword], color: "#c586c0" },
+  { tag: [t_.definitionKeyword, t_.modifier, t_.operatorKeyword, t_.self, t_.bool, t_.null], color: "#569cd6" },
+  { tag: [t_.string, t_.special(t_.string)], color: "#ce9178" },
+  { tag: [t_.regexp, t_.escape], color: "#d16969" },
+  { tag: [t_.number, t_.atom], color: "#b5cea8" },
+  { tag: [t_.comment, t_.lineComment, t_.blockComment], color: "#6a9955", fontStyle: "italic" },
+  { tag: [t_.function(t_.variableName), t_.function(t_.propertyName), t_.macroName], color: "#dcdcaa" },
+  { tag: [t_.variableName, t_.name], color: "#9cdcfe" },
+  { tag: [t_.propertyName, t_.attributeName], color: "#9cdcfe" },
+  { tag: [t_.definition(t_.variableName), t_.definition(t_.propertyName)], color: "#4fc1ff" },
+  { tag: [t_.typeName, t_.className, t_.namespace], color: "#4ec9b0" },
+  { tag: [t_.tagName, t_.angleBracket], color: "#569cd6" },
+  { tag: [t_.operator, t_.punctuation, t_.separator, t_.bracket], color: "#d4d4d4" },
+  { tag: [t_.meta, t_.processingInstruction, t_.documentMeta], color: "#c586c0" },
+  { tag: [t_.link, t_.url], color: "#569cd6", textDecoration: "underline" },
+  { tag: t_.heading, color: "#569cd6", fontWeight: "bold" },
+  { tag: t_.emphasis, fontStyle: "italic" },
+  { tag: t_.strong, fontWeight: "bold" },
+  { tag: t_.invalid, color: "#f44747" },
+]);
 
 const driftEditorTheme = EditorView.theme(
   {
@@ -260,6 +361,7 @@ export function createEditorPane(opts: {
   /** 열린 .md 를 수신함으로 보내기 (에디터 상단 버튼·⌘⇧I) */
   onSendToInbox?: (doc: { path: string; dirty: boolean }) => void;
   readLocal: (path: string) => Promise<ReadResult>;
+  indentConfig?: (path: string) => Promise<{ useTabs?: boolean; tabWidth?: number }>;
   writeLocal: (path: string, content: string) => Promise<WriteResult>;
   readRemote: (tabId: string, path: string) => Promise<ReadResult>;
   writeRemote: (
@@ -274,6 +376,11 @@ export function createEditorPane(opts: {
     scope: EditorScope;
     tabId?: string;
   }) => void;
+  /** Ask Claude to merge one conflict block of a local file. */
+  onResolveConflictAI?: (
+    path: string,
+    payload: ConflictAiPayload
+  ) => Promise<{ text: string } | { error: string }>;
 }): {
   openLocal: (
     path: string,
@@ -335,6 +442,15 @@ export function createEditorPane(opts: {
 
   const languageCompartment = new Compartment();
   const readOnlyCompartment = new Compartment();
+  const wrapCompartment = new Compartment();
+  const indentCompartment = new Compartment();
+  const WRAP_KEY = "drift.editor.wrap";
+  let wrapOn = true;
+  try {
+    wrapOn = localStorage.getItem(WRAP_KEY) !== "0";
+  } catch {
+    /* ignore */
+  }
 
   function activeDoc(): EditorDoc | null {
     return docs.find((d) => d.id === activeId) ?? null;
@@ -417,9 +533,34 @@ export function createEditorPane(opts: {
     doc.dirty = doc.content !== doc.original;
   }
 
+  // Project settings (.prettierrc → .editorconfig) win; otherwise guess from the content.
+  async function applyIndent(doc: EditorDoc): Promise<void> {
+    let cfg: { useTabs?: boolean; tabWidth?: number } = {};
+    if (doc.scope === "local" && opts.indentConfig) {
+      try {
+        cfg = (await opts.indentConfig(doc.path)) ?? {};
+      } catch {
+        cfg = {};
+      }
+    }
+    if (cfg.useTabs === undefined || cfg.tabWidth === undefined) {
+      const guess = inferIndent(doc.content);
+      if (cfg.useTabs === undefined && guess.useTabs !== undefined) cfg.useTabs = guess.useTabs;
+      if (cfg.tabWidth === undefined && guess.tabWidth !== undefined) cfg.tabWidth = guess.tabWidth;
+    }
+    if (activeDoc() !== doc) return;
+    const width = cfg.tabWidth ?? 2;
+    view.dispatch({
+      effects: indentCompartment.reconfigure([
+        EditorState.tabSize.of(width),
+        indentUnit.of(cfg.useTabs ? "\t" : " ".repeat(width)),
+      ]),
+    });
+  }
+
   async function applyLanguage(path: string): Promise<void> {
     const token = ++langLoadToken;
-    const lang = await languageForPath(path);
+    const lang = await languageForPath(path, view.state.doc.line(1).text);
     if (token !== langLoadToken) return;
     view.dispatch({
       effects: languageCompartment.reconfigure(lang),
@@ -471,6 +612,7 @@ export function createEditorPane(opts: {
         ],
       });
       await applyLanguage(doc.path);
+      await applyIndent(doc);
       view.focus();
     } finally {
       applyingDoc = false;
@@ -624,6 +766,8 @@ export function createEditorPane(opts: {
     docs.push(doc);
     await activate(doc.id);
     jumpToLocation(input.line, input.column, input.length);
+    // A file in the middle of a merge opens on its first conflict.
+    if (input.line == null && doc.kind === "text" && hasConflictMarkers(doc.content)) gotoConflict(view, 1);
     return { ok: true };
   }
 
@@ -633,8 +777,22 @@ export function createEditorPane(opts: {
       doc: "",
       extensions: [
         basicSetup,
-        oneDark,
+        oneDarkTheme,
+        syntaxHighlighting(driftHighlightStyle),
+        indentCompartment.of([]),
+        wrapCompartment.of(wrapOn ? EditorView.lineWrapping : []),
         driftEditorTheme,
+        conflictTheme,
+        conflictExtension({
+          resolveWithAI: opts.onResolveConflictAI
+            ? async (payload) => {
+                const doc = activeDoc();
+                if (!doc || doc.scope !== "local") return { error: "not_local" };
+                return opts.onResolveConflictAI!(doc.path, payload);
+              }
+            : undefined,
+          onError: (code) => showToast(code === "claude_not_found" ? t("gc.noClaude") : t("cf.aiFailed"), "error"),
+        }),
         search({
           top: true,
           createPanel: createSimpleSearchPanel,
@@ -665,6 +823,23 @@ export function createEditorPane(opts: {
             {
               key: "Mod-f",
               run: () => openFind(),
+            },
+            {
+              key: "Alt-z",
+              run: () => {
+                wrapOn = !wrapOn;
+                try {
+                  localStorage.setItem(WRAP_KEY, wrapOn ? "1" : "0");
+                } catch {
+                  /* ignore */
+                }
+                view.dispatch({
+                  effects: wrapCompartment.reconfigure(
+                    wrapOn ? EditorView.lineWrapping : []
+                  ),
+                });
+                return true;
+              },
             },
             {
               key: "Mod-/",
@@ -701,7 +876,6 @@ export function createEditorPane(opts: {
             syncChrome();
           }
         }),
-        EditorView.lineWrapping,
       ],
     }),
   });

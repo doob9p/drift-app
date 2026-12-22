@@ -67,6 +67,13 @@ export const SHORTCUTS: ShortcutDef[] = [
     win: "Ctrl+Shift+F",
   },
   {
+    id: "editor-wrap",
+    category: "general",
+    labelKey: "shortcuts.editorWrap",
+    mac: "⌥Z",
+    win: "Alt+Z",
+  },
+  {
     id: "save",
     category: "general",
     labelKey: "shortcuts.save",

@@ -6535,10 +6535,12 @@ function setEditorVisible(open: boolean): void {
 const editorPane = createEditorPane({
   root: document.getElementById("editor-pane")!,
   readLocal: (filePath) => api.readFile(filePath),
+  indentConfig: (filePath) => api.getIndentConfig(filePath),
   writeLocal: (filePath, content) => api.writeFile(filePath, content),
   readRemote: (tabId, filePath) => api.readTabFile(tabId, filePath),
   writeRemote: (tabId, filePath, content) =>
     api.writeTabFile(tabId, filePath, content),
+  onResolveConflictAI: (filePath, payload) => gitChanges.resolveWithAI(filePath, payload),
   onVisibilityChange: setEditorVisible,
   onSendToInbox: (doc) => void sendEditorDocToInbox(doc),
   onPinToBoard({ path, tabId }) {

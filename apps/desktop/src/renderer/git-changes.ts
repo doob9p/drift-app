@@ -15,7 +15,14 @@ import { mountSearch } from "./search-pane.js";
 
 type Api = Pick<
   DesktopApi,
-  "readGitChanges" | "stageGitPaths" | "commitGitStaged" | "suggestGitMessage" | "searchFiles"
+  | "readGitChanges"
+  | "stageGitPaths"
+  | "commitGitStaged"
+  | "suggestGitMessage"
+  | "searchFiles"
+  | "resolveGitConflictFile"
+  | "abortGitMerge"
+  | "resolveGitConflictAI"
 >;
 
 type Mode = "files" | "search" | "changes";
@@ -124,6 +131,11 @@ export function mountGitChanges(deps: {
   const files = (): ChangeFile[] => (data.repo ? data.files : []);
   const staged = () => files().filter((f) => f.staged);
   const unstaged = () => files().filter((f) => f.unstaged);
+  const conflicts = () => files().filter((f) => f.conflict);
+  const merging = () => (data.repo ? data.merge : undefined);
+  const absPath = (rel: string) => `${(data.repo ? data.root : deps.getRoot()).replace(/[\\/]+$/, "")}/${rel}`;
+  /** The merge whose message we already put in the box, so a later edit is not overwritten. */
+  let mergeSeen: string | null = null;
   const total = () => files().length;
 
   /** Tint changed files and mark their folders in the Files tree (local pane only). */
@@ -138,7 +150,7 @@ export function mountGitChanges(deps: {
     if (data.repo) {
       const root = norm(data.root);
       for (const f of data.files) {
-        const sd = f.unstaged ?? f.staged;
+        const sd = f.conflict ? { status: "!" } : (f.unstaged ?? f.staged);
         if (!sd) continue;
         const rel = norm(f.path);
         if (f.path.endsWith("/")) untrackedDirs.push(`${root}/${rel}/`);
@@ -206,6 +218,34 @@ export function mountGitChanges(deps: {
       </div>`;
   }
 
+  function conflictRow(f: ChangeFile): string {
+    const btn = (act: string, tip: string, inner: string) =>
+      `<button type="button" class="icon ghost" data-act="${act}" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}">${inner}</button>`;
+    return `
+      <div class="gc-file gc-cf-row gc-s-C" style="--gc-depth:0" data-path="${escapeHtml(f.path)}" data-conflict="1" title="${escapeHtml(f.path)}">
+        <span class="gc-ico">${fileIconSvg(baseName(f.path), 14)}</span>
+        <span class="gc-nm"><span class="gc-base">${escapeHtml(baseName(f.path))}</span><span class="gc-dir">${escapeHtml(dirName(f.path))}</span></span>
+        <span class="gc-acts">
+          ${btn("cf-current", t("gc.acceptCurrent"), icons.arrowLeft(13))}
+          ${btn("cf-incoming", t("gc.acceptIncoming"), icons.arrowRight(13))}
+          ${btn("open-file", t("git.detail.open"), icons.externalLink(12))}
+          ${btn("cf-resolved", t("gc.markResolved"), icons.plus(13))}
+        </span>
+        <span class="gc-st gc-cf" title="${escapeHtml(f.conflict ?? "")}">!</span>
+      </div>`;
+  }
+
+  function mergeGroup(list: ChangeFile[]): string {
+    if (!list.length) return "";
+    const off = collapsed.has("merge");
+    return `
+      <div class="gc-grp" data-group="merge">
+        <span class="gc-chev${off ? " is-off" : ""}">${icons.chevronDown(11)}</span>
+        <span class="gc-gt">${escapeHtml(t("gc.merge"))}</span>
+        <span class="gc-badge gc-badge-cf">${list.length}</span>
+      </div>${off ? "" : list.map(conflictRow).join("")}`;
+  }
+
   function treeRows(n: Node, side: Side, depth: number): string {
     const rows: string[] = [];
     const dirs = [...n.dirs.values()].map(compact).sort((a, b) => a.name.localeCompare(b.name));
@@ -249,14 +289,19 @@ export function mountGitChanges(deps: {
   function render(): void {
     if (!data.repo) return;
     const st = staged();
-    const canCommit = !busy && st.length > 0 && message.trim().length > 0;
+    const mg = merging();
+    const left = conflicts().length;
+    // Finishing a merge needs no staged file of its own: taking one side can leave nothing to stage.
+    const canCommit = !busy && message.trim().length > 0 && (mg ? left === 0 : st.length > 0);
     const branch = data.branch ?? "HEAD";
     const keepFocus = document.activeElement === host.querySelector(".gc-msg");
     const selStart = (host.querySelector(".gc-msg") as HTMLTextAreaElement | null)?.selectionStart;
     host.innerHTML = `
       <div class="gc-bar">
         <span class="gc-branch" title="${escapeHtml(branch)}">${icons.gitBranch(11)}<span>${escapeHtml(branch)}</span></span>
+        ${mg && left ? `<span class="gc-left" title="${escapeHtml(t("gc.mergeLeft", { n: String(left) }))}">${escapeHtml(t("gc.mergeLeft", { n: String(left) }))}</span>` : ""}
         <span class="gc-sp"></span>
+        ${mg ? `<button type="button" class="icon ghost" data-act="merge-abort" title="${escapeHtml(t("gc.mergeAbort"))}" aria-label="${escapeHtml(t("gc.mergeAbort"))}">${icons.undo(13)}</button>` : ""}
         <button type="button" class="icon ghost${view$ === "tree" ? " is-on" : ""}" data-act="view" aria-pressed="${view$ === "tree"}" title="${escapeHtml(t("gc.viewTree"))}" aria-label="${escapeHtml(t("gc.viewTree"))}">${icons.folderTree(13)}</button>
         <button type="button" class="icon ghost" data-act="refresh" title="${escapeHtml(t("files.refresh"))}" aria-label="${escapeHtml(t("files.refresh"))}">${icons.refresh(13)}</button>
       </div>
@@ -264,9 +309,9 @@ export function mountGitChanges(deps: {
         <textarea class="gc-msg" rows="3"${msgHeight ? ` style="height:${msgHeight}px"` : ""} placeholder="${escapeHtml(t("gc.placeholder"))}" spellcheck="false">${escapeHtml(message)}</textarea>
         <button type="button" class="icon ghost gc-spark${drafting ? " is-busy" : ""}" data-act="draft" title="${escapeHtml(t("gc.draft"))}" aria-label="${escapeHtml(t("gc.draft"))}" ${st.length && !drafting ? "" : "disabled"}>${icons.sparkles(14)}</button>
       </div>
-      <button type="button" class="gc-commit" data-act="commit" ${canCommit ? "" : "disabled"}>${icons.check(14)}<span>${escapeHtml(t("gc.commit"))}</span></button>
+      <button type="button" class="gc-commit" data-act="commit" ${canCommit ? "" : "disabled"}>${icons.check(14)}<span>${escapeHtml(t(mg ? "gc.continue" : "gc.commit"))}</span></button>
       <div class="gc-list">
-        ${total() ? group("staged", st) + group("unstaged", unstaged()) : `<div class="gc-empty">${escapeHtml(t("gc.clean"))}</div>`}
+        ${total() ? mergeGroup(conflicts()) + group("staged", st) + group("unstaged", unstaged()) : `<div class="gc-empty">${escapeHtml(t("gc.clean"))}</div>`}
       </div>`;
     if (keepFocus) {
       const ta = host.querySelector(".gc-msg") as HTMLTextAreaElement;
@@ -295,6 +340,13 @@ export function mountGitChanges(deps: {
       const modeBefore = mode;
       data = next;
       lastFetch = Date.now();
+      if (next.repo && next.merge) {
+        const key = next.merge.head ?? "merge";
+        if (mergeSeen !== key) {
+          mergeSeen = key;
+          if (!message.trim()) message = next.merge.message;
+        }
+      } else mergeSeen = null;
       if (next.repo) {
         const still = files().some((f) => open && f.path === open.path && f[open.side]);
         if (open && !still) {
@@ -314,7 +366,8 @@ export function mountGitChanges(deps: {
     follow?: { path: string; side: "staged" | "unstaged" }
   ): Promise<void> {
     const res = (await act()) as { error?: string } | undefined;
-    if (res && typeof res === "object" && "error" in res && res.error) showToast(res.error, "error");
+    if (res && typeof res === "object" && "error" in res && res.error)
+      showToast(res.error === "conflict_markers" ? t("gc.hasMarkers") : res.error, "error");
     await refresh();
     // The file we were looking at moved to the other side: keep its diff up.
     if (follow && open?.path === follow.path) openDiff(follow.path, follow.side);
@@ -340,7 +393,8 @@ export function mountGitChanges(deps: {
 
   async function commit(): Promise<void> {
     const root = deps.getRoot();
-    if (!root || busy || !message.trim() || !staged().length) return;
+    if (!root || busy || !message.trim()) return;
+    if (merging() ? conflicts().length > 0 : !staged().length) return;
     busy = true;
     render();
     const res = await api.commitGitStaged({ repo: root, message });
@@ -383,7 +437,7 @@ export function mountGitChanges(deps: {
       msgHeight = box.offsetHeight;
     }
     const btn = host.querySelector<HTMLButtonElement>(".gc-commit");
-    if (btn) btn.disabled = busy || !staged().length || !message.trim();
+    if (btn) btn.disabled = busy || !message.trim() || (merging() ? conflicts().length > 0 : !staged().length);
   });
   host.addEventListener("pointerup", () => {
     const box = host.querySelector<HTMLTextAreaElement>(".gc-msg");
@@ -423,6 +477,15 @@ export function mountGitChanges(deps: {
         if (paths.length) void run(() => api.stageGitPaths({ repo: root, paths, unstage: act === "unstage-dir" }));
       }
       else if (act === "commit") void commit();
+      else if (act === "cf-current" && path) void run(() => api.resolveGitConflictFile({ repo: root, path, side: "current" }));
+      else if (act === "cf-incoming" && path) void run(() => api.resolveGitConflictFile({ repo: root, path, side: "incoming" }));
+      else if (act === "cf-resolved" && path) void run(() => api.stageGitPaths({ repo: root, paths: [path] }));
+      else if (act === "merge-abort") {
+        if (window.confirm(t("gc.mergeAbortAsk"))) {
+          message = "";
+          void run(() => api.abortGitMerge({ repo: root }));
+        }
+      }
       else if (act === "draft") void draft();
       else if (act === "stage" && path) void run(() => api.stageGitPaths({ repo: root, paths: [path] }), { path, side: "staged" });
       else if (act === "unstage" && path) void run(() => api.stageGitPaths({ repo: root, paths: [path], unstage: true }), { path, side: "unstaged" });
@@ -441,6 +504,10 @@ export function mountGitChanges(deps: {
       const key = grp.dataset.group!;
       if (!collapsed.delete(key)) collapsed.add(key);
       render();
+      return;
+    }
+    if (row?.dataset.conflict) {
+      deps.onOpenFile(absPath(row.dataset.path!));
       return;
     }
     if (row) openDiff(row.dataset.path!, row.dataset.side as "staged" | "unstaged");
@@ -478,7 +545,19 @@ export function mountGitChanges(deps: {
     search.focus();
   }
 
-  return { refresh, showSearch };
+  /** Ask Claude to merge one conflict block of `abs`, a file inside this repo. */
+  async function resolveWithAI(
+    abs: string,
+    p: { currentLabel: string; incomingLabel: string; current: string; incoming: string; before: string; after: string }
+  ): Promise<{ text: string } | { error: string }> {
+    if (!data.repo) return { error: "not_repo" };
+    const root = norm(data.root);
+    const file = norm(abs);
+    if (!file.startsWith(`${root}/`)) return { error: "not_repo" };
+    return api.resolveGitConflictAI({ repo: data.root, path: file.slice(root.length + 1), ...p });
+  }
+
+  return { refresh, showSearch, resolveWithAI };
 }
 
 export type GitChangesController = ReturnType<typeof mountGitChanges>;

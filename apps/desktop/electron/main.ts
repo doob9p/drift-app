@@ -138,17 +138,21 @@ import {
 } from "./claude-projects";
 import { readGitGraph, readGitPeek } from "./git-graph";
 import {
+  abortMerge,
   commitMessageOk,
   commitStaged,
   generateMessage,
   readChangeDiff,
   readChanges,
+  resolveConflictFile,
+  resolveConflictWithAI,
   safePaths,
   stagePaths,
   unstagePaths,
 } from "./git-changes";
 import { findCommitSession, readCommit, readFileDiff } from "./git-commit";
 import { searchFiles } from "./file-search";
+import { resolveIndentConfig } from "./editor-config";
 import { readBranchPrs } from "./git-prs";
 import { createPotomonService, registerPotomonIpc } from "./potomon/service";
 import { createInboxService, registerInboxIpc, type InboxService } from "./inbox/service";
@@ -2668,6 +2672,29 @@ function registerIpc(): void {
     if (!str(p?.repo) || !paths) return { error: "Missing file" };
     return readChangeDiff(str(p?.repo), paths[0], p?.side === "staged" ? "staged" : "unstaged", p?.untracked === true);
   });
+  ipcMain.handle("git:resolve-file", async (_e, p?: { repo?: unknown; path?: unknown; side?: unknown }) => {
+    const paths = safePaths([p?.path]);
+    if (!str(p?.repo) || !paths) return { error: "Missing file" };
+    return resolveConflictFile(str(p?.repo), paths[0], p?.side === "incoming" ? "incoming" : "current");
+  });
+  ipcMain.handle("git:merge-abort", async (_e, p?: { repo?: unknown }) => {
+    if (!str(p?.repo)) return { error: "Repository path is required" };
+    return abortMerge(str(p?.repo));
+  });
+  ipcMain.handle("git:resolve-ai", async (_e, p?: Record<string, unknown>) => {
+    const paths = safePaths([p?.path]);
+    if (!str(p?.repo) || !paths) return { error: "Missing file" };
+    return resolveConflictWithAI({
+      repo: str(p?.repo),
+      path: paths[0],
+      currentLabel: str(p?.currentLabel),
+      incomingLabel: str(p?.incomingLabel),
+      current: typeof p?.current === "string" ? p.current : "",
+      incoming: typeof p?.incoming === "string" ? p.incoming : "",
+      before: typeof p?.before === "string" ? p.before : "",
+      after: typeof p?.after === "string" ? p.after : "",
+    });
+  });
   ipcMain.handle("git:suggest-message", async (_e, p?: { repo?: unknown }) => {
     if (!str(p?.repo)) return { error: "Repository path is required" };
     return generateMessage(str(p?.repo));
@@ -3433,6 +3460,10 @@ function registerIpc(): void {
     }
     return collectLocalMetrics();
   });
+
+  ipcMain.handle("fs:indent-config", (_e, filePath?: string) =>
+    typeof filePath === "string" && path.isAbsolute(filePath) ? resolveIndentConfig(filePath) : {}
+  );
 
   // Only the newest search keeps running; an older one stops as soon as it notices.
   let latestSearch = 0;

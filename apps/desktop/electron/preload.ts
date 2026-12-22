@@ -151,6 +151,22 @@ export type DesktopApi = {
   suggestGitMessage: (input: {
     repo: string;
   }) => Promise<{ message: string } | { error: string }>;
+  resolveGitConflictFile: (input: {
+    repo: string;
+    path: string;
+    side: "current" | "incoming";
+  }) => Promise<{ ok: true } | { error: string }>;
+  abortGitMerge: (input: { repo: string }) => Promise<{ ok: true } | { error: string }>;
+  resolveGitConflictAI: (input: {
+    repo: string;
+    path: string;
+    currentLabel: string;
+    incomingLabel: string;
+    current: string;
+    incoming: string;
+    before: string;
+    after: string;
+  }) => Promise<{ text: string } | { error: string }>;
   listClaudeTranscripts: () => Promise<{
     sessions: Array<{
       id: string;
@@ -531,6 +547,7 @@ export type DesktopApi = {
     hostLabel?: string;
     error?: string;
   }>;
+  getIndentConfig: (filePath: string) => Promise<import("./editor-config").IndentConfig>;
   searchFiles: (input: {
     id: number;
     root: string;
@@ -1069,6 +1086,9 @@ const api: DesktopApi = {
   commitGitStaged: (input) => ipcRenderer.invoke("git:commit-staged", input),
   readGitChangeDiff: (input) => ipcRenderer.invoke("git:change-diff", input),
   suggestGitMessage: (input) => ipcRenderer.invoke("git:suggest-message", input),
+  resolveGitConflictFile: (input) => ipcRenderer.invoke("git:resolve-file", input),
+  abortGitMerge: (input) => ipcRenderer.invoke("git:merge-abort", input),
+  resolveGitConflictAI: (input) => ipcRenderer.invoke("git:resolve-ai", input),
   listClaudeTranscripts: () => ipcRenderer.invoke("claude:list-transcripts"),
   deleteClaudeTranscript: (sessionId) =>
     ipcRenderer.invoke("claude:delete-transcript", sessionId),
@@ -1337,6 +1357,7 @@ const api: DesktopApi = {
     ipcRenderer.invoke("ssh:install-public-key", input),
   getLocalMetrics: () => ipcRenderer.invoke("metrics:local"),
   getTabMetrics: (tabId) => ipcRenderer.invoke("metrics:tab", tabId),
+  getIndentConfig: (filePath) => ipcRenderer.invoke("fs:indent-config", filePath),
   searchFiles: (input) => ipcRenderer.invoke("fs:search", input),
   listDir: (dirPath) => ipcRenderer.invoke("fs:list", dirPath),
   listTabDir: (tabId, dirPath) =>
