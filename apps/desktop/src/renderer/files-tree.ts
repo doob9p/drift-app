@@ -880,7 +880,17 @@ function createPane(
     }
   }
 
-  async function render(focusPath?: string): Promise<void> {
+  let renderGen = 0;
+  let latestRender: Promise<void> = Promise.resolve();
+
+  /** Re-render the tree; when several overlap, each resolves after the newest has swapped in. */
+  function render(focusPath?: string): Promise<void> {
+    const run = renderNow(focusPath);
+    latestRender = run;
+    return run.then(() => latestRender);
+  }
+
+  async function renderNow(focusPath?: string): Promise<void> {
     if (!enabled) {
       showEmpty(emptyMessage || "Unavailable");
       return;
@@ -891,20 +901,37 @@ function createPane(
     }
     showTree();
     renderPathBar();
-    const top = treeEl.scrollTop;
-    treeEl.innerHTML = `<div class="fs-children" data-parent="${escapeHtml(rootPath)}"></div>`;
-    const child = childOf(treeEl, rootPath);
+    const gen = ++renderGen;
+    const activePath =
+      focusPath ??
+      (treeEl.querySelector(".fs-row.active") as HTMLElement | null)?.dataset.path;
+    // Build off-screen and swap in one go. Emptying the live list first
+    // reset its scroll to 0, and a second render started meanwhile then
+    // "restored" that 0 — the list jumped whenever a file opened.
+    const holder = document.createElement("div");
+    holder.innerHTML = `<div class="fs-children" data-parent="${escapeHtml(rootPath)}"></div>`;
+    const child = childOf(holder, rootPath);
     if (child) await fill(child, rootPath, 0);
+    if (gen !== renderGen) return; // a newer render swaps in instead
+    const top = treeEl.scrollTop;
+    treeEl.replaceChildren(...holder.childNodes);
     treeEl.scrollTop = top;
-    if (focusPath) {
-      treeEl.querySelectorAll(".fs-row.active").forEach((el) => el.classList.remove("active"));
-      for (const el of treeEl.querySelectorAll(".fs-row")) {
-        if (el instanceof HTMLElement && el.dataset.path === focusPath) {
-          el.classList.add("active");
-          break;
-        }
-      }
+    if (activePath) selectRow(activePath);
+  }
+
+  function findRow(path: string): HTMLElement | null {
+    for (const el of treeEl.querySelectorAll(".fs-row")) {
+      if (el instanceof HTMLElement && el.dataset.path === path) return el;
     }
+    return null;
+  }
+
+  /** Scroll the list only as far as needed to show `row`; never moves outer panels. */
+  function scrollRowIntoTree(row: HTMLElement): void {
+    const box = treeEl.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    if (r.top < box.top) treeEl.scrollTop += r.top - box.top;
+    else if (r.bottom > box.bottom) treeEl.scrollTop += r.bottom - box.bottom;
   }
 
   function selectRow(path: string): void {
@@ -1438,17 +1465,22 @@ function createPane(
         if (next === cur) break;
         cur = next;
       }
+      applyCollapsed(false, true);
+      // Already on screen (e.g. clicked in this list): just move the highlight.
+      const alreadyOpen =
+        expanded.has(rootPath) && toExpand.every((p) => expanded.has(p));
+      if (alreadyOpen && findRow(target)) {
+        selectRow(target);
+        const row = findRow(target);
+        if (row) scrollRowIntoTree(row);
+        return;
+      }
       for (const p of toExpand.reverse()) expanded.add(p);
       expanded.add(rootPath);
-      applyCollapsed(false, true);
       await render(target);
       requestAnimationFrame(() => {
-        for (const el of treeEl.querySelectorAll(".fs-row")) {
-          if (el instanceof HTMLElement && el.dataset.path === target) {
-            el.scrollIntoView({ block: "nearest" });
-            break;
-          }
-        }
+        const row = findRow(target);
+        if (row) scrollRowIntoTree(row);
       });
     },
   };
