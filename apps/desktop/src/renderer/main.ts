@@ -2651,13 +2651,14 @@ board = createBoardPane(els.boardStage, {
     if (focus.tabId) state.activeTabId = focus.tabId;
     if (
       focus.kind === "flow" ||
-      focus.kind === "artifact" ||
       focus.kind === "journal" ||
-      focus.kind === "web" ||
-      focus.kind === "pdf"
+      focus.kind === "web"
     ) {
       filesFollowTabId = null;
       void syncFilesPanel();
+    }
+    if (focus.kind === "artifact" || focus.kind === "pdf") {
+      void showFileCardInFiles(focus.cardId);
     }
     refreshStatusStrip();
     void refreshStripMetrics();
@@ -6587,7 +6588,18 @@ function syncMainStageLayout(): void {
 
 function setEditorVisible(open: boolean): void {
   editorOpen = open;
+  if (!open) setBoardCollapsed(false);
   syncMainStageLayout();
+}
+
+/** Board under the editor folded down to a thin strip (drag down past the edge). */
+let boardCollapsed = false;
+function setBoardCollapsed(collapsed: boolean): void {
+  if (boardCollapsed === collapsed) return;
+  boardCollapsed = collapsed;
+  mainStage.classList.toggle("board-collapsed", collapsed);
+  mainSplit.title = collapsed ? t("editor.showBoard") : "";
+  requestAnimationFrame(() => refitTerminals());
 }
 
 const editorPane = createEditorPane({
@@ -6603,6 +6615,7 @@ const editorPane = createEditorPane({
   onActivate: () => void revealActiveEditorFile(),
   onSendToInbox: (doc) => void sendEditorDocToInbox(doc),
   onPinToBoard({ path, tabId }) {
+    setBoardCollapsed(false);
     void pinArtifact({
       path,
       sourceTabId: tabId || state.activeTabId || undefined,
@@ -6613,9 +6626,17 @@ document
   .getElementById("editor-pane")!
   .addEventListener("focusin", () => void revealActiveEditorFile());
 {
+  // Board below this height while dragging folds into the bottom strip;
+  // an open board never gets shorter than BOARD_MIN_PX.
+  const BOARD_COLLAPSE_PX = 56;
+  const BOARD_MIN_PX = 96;
   let dragging = false;
+  let dragMoved = false;
+  let dragStartY = 0;
+  let collapsedAtStart = false;
   mainSplit.addEventListener("mousedown", (e) => {
     if (
+      e.button !== 0 ||
       !mainStage.classList.contains("has-editor") ||
       !mainStage.classList.contains("has-terminal")
     ) {
@@ -6623,14 +6644,25 @@ document
     }
     e.preventDefault();
     dragging = true;
+    dragMoved = false;
+    dragStartY = e.clientY;
+    collapsedAtStart = boardCollapsed;
     document.body.classList.add("is-resizing-editor");
   });
   window.addEventListener("mousemove", (e) => {
     if (!dragging) return;
+    if (!dragMoved && Math.abs(e.clientY - dragStartY) < 4) return;
+    dragMoved = true;
     const rect = mainStage.getBoundingClientRect();
     if (rect.height < 80) return;
     const y = e.clientY - rect.top;
-    const ratio = Math.min(0.75, Math.max(0.2, y / rect.height));
+    if (rect.height - y < BOARD_COLLAPSE_PX) {
+      setBoardCollapsed(true);
+      return;
+    }
+    setBoardCollapsed(false);
+    const maxRatio = Math.max(0.2, 1 - BOARD_MIN_PX / rect.height);
+    const ratio = Math.min(maxRatio, Math.max(0.2, y / rect.height));
     mainStage.style.setProperty("--editor-ratio", `${ratio * 100}%`);
     refitTerminals();
   });
@@ -6638,6 +6670,8 @@ document
     if (!dragging) return;
     dragging = false;
     document.body.classList.remove("is-resizing-editor");
+    // A plain click on the folded strip brings the board back at its last size.
+    if (!dragMoved && collapsedAtStart) setBoardCollapsed(false);
   });
 }
 
@@ -7171,6 +7205,21 @@ async function revealActiveEditorFile(): Promise<void> {
   } else {
     await filesBrowser.revealLocal(doc.path, true);
   }
+}
+
+/**
+ * A pinned file / PDF card keeps the folder Files already shows (or, if none,
+ * the terminal/Claude card that pinned it) and highlights the file there.
+ */
+async function showFileCardInFiles(cardId: string): Promise<void> {
+  const card = board.findCard(cardId);
+  if (!card || (card.kind !== "artifact" && card.kind !== "pdf")) return;
+  const source = card.kind === "artifact" ? card.sourceTabId : undefined;
+  if (!filesFollowTabId && source && state.tabs.get(source) && ptyCardForTab(source)) {
+    filesFollowTabId = source;
+    await syncFilesPanelInner();
+  }
+  if (card.path) await filesBrowser.revealLocal(card.path, true);
 }
 
 async function syncFilesPanel(_force = false): Promise<void> {
