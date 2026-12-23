@@ -1,3 +1,10 @@
+import type { SubagentRoleId } from "../shared/subagent-core.js";
+import type {
+  VerifySkipReason,
+  VerifyStatus,
+  VerifyTrigger,
+} from "../shared/verify-core.js";
+
 export type BoardCardBase = {
   id: string;
   x: number;
@@ -74,6 +81,19 @@ export type ClaudeUsageSnapshot = {
   updatedAt: number;
 };
 
+export type ClaudeVerifyInfo = {
+  status: VerifyStatus | "verifying";
+  at: number;
+  trigger?: VerifyTrigger;
+  summary?: string;
+  errorSummary?: string;
+  logTail?: string;
+  commands?: string[];
+  changedFiles?: string[];
+  reason?: VerifySkipReason;
+  message?: string;
+};
+
 export type ClaudeCard = BoardCardBase & {
   kind: "claude";
   tabId: string;
@@ -93,6 +113,23 @@ export type ClaudeCard = BoardCardBase & {
   minimized?: boolean;
   /** Claude card that created this one (MCP session_create). */
   sourceCardId?: string;
+  /** Parent Claude card when this card is a "+ 서브" sub-agent. */
+  parentCardId?: string;
+  /** Child Claude cards spawned from this card (mirrors parentCardId). */
+  childCardIds?: string[];
+  /** "+ 서브" role preset id. */
+  subagentRole?: SubagentRoleId;
+  /** Role label shown on the badge (custom label or preset label). */
+  subagentRoleLabel?: string;
+  /** Instruction typed in the sub-agent sheet. */
+  subagentTask?: string;
+  /** Epoch ms when "결과 부모로 보내기" delivered the summary to the parent. */
+  subagentReturnedAt?: number;
+  /** Worktree folder / branch when spawned with worktree separation. */
+  subagentWorktree?: string;
+  subagentBranch?: string;
+  /** Local verify gate badge / last result. */
+  verify?: ClaudeVerifyInfo;
 };
 
 export type FlowCardRunStatus =

@@ -158,6 +158,8 @@ import { readBranchPrs } from "./git-prs";
 import { createPotomonService, registerPotomonIpc } from "./potomon/service";
 import { createInboxService, registerInboxIpc, type InboxService } from "./inbox/service";
 import { registerHandoffIpc } from "./handoff";
+import { registerSubagentIpc } from "./subagent-ipc";
+import { registerVerifyIpc } from "./verify-runner";
 
 type Backend = LocalPtyBackend | SshPtyBackend;
 
@@ -4013,6 +4015,10 @@ app.whenReady().then(async () => {
       return true;
     },
   });
+  registerSubagentIpc(ipcMain, {
+    listClaudeSessions: () => [...claudeSessions.values()],
+  });
+  registerVerifyIpc(ipcMain, { dataDir });
   registerAutomations();
   registerAgentRelay();
   registerPotomonIpc(

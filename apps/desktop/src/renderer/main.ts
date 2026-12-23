@@ -32,6 +32,13 @@ import {
 } from "./meeting-pane.js";
 import { showToast } from "./toast.js";
 import { openHandoffSheet } from "./handoff-sheet.js";
+import { createVerifyGate, type VerifyGate } from "./verify-gate.js";
+import {
+  openSubagentSpawner,
+  returnSubagentToParent,
+  type SubagentFlowDeps,
+  type SubagentMetaPatch,
+} from "./subagent-flow.js";
 import { mountGitChanges } from "./git-changes.js";
 import { mountGitPane, type GitPaneController } from "./git-pane.js";
 import { escapeHtml } from "./html.js";
@@ -1250,6 +1257,8 @@ const journal = createJournalSidebar({
 });
 let boardSaveTimer: number | undefined;
 let board!: BoardPane;
+let verifyGate: VerifyGate | null = null;
+let subagentDeps!: SubagentFlowDeps;
 
 function scheduleBoardSave(): void {
   if (boardSaveTimer != null) window.clearTimeout(boardSaveTimer);
@@ -2866,6 +2875,15 @@ board = createBoardPane(els.boardStage, {
       },
     });
   },
+  onClaudeOpenSubagent(cardId) {
+    openSubagentSpawner(subagentDeps, cardId);
+  },
+  onClaudeReturnToParent(cardId) {
+    void returnSubagentToParent(subagentDeps, cardId);
+  },
+  onClaudeVerifyAction(cardId, action) {
+    if (action === "open") verifyGate?.openLog(cardId);
+  },
   onToggleBroadcast() {
     toggleBroadcastInput();
   },
@@ -2957,6 +2975,45 @@ board = createBoardPane(els.boardStage, {
   },
   onUnseenChange: () => stripCrew.refresh(),
 });
+
+verifyGate = createVerifyGate({
+  findCard: (id) => board.findCard(id),
+  setVerify: (cardId, info) => board.setClaudeVerify(cardId, info),
+  getVerifyConfig: (cwd) => api.verify.getConfig({ cwd }),
+  setVerifyConfig: (input) => api.verify.setConfig(input),
+  runVerify: (input) => api.verify.run(input),
+  deliverToCard: (cardId, text) =>
+    api.handoff.deliver({ targetCardId: cardId, text }),
+  focusClaudeTab: (tabId) => focusClaudeTab(tabId),
+  showToast: (message, kind, opts) => showToast(message, kind ?? "info", opts),
+});
+
+subagentDeps = {
+  findCard: (id) => board.findCard(id),
+  childrenOf: (parentId) =>
+    board
+      .getCards()
+      .filter(
+        (c): c is ClaudeCard =>
+          c.kind === "claude" && c.parentCardId === parentId
+      ),
+  openClaude: (input) => openClaudeSession(input),
+  linkSubagent: (childId, parentId, opts) =>
+    board.linkSubagent(childId, parentId, opts),
+  freeSpotBeside: (parentId, w, h) => board.freeSpotBeside(parentId, w, h),
+  parentContext: (parentId) => api.subagent.parentContext(parentId),
+  addWorktree: (input) => api.addWorktree(input),
+  removeWorktree: (worktreePath) => api.removeWorktree(worktreePath),
+  saveBrief: (parentId, brief) =>
+    api.handoff.save({ sourceCardId: parentId, brief }),
+  updateClaude: (cardId, patch) => board.updateClaude(cardId, patch),
+  setMinimized: (cardId, minimized) => board.setMinimized(cardId, minimized),
+  deliver: (cardId, text) =>
+    api.handoff.deliver({ targetCardId: cardId, text }),
+  childSummary: (childId) => api.subagent.childSummary({ cardId: childId }),
+  pulseHandoff: (fromId, toId) => board.pulseHandoff(fromId, toId),
+  showToast: (message, kind, opts) => showToast(message, kind ?? "info", opts),
+};
 
 let projectsRail: ProjectsRailController | null = null;
 let gitPane: GitPaneController | null = null;
@@ -5838,6 +5895,8 @@ async function openClaudeSession(input: {
   addDirs?: string[];
   layout?: Partial<Pick<ClaudeCard, "x" | "y" | "w" | "h" | "minimized" | "z">>;
   activate?: boolean;
+  /** Restored / spawned sub-agent fields and last verify result. */
+  meta?: SubagentMetaPatch;
 }): Promise<ClaudeCard | null> {
   try {
     if (activeNav === "meetings") setNav("sessions");
@@ -5897,6 +5956,7 @@ async function openClaudeSession(input: {
       h: input.layout?.h,
       minimized: input.layout?.minimized,
       z: input.layout?.z,
+      meta: input.meta,
     });
     const view = mountClaudeTabView(opened.tabId, opened.title, card.id, {
       activate: input.activate !== false,
@@ -6039,6 +6099,22 @@ async function restoreSavedClaude(saved: BoardPersistedState): Promise<void> {
         z: raw.z,
       },
       activate: false,
+      meta: {
+        ...(raw.sourceCardId ? { sourceCardId: raw.sourceCardId } : {}),
+        ...(raw.parentCardId ? { parentCardId: raw.parentCardId } : {}),
+        ...(raw.childCardIds?.length ? { childCardIds: raw.childCardIds } : {}),
+        ...(raw.subagentRole ? { subagentRole: raw.subagentRole } : {}),
+        ...(raw.subagentRoleLabel ? { subagentRoleLabel: raw.subagentRoleLabel } : {}),
+        ...(raw.subagentTask ? { subagentTask: raw.subagentTask } : {}),
+        ...(raw.subagentReturnedAt
+          ? { subagentReturnedAt: raw.subagentReturnedAt }
+          : {}),
+        ...(raw.subagentWorktree ? { subagentWorktree: raw.subagentWorktree } : {}),
+        ...(raw.subagentBranch ? { subagentBranch: raw.subagentBranch } : {}),
+        ...(raw.verify && raw.verify.status !== "verifying"
+          ? { verify: raw.verify }
+          : {}),
+      },
     });
     if (card && raw.sourceCardId) board.linkClaude(card.id, raw.sourceCardId);
     // Chrome-only memory — real CLI mode may differ after resume.
@@ -6195,6 +6271,10 @@ async function handleClaudeOverflowAction(
   if (action === "worktree") {
     setNav("projects");
     await projectsRail?.openWorktreeForCwd(from.cwd);
+    return;
+  }
+  if (action === "verify") {
+    void verifyGate?.runManual(cardId);
   }
 }
 
@@ -7267,7 +7347,16 @@ async function syncFilesPanelInner(): Promise<void> {
 document.getElementById("btn-local")!.onclick = () => void openLocal();
 
 api.onClaudeHook((payload) => {
+  const prevCard = board.findCard(payload.cardId);
+  const prevStatus = prevCard?.kind === "claude" ? prevCard.agentStatus : undefined;
   board.setClaudeAgentStatus(payload.cardId, payload.status);
+  // Local verify gate: only after a real working turn finishes (done).
+  if (
+    payload.status === "done" &&
+    (prevStatus === "running" || prevStatus === "waiting")
+  ) {
+    verifyGate?.afterClaudeDone(payload.cardId);
+  }
   syncClaudePermissionMode(payload.cardId);
   stripCrew.refresh();
   // A Claude card edited files or stopped: its worktree's git state changed.

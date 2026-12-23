@@ -50,9 +50,11 @@ function textOf(content: unknown): string {
     .join("\n");
 }
 
+export type TranscriptEntry = { role: "user" | "assistant"; text: string };
+
 /** User prompts + assistant replies only; tool calls/results and harness noise are dropped. */
-export function condenseTranscript(jsonl: string): string {
-  const parts: string[] = [];
+export function transcriptEntries(jsonl: string): TranscriptEntry[] {
+  const entries: TranscriptEntry[] = [];
   for (const line of jsonl.split("\n")) {
     if (!line.trim()) continue;
     let row: {
@@ -74,11 +76,40 @@ export function condenseTranscript(jsonl: string): string {
       text = text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
       if (!text || /^<(command-|local-command|bash-|task-notification)/.test(text)) continue;
     }
-    parts.push(`${row.type === "user" ? "[사용자]" : "[Claude]"}\n${text}`);
+    entries.push({ role: row.type, text });
   }
+  return entries;
+}
+
+export function condenseTranscript(jsonl: string): string {
+  const parts = transcriptEntries(jsonl).map(
+    (e) => `${e.role === "user" ? "[사용자]" : "[Claude]"}\n${e.text}`
+  );
   const all = parts.join("\n\n");
   if (all.length <= HEAD_CHARS + TAIL_CHARS) return all;
   return `${all.slice(0, HEAD_CHARS)}\n\n[… 중간 생략 …]\n\n${all.slice(-TAIL_CHARS)}`;
+}
+
+/**
+ * Zero-token context tail for sub-agent briefs and child result summaries:
+ * the newest messages that fit in `maxChars`, in chronological order.
+ */
+export function condenseTranscriptTail(jsonl: string, maxChars = 4000): string {
+  const entries = transcriptEntries(jsonl);
+  const parts = entries.map(
+    (e) => `${e.role === "user" ? "[사용자]" : "[Claude]"}\n${e.text}`
+  );
+  const picked: string[] = [];
+  let chars = 0;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const block = parts[i]!;
+    const clipped = block.length > maxChars ? `${block.slice(0, maxChars - 1)}…` : block;
+    if (picked.length && chars + clipped.length + 2 > maxChars) break;
+    picked.unshift(clipped);
+    chars += clipped.length + 2;
+    if (chars >= maxChars) break;
+  }
+  return picked.join("\n\n").slice(0, maxChars);
 }
 
 const BRIEF_PROMPT = `아래는 Claude Code 세션의 대화 기록이다. 이 세션이 하던 작업을 다른 Claude 세션이 맥락 없이 이어받을 수 있도록 인계 브리프를 마크다운으로 써라.
