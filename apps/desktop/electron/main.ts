@@ -41,6 +41,7 @@ import {
 import {
   createLocalPty,
   detectWindowsShells,
+  localShellEnv,
   type LocalPtyBackend,
 } from "@drift/host-local";
 import {
@@ -77,9 +78,6 @@ import {
 import { runClaudePrint } from "./claude-print";
 import { createClaudeModelStore } from "./claude-models";
 import { createAutomationsService } from "./automations";
-import { createAgentRelayService } from "./agent-relay";
-import { createAgentLead } from "./agent-lead";
-import { buildLeadPrompt } from "./agent-relay-prompt";
 import { registerJournalIpc } from "./journal-ipc";
 import { initAutoUpdater } from "./updater";
 import {
@@ -114,6 +112,9 @@ import {
   type ClaudeHost,
   type ClaudeSessionRecord,
 } from "./claude-host";
+import { AGENT_LABEL, detectAgentCli, isAgentKind } from "./agent-cli";
+import { deleteAgentTranscript, listCodexTranscripts, listGeminiTranscripts } from "./agent-transcripts";
+import { readCodexUsage } from "./codex-usage";
 import { checkMcpHealth, listMcpConfig } from "./claude-mcp";
 import { notifyClaudeStatus } from "./claude-notify";
 import {
@@ -208,7 +209,6 @@ const claudeTabToCard = new Map<string, string>();
 let claudeHost: ClaudeHost | null = null;
 let inboxService: InboxService | null = null;
 /** Team room coordinator tools, set once the agent relay is registered. */
-let agentLead: ReturnType<typeof createAgentLead> | null = null;
 let automationsRendererReady = false;
 
 /** Pending renderer replies for Claude web control (`web:ai-request`). */
@@ -443,8 +443,6 @@ function ensureClaudeHost(): ClaudeHost {
     },
     flowTool: async (fromCardId, tool, args) =>
       flowMcp ? flowMcp.handle(fromCardId, tool, args) : { error: "Flows are not ready yet" },
-    agentTool: async (fromCardId, tool, args) =>
-      agentLead ? agentLead.handle(fromCardId, tool, args) : { error: "Agents are not ready yet" },
   });
   return claudeHost;
 }
@@ -628,66 +626,6 @@ function registerAutomations(): void {
     return { ok: true };
   });
   powerMonitor.on("resume", () => setTimeout(() => void svc.check(), 3_000));
-  svc.start();
-}
-
-function registerAgentRelay(): void {
-  const svc = createAgentRelayService({
-    dataDir,
-    send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
-    notify: ({ title, body, roomId }) => {
-      if (!Notification.isSupported()) return;
-      const n = new Notification({ title, body });
-      n.on("click", () => {
-        const win = mainWindow;
-        if (!win || win.isDestroyed()) return;
-        if (win.isMinimized()) win.restore();
-        win.show();
-        win.focus();
-        win.webContents.send("agents:focus", roomId);
-      });
-      n.show();
-    },
-  });
-  agentLead = createAgentLead(svc);
-  const str = (v: unknown) => String(v ?? "");
-  /** What the renderer needs to open a team room's coordinator Claude card. */
-  const leadCard = async (roomId: string) => {
-    const d = await svc.room(roomId);
-    const task = d.messages.find((m) => m.author === "me")?.text ?? d.room.title;
-    const cwd = path.join(dataDir(), "agent-team");
-    mkdirSync(cwd, { recursive: true });
-    const roster = (await svc.agents()).map((a) => ({ name: a.name, role: svc.role(a.id) }));
-    return { cwd, title: `조율 · ${d.room.title}`.slice(0, 60), prompt: buildLeadPrompt(roomId, task, roster) };
-  };
-  ipcMain.handle("agents:team", async (_e, text: string) => {
-    const r = await svc.send({ roomId: null, text: str(text), agents: [], team: true });
-    return { ...r, lead: await leadCard(r.roomId) };
-  });
-  ipcMain.handle("agents:lead", (_e, roomId: string) => leadCard(str(roomId)));
-  ipcMain.handle("agents:state", () => svc.state());
-  ipcMain.handle("agents:sync", () => svc.sync());
-  ipcMain.handle("agents:connect", (_e, url: string, key: string) => svc.connect(str(url), str(key)));
-  ipcMain.handle("agents:disconnect", () => svc.disconnect());
-  ipcMain.handle("agents:add", (_e, name: string) => svc.addAgent(str(name)));
-  ipcMain.handle("agents:remove", (_e, id: string) => svc.removeAgent(str(id)));
-  ipcMain.handle("agents:set-role", (_e, id: string, role: string) => svc.setRole(str(id), str(role)));
-  ipcMain.handle("agents:copy-prompt", async (_e, id: string, minutes?: number, rotate?: boolean) => {
-    const m = Number(minutes);
-    clipboard.writeText(await svc.prompt(str(id), rotate === true, Number.isFinite(m) && m > 0 ? m : undefined));
-    return { ok: true };
-  });
-  ipcMain.handle("agents:send", (_e, input: { roomId?: string | null; text?: string; agents?: unknown }) =>
-    svc.send({
-      roomId: input?.roomId ? str(input.roomId) : null,
-      text: str(input?.text),
-      agents: Array.isArray(input?.agents) ? input.agents.map(str) : [],
-    })
-  );
-  ipcMain.handle("agents:room", (_e, id: string) => svc.room(str(id)));
-  ipcMain.handle("agents:reply", (_e, jobId: string, text: string) => svc.reply(str(jobId), str(text)));
-  ipcMain.handle("agents:remove-room", (_e, id: string) => svc.removeRoom(str(id)));
-  powerMonitor.on("resume", () => setTimeout(() => void svc.sync(), 3_000));
   svc.start();
 }
 
@@ -2491,6 +2429,12 @@ function registerIpc(): void {
     return permissionStatus();
   });
   ipcMain.handle("claude:detect", async () => ensureClaudeHost().detectClaudeCli());
+  ipcMain.handle("codex:usage", async () => readCodexUsage().catch(() => null));
+  ipcMain.handle("agent:detect", async (_e, agent: unknown) =>
+    isAgentKind(agent)
+      ? detectAgentCli(agent, localShellEnv())
+      : { ok: false as const, error: "unknown agent", install: "" }
+  );
   ipcMain.handle("claude:models", async () => claudeModels.get());
   ipcMain.handle("claude:get-usage-cache", async () => loadClaudeUsageCache());
 
@@ -2507,9 +2451,11 @@ function registerIpc(): void {
         rows?: number;
         initialPrompt?: string;
         addDirs?: string[];
+        agent?: string;
       }
     ) => {
       const host = ensureClaudeHost();
+      const agent = isAgentKind(payload.agent) ? payload.agent : undefined;
       await host.startServer();
       const cardId =
         typeof payload.cardId === "string" && payload.cardId.trim()
@@ -2528,12 +2474,13 @@ function registerIpc(): void {
         addDirs: Array.isArray(payload.addDirs)
           ? payload.addDirs.filter((d): d is string => typeof d === "string")
           : undefined,
+        agent,
       });
       if (!opened.ok) return { error: opened.error };
       const title =
         (typeof payload.title === "string" && payload.title.trim()) ||
         path.basename(payload.cwd) ||
-        "Claude";
+        (agent ? AGENT_LABEL[agent] : "Claude");
       tabs.set(opened.tabId, {
         id: opened.tabId,
         title,
@@ -2713,7 +2660,11 @@ function registerIpc(): void {
     const onBoard = new Set(
       [...claudeSessions.values()].map((s) => s.sessionId.toLowerCase())
     );
-    const sessions = listClaudeTranscripts().map((s) => ({
+    const sessions = [
+      ...listClaudeTranscripts().map((s) => ({ ...s, agent: "claude" as const })),
+      ...listCodexTranscripts(),
+      ...listGeminiTranscripts(),
+    ].map((s) => ({
       ...s,
       onBoard: onBoard.has(s.id.toLowerCase()),
     }));
@@ -2722,7 +2673,7 @@ function registerIpc(): void {
 
   ipcMain.handle(
     "claude:delete-transcript",
-    async (_e, sessionId: string) => {
+    async (_e, sessionId: string, agent?: unknown) => {
       if (typeof sessionId !== "string" || !sessionId.trim()) {
         return { error: "Session id is required" };
       }
@@ -2736,6 +2687,7 @@ function registerIpc(): void {
             "This session is open on the board. Close the Claude card first.",
         };
       }
+      if (isAgentKind(agent)) return deleteAgentTranscript(agent, id);
       return deleteClaudeTranscript(id);
     }
   );
@@ -4020,7 +3972,6 @@ app.whenReady().then(async () => {
   });
   registerVerifyIpc(ipcMain, { dataDir });
   registerAutomations();
-  registerAgentRelay();
   registerPotomonIpc(
     ipcMain,
     createPotomonService({

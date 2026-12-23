@@ -2,11 +2,23 @@ import {
   extractEditedFile,
   extractHookEvent,
   isStrayHookAfterStop,
+  mapAgentHookToStatus,
   mapHookToStatus,
   type ClaudeAgentStatus,
 } from "./claude-hooks";
+import {
+  AGENT_HOOK_RELAY_SOURCE,
+  agentHookCommand,
+  buildAgentCommand,
+  detectAgentCli,
+  hasCodexSession,
+  isAgentSessionId,
+  resumableSessionId,
+  mergeGeminiHooks,
+  type AgentKind,
+} from "./agent-cli";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +28,17 @@ import {
   localShellEnv,
   type LocalPtyBackend,
 } from "@drift/host-local";
+
+/**
+ * Appended to every Claude card's system prompt. Without it, a user-level
+ * browser skill that claims priority for "browser QA" wins by default and the
+ * board's own web/desktop tools are never offered. Single line: it goes
+ * through the shell as one quoted argument.
+ */
+export const DRIFT_SYSTEM_PROMPT =
+  "You are running inside a Drift board card. When the user asks you to QA, test or check an app or web page and has not said which tool to use, ask them which way to do it before opening any browser or app (use AskUserQuestion if available). " +
+  "Offer only options that work in this session, for example: a Drift web card on the board (drift web_* tools; the user watches it live; good for localhost and dev servers), their signed-in browser (e.g. Aside or Claude in Chrome; for pages that need their login), a desktop app (drift desktop_* or screen_* tools), or automated tests in the terminal. " +
+  "Ask once per task and reuse the answer for follow-ups. If the user already named a tool, use it without asking.";
 
 /** Written to userData so ELECTRON_RUN_AS_NODE can load it without packaging gymnastics. */
 export const MCP_SESSIONS_SOURCE = `/**
@@ -64,11 +87,6 @@ const TOOLS = [
     question: { type: "string", description: "질문. 상대가 맥락 없이 이해하게 구체적으로" },
     timeout_sec: { type: "number", description: "답을 기다릴 최대 시간(초), 기본 300" },
   }, required: ["channel", "question"] } },
-  { name: "agents_list", description: "List the personal AI agents (Pickle, Vooy, Cue, …) connected in Drift's Agents tab and when each last checked in.", inputSchema: { type: "object", properties: {} } },
-  { name: "agent_send", description: "Team room coordinator: give one agent a request. It picks it up on its next scheduled check (minutes). Put earlier agents' results in material, never in request.", inputSchema: { type: "object", properties: { room: { type: "string", description: "Team room id" }, agent: { type: "string", description: "Agent name or id" }, request: { type: "string", description: "What this agent should do, concrete and self-contained" }, material: { type: "string", description: "Reference material for it, e.g. another agent's result (optional)" } }, required: ["room", "agent", "request"] } },
-  { name: "agent_wait", description: "Team room coordinator: wait for new agent results, agent questions, or owner messages in the room (polls; returns as soon as something arrives). Lists the open requests too.", inputSchema: { type: "object", properties: { room: { type: "string" }, timeout_sec: { type: "number", description: "Max seconds to wait, default 240, max 540" } }, required: ["room"] } },
-  { name: "agent_reply", description: "Team room coordinator: answer an agent's question (job id from agent_wait) with facts from the task or earlier results. Never use it to approve payments, posting, deleting or other hard-to-undo actions; leave those to the owner.", inputSchema: { type: "object", properties: { job: { type: "string" }, text: { type: "string" } }, required: ["job", "text"] } },
-  { name: "agent_note", description: "Team room coordinator: post a message to the owner in the room (plan, progress, a question only the owner can answer, or the final report).", inputSchema: { type: "object", properties: { room: { type: "string" }, text: { type: "string" } }, required: ["room", "text"] } },
   { name: "flow_list", description: "List the user's Flows (deploy/build pipelines from Drift's Flows tab) with their steps. When the user asks you to deploy/ship the project you are working in, pass project = your working directory to get only the flow(s) linked to it. Deploy routine: make the change, check the project's .env / env files are right for the target (dev vs prod) and tell the user about anything off, find the flow, flow_run it, poll flow_status, then verify the result yourself before reporting done. Ask the user (ask_channel) before anything irreversible or production-facing, or when the flow match is unclear.", inputSchema: { type: "object", properties: { project: { type: "string", description: "Absolute path of the project (your cwd) to filter flows by" } } } },
   { name: "flow_get", description: "Full definition of one Flow (every step with command, cwd, session, paths).", inputSchema: { type: "object", properties: { flow: { type: "string", description: "Flow id or name" } }, required: ["flow"] } },
   { name: "flow_create", description: "Create a Flow from the conversation with the user. It is put on the board for the user to review and is NOT run. Look at the project (and list_sessions for SSH sessions) first so commands are real. Put an approve step before anything risky (deploy, restart, delete). Never put passwords or secrets in commands; autoInputs cannot be set here. Set projectDir to the repo this flow deploys, and end with a local step labelled like 검증 (e.g. curl -fsS the health/version URL) so a finished run proves the deploy worked.", inputSchema: { type: "object", properties: { name: { type: "string" }, projectDir: { type: "string", description: "Absolute path of the repo this flow deploys" }, steps: { type: "array", description: "Ordered steps", items: { type: "object", properties: {
@@ -153,14 +171,6 @@ async function handle(msg) {
       const r = await call("POST", "inbox", { path: args.path, title: args.title, text: args.text, channels: args.channels, to: args.to, bundle: args.bundle, items: args.items });
       return reply(id, r.error ? text(r.error, true) : text(r.result || "sent"));
     }
-    if (typeof params?.name === "string" && (params.name === "agents_list" || params.name.startsWith("agent_"))) {
-      const tok = params?._meta?.progressToken;
-      let n = 0;
-      const tick = params.name === "agent_wait" && tok !== undefined && setInterval(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: tok, progress: ++n, message: "에이전트 기다리는 중" } }) + "\\n"), 30000);
-      const r = await call("POST", "agents", { tool: params.name, args });
-      if (tick) clearInterval(tick);
-      return reply(id, r.error ? text(r.error, true) : text(r.result || "ok"));
-    }
     if (typeof params?.name === "string" && params.name.startsWith("flow_")) {
       const r = await call("POST", "flows", { tool: params.name, args });
       return reply(id, r.error ? text(r.error, true) : text(r.result || "ok"));
@@ -227,6 +237,10 @@ export type ClaudeHookPayload = {
   raw?: unknown;
   /** Absolute path a successful Edit/Write/MultiEdit/NotebookEdit touched. */
   editedFile?: string;
+  /** Codex / Gemini card: which CLI sent it. Absent for Claude. */
+  agent?: AgentKind;
+  /** Codex / Gemini card: the CLI's own session id (for resume after restart). */
+  agentSessionId?: string;
 };
 
 export type ClaudeRateWindow = {
@@ -293,8 +307,6 @@ type ClaudeHostDeps = {
   askChannel?: (fromCardId: string, body: unknown) => Promise<{ result: string } | { error: string }>;
   /** MCP flow_*: list/run the user's Flows (electron/flow-mcp.ts) */
   flowTool?: (fromCardId: string, tool: string, args: unknown) => Promise<{ result: string } | { error: string }>;
-  /** MCP agents_list / agent_*: team room coordinator (electron/agent-lead.ts) */
-  agentTool?: (fromCardId: string, tool: string, args: unknown) => Promise<{ result: string } | { error: string }>;
 };
 
 const STATUSLINE_RELAY_SOURCE = `const http = require("node:http");
@@ -660,6 +672,44 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
   let server: Server | null = null;
   let hookPort = 0;
   const lastStatus = new Map<string, ClaudeAgentStatus>();
+  /** Cards running Codex / Gemini instead of Claude. */
+  const agentByCard = new Map<string, AgentKind>();
+
+  function agentRelayPath(): string {
+    const dest = path.join(deps.userDataDir(), "drift-agent-hook.cjs");
+    mkdirSync(path.dirname(dest), { recursive: true });
+    let current = "";
+    try {
+      current = readFileSync(dest, "utf8");
+    } catch {
+      /* first run */
+    }
+    if (current !== AGENT_HOOK_RELAY_SOURCE) writeFileSync(dest, AGENT_HOOK_RELAY_SOURCE, "utf8");
+    return dest;
+  }
+
+  /** Add Drift's hook to ~/.gemini/settings.json (kept alongside the user's own). */
+  function ensureGeminiHooks(hookCommand: string): void {
+    const dir = path.join(os.homedir(), ".gemini");
+    const file = path.join(dir, "settings.json");
+    let settings: Record<string, unknown> = {};
+    if (existsSync(file)) {
+      try {
+        const parsed = JSON.parse(readFileSync(file, "utf8"));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+        settings = parsed as Record<string, unknown>;
+      } catch {
+        // Unreadable (comments, mid-edit): leave the user's file alone.
+        return;
+      }
+    }
+    const next = mergeGeminiHooks(settings, hookCommand);
+    if (!next) return;
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${file}.drift-${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+    renameSync(tmp, file);
+  }
 
   function ensureHooksDir(): string {
     const dir = deps.hooksDir();
@@ -793,7 +843,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     // "--" ends option parsing: --add-dir / --mcp-config are variadic and
     // would otherwise swallow the prompt as another path.
     const promptArg = prompt ? ` -- ${quoteForShell(prompt)}` : "";
-    return `${quoteForShell(claudePath)} ${sessionFlag} --settings ${quoteForShell(settings)} --mcp-config ${quoteForShell(mcp)}${addDirs}${promptArg}`;
+    return `${quoteForShell(claudePath)} ${sessionFlag} --settings ${quoteForShell(settings)} --mcp-config ${quoteForShell(mcp)} --append-system-prompt ${quoteForShell(DRIFT_SYSTEM_PROMPT)}${addDirs}${promptArg}`;
   }
 
   async function handleHookPost(
@@ -810,7 +860,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         /* keep string */
       }
       const event = extractHookEvent(raw);
-      const status = mapHookToStatus(event);
+      const agent = agentByCard.get(cardId);
+      const status = agent ? mapAgentHookToStatus(event) : mapHookToStatus(event);
       const prev = lastStatus.get(cardId);
       if (isStrayHookAfterStop(prev, status, event)) {
         try {
@@ -830,7 +881,9 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         event,
         status,
         raw,
-        editedFile: extractEditedFile(event, raw),
+        // Edit hunks / conflict tracking read Claude's tool names only.
+        editedFile: agent ? undefined : extractEditedFile(event, raw),
+        ...(agent ? { agent, agentSessionId: resumableSessionId(status, raw) } : {}),
       });
       sendJson(res, 200, { ok: true });
     } catch (err) {
@@ -943,16 +996,6 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         sendJson(res, 200, r);
         return;
       }
-      if (route === "agents" && req.method === "POST") {
-        if (!deps.agentTool) {
-          sendJson(res, 501, { error: "Agents are not available in this Drift build" });
-          return;
-        }
-        let body: { tool?: string; args?: unknown } = {};
-        try { body = JSON.parse((await readBody(req)) || "{}"); } catch { sendJson(res, 400, { error: "Bad request" }); return; }
-        sendJson(res, 200, await deps.agentTool(cardId, String(body.tool || ""), body.args));
-        return;
-      }
       if (route === "flows" && req.method === "POST") {
         if (!deps.flowTool) {
           sendJson(res, 501, { error: "Flows are not available in this Drift build" });
@@ -1054,10 +1097,14 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     rows: number;
     initialPrompt?: string;
     addDirs?: string[];
+    /** Run Codex / Gemini instead of Claude. */
+    agent?: AgentKind;
   }): Promise<
     | { ok: true; tabId: string; sessionId: string; backend: LocalPtyBackend }
     | { ok: false; error: string }
   > {
+    if (input.agent) return openAgentSession({ ...input, agent: input.agent });
+    agentByCard.delete(input.cardId);
     const cli = detectClaudeCli();
     if (!cli.ok) {
       return {
@@ -1106,6 +1153,76 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         ok: false,
         error: err instanceof Error ? err.message : String(err),
       };
+    }
+  }
+
+  /**
+   * Codex / Gemini card. The CLI picks its own session id; the first hook that
+   * carries it is sent to the renderer, which saves it on the card. A saved id
+   * resumes that conversation after a restart.
+   */
+  async function openAgentSession(input: {
+    cardId: string;
+    cwd: string;
+    sessionId?: string;
+    cols: number;
+    rows: number;
+    initialPrompt?: string;
+    addDirs?: string[];
+    agent: AgentKind;
+  }): Promise<
+    | { ok: true; tabId: string; sessionId: string; backend: LocalPtyBackend }
+    | { ok: false; error: string }
+  > {
+    const cli = detectAgentCli(input.agent, localShellEnv());
+    if (!cli.ok) return { ok: false, error: cli.error };
+    const cwd = path.resolve(input.cwd);
+    if (!existsSync(cwd)) {
+      return { ok: false, error: `Working folder not found: ${input.cwd}` };
+    }
+    await startServer();
+    const hookCommand = agentHookCommand(process.execPath, agentRelayPath());
+    if (input.agent === "gemini") {
+      try {
+        ensureGeminiHooks(hookCommand);
+      } catch {
+        /* status falls back to idle; the card still works */
+      }
+    }
+    const saved = isAgentSessionId(input.sessionId) ? input.sessionId : "";
+    // Codex: only resume ids it has on disk (a card closed before its first
+    // prompt never got one). Gemini resolves the id itself.
+    const resumeId =
+      saved && (input.agent === "gemini" || hasCodexSession(saved)) ? saved : undefined;
+    const command = buildAgentCommand({
+      agent: input.agent,
+      cliPath: cli.path,
+      hookCommand,
+      resumeId,
+      initialPrompt: resumeId ? undefined : input.initialPrompt,
+      addDirs: input.addDirs?.filter((d) => d && existsSync(d)),
+    });
+    try {
+      const backend = createLocalPty({
+        cwd,
+        cols: input.cols,
+        rows: input.rows,
+        shellKind:
+          process.platform === "win32"
+            ? deps.localShellKind?.() ?? "powershell"
+            : undefined,
+        command,
+        stripEnvKeys: PARENT_SESSION_VARS,
+        env: {
+          DRIFT_HOOK_PORT: String(hookPort),
+          DRIFT_CARD_ID: input.cardId,
+        },
+      });
+      agentByCard.set(input.cardId, input.agent);
+      lastStatus.delete(input.cardId);
+      return { ok: true, tabId: backend.id, sessionId: resumeId ?? "", backend };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   }
 

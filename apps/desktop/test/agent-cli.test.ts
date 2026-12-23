@@ -1,0 +1,156 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  DRIFT_HOOK_MARKER,
+  GEMINI_HOOK_EVENTS,
+  agentHookCommand,
+  buildAgentCommand,
+  hasCodexSession,
+  hookSessionId,
+  mergeGeminiHooks,
+  resumableSessionId,
+} from "../electron/agent-cli";
+import { isStrayHookAfterStop, mapAgentHookToStatus, mapHookToStatus } from "../electron/claude-hooks";
+
+const SID = "01a2a0cb-f88f-7361-8c7d-46479b226c1d";
+const HOOK = agentHookCommand("/Apps/Drift", "/data/drift-agent-hook.cjs");
+
+describe("agentHookCommand", () => {
+  it("has no per-card values, so every card shares one trusted hook", () => {
+    expect(HOOK).toBe(`ELECTRON_RUN_AS_NODE=1 '/Apps/Drift' '/data/drift-agent-hook.cjs'`);
+  });
+});
+
+describe("buildAgentCommand", () => {
+  it("codex: hooks via -c for each event, prompt last", () => {
+    const cmd = buildAgentCommand({
+      agent: "codex",
+      cliPath: "/bin/codex",
+      hookCommand: HOOK,
+      initialPrompt: "fix the\nbug",
+      addDirs: ["/x"],
+    });
+    expect(cmd.startsWith("'/bin/codex' -c ")).toBe(true);
+    for (const e of ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "Stop"]) {
+      expect(cmd).toContain(`hooks.${e}=[{hooks=[{type="command",command=`);
+    }
+    expect(cmd).toContain(`--add-dir '/x'`);
+    expect(cmd.endsWith(`'fix the bug'`)).toBe(true);
+  });
+
+  it("codex: resume uses the subcommand and keeps the hooks", () => {
+    const cmd = buildAgentCommand({
+      agent: "codex",
+      cliPath: "/bin/codex",
+      hookCommand: HOOK,
+      resumeId: SID,
+    });
+    expect(cmd.startsWith(`'/bin/codex' resume '${SID}' -c `)).toBe(true);
+  });
+
+  it("codex: hook command quotes survive TOML and the shell", () => {
+    const cmd = buildAgentCommand({ agent: "codex", cliPath: "codex", hookCommand: HOOK });
+    // The shell sees single-quoted args; inner single quotes are escaped as '\''.
+    expect(cmd).toContain(`command="ELECTRON_RUN_AS_NODE=1 '\\''/Apps/Drift'\\''`);
+  });
+
+  it("gemini: resume, extra dirs and an interactive first prompt", () => {
+    expect(
+      buildAgentCommand({
+        agent: "gemini",
+        cliPath: "/bin/gemini",
+        hookCommand: HOOK,
+        initialPrompt: "hi",
+        addDirs: ["/a"],
+      })
+    ).toBe(`'/bin/gemini' --include-directories '/a' -i 'hi'`);
+    expect(
+      buildAgentCommand({ agent: "gemini", cliPath: "/bin/gemini", hookCommand: HOOK, resumeId: SID })
+    ).toBe(`'/bin/gemini' --resume '${SID}'`);
+  });
+});
+
+describe("mergeGeminiHooks", () => {
+  it("adds Drift's hook to every event and keeps other hooks", () => {
+    const other = { hooks: [{ type: "command", command: "orca-hook.sh" }] };
+    const merged = mergeGeminiHooks(
+      { mcpServers: { a: {} }, hooks: { BeforeAgent: [other] } },
+      HOOK
+    )!;
+    expect(merged.mcpServers).toEqual({ a: {} });
+    const hooks = merged.hooks as Record<string, unknown[]>;
+    for (const e of GEMINI_HOOK_EVENTS) {
+      expect(JSON.stringify(hooks[e])).toContain(DRIFT_HOOK_MARKER);
+    }
+    expect(hooks.BeforeAgent[0]).toEqual(other);
+    expect(hooks.BeforeAgent).toHaveLength(2);
+  });
+
+  it("is idempotent and replaces an older Drift entry", () => {
+    const once = mergeGeminiHooks({}, HOOK)!;
+    expect(mergeGeminiHooks(once, HOOK)).toBeNull();
+    const moved = mergeGeminiHooks(once, agentHookCommand("/New/Drift", "/data/drift-agent-hook.cjs"))!;
+    const groups = (moved.hooks as Record<string, unknown[]>).AfterAgent;
+    expect(groups).toHaveLength(1);
+    expect(JSON.stringify(groups)).toContain("/New/Drift");
+  });
+});
+
+describe("hookSessionId", () => {
+  it("reads session_id only when it is a UUID", () => {
+    expect(hookSessionId({ session_id: SID })).toBe(SID);
+    expect(hookSessionId({ session_id: "nope" })).toBeUndefined();
+    expect(hookSessionId("text")).toBeUndefined();
+  });
+});
+
+describe("resumableSessionId", () => {
+  it("saves the id only once a turn has started", () => {
+    expect(resumableSessionId("running", { session_id: SID })).toBe(SID);
+    // Seen in the app: quitting Gemini before any message sends SessionEnd with an id.
+    expect(resumableSessionId("done", { session_id: SID })).toBeUndefined();
+    expect(resumableSessionId("idle", { session_id: SID })).toBeUndefined();
+  });
+});
+
+describe("hasCodexSession", () => {
+  it("finds a rollout file by id under sessions/<y>/<m>/<d>", () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "drift-codex-"));
+    const day = path.join(home, ".codex", "sessions", "2026", "12", "23");
+    mkdirSync(day, { recursive: true });
+    writeFileSync(path.join(day, `rollout-2026-12-23T11-47-32-${SID}.jsonl`), "{}");
+    const prev = process.env.CODEX_HOME;
+    delete process.env.CODEX_HOME;
+    try {
+      expect(hasCodexSession(SID, home)).toBe(true);
+      expect(hasCodexSession("01a2a0cb-0000-7361-8c7d-46479b226c1d", home)).toBe(false);
+    } finally {
+      if (prev !== undefined) process.env.CODEX_HOME = prev;
+    }
+  });
+});
+
+describe("agent hook statuses", () => {
+  it("SessionStart means ready for Codex / Gemini, not working", () => {
+    expect(mapAgentHookToStatus("SessionStart")).toBe("idle");
+    expect(mapHookToStatus("SessionStart")).toBe("running");
+  });
+  it.each([
+    ["UserPromptSubmit", "running"],
+    ["PermissionRequest", "waiting"],
+    ["Stop", "done"],
+    ["BeforeAgent", "running"],
+    ["BeforeTool", "running"],
+    ["Notification", "waiting"],
+    ["AfterAgent", "done"],
+    ["SessionEnd", "done"],
+  ] as const)("%s → %s", (event, status) => {
+    expect(mapAgentHookToStatus(event)).toBe(status);
+  });
+  it("a new Gemini turn after done is not a stray hook", () => {
+    expect(isStrayHookAfterStop("done", "running", "BeforeAgent")).toBe(false);
+    expect(isStrayHookAfterStop("done", "running", "BeforeTool")).toBe(false);
+  });
+});

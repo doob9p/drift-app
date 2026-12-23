@@ -94,13 +94,21 @@ export type ClaudeVerifyInfo = {
   message?: string;
 };
 
+/** Other agent CLIs a "claude" card can run instead of Claude Code. */
+export type CliAgent = "codex" | "gemini";
+
 export type ClaudeCard = BoardCardBase & {
   kind: "claude";
   tabId: string;
   title: string;
   cwd: string;
-  /** Claude Code session UUID for --resume / --session-id. */
+  /**
+   * Claude Code session UUID for --resume / --session-id. For Codex / Gemini
+   * cards: the CLI's own session id, saved after the first turn ("" before).
+   */
   sessionId: string;
+  /** Runs Codex / Gemini CLI instead of Claude Code (absent = Claude). */
+  agent?: CliAgent;
   agentStatus?: ClaudeAgentStatus;
   usage?: ClaudeUsageSnapshot;
   /**

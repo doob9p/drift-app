@@ -14,8 +14,6 @@ import type {
 
 export type PermissionStatus = { supported: boolean; screen: boolean; accessibility: boolean };
 
-export type AgentLeadCard = { cwd: string; title: string; prompt: string };
-
 export type DesktopApi = {
   /** Node process.platform from the preload (darwin | win32 | linux | …). */
   platform: NodeJS.Platform;
@@ -68,6 +66,8 @@ export type DesktopApi = {
     initialPrompt?: string;
     /** Extra folders Claude may read/write (--add-dir). */
     addDirs?: string[];
+    /** Run Codex / Gemini CLI in the card instead of Claude Code. */
+    agent?: "codex" | "gemini";
   }) => Promise<
     | {
         tabId: string;
@@ -172,6 +172,7 @@ export type DesktopApi = {
   }) => Promise<{ text: string } | { error: string }>;
   listClaudeTranscripts: () => Promise<{
     sessions: Array<{
+      agent: "claude" | "codex" | "gemini";
       id: string;
       cwd: string;
       title: string;
@@ -180,7 +181,8 @@ export type DesktopApi = {
     }>;
   }>;
   deleteClaudeTranscript: (
-    sessionId: string
+    sessionId: string,
+    agent?: "claude" | "codex" | "gemini"
   ) => Promise<{ ok: true; path: string } | { error: string }>;
   forgetClaudeProject: (
     folderPath: string
@@ -262,6 +264,12 @@ export type DesktopApi = {
     stage: "test" | "deploy" | "verify";
     action: "accept" | "dismiss";
   }) => Promise<void>;
+  /** Codex plan usage from its newest session log (null = none yet). */
+  getCodexUsage: () => Promise<import("./codex-usage").CodexUsage | null>;
+  /** Is the Codex / Gemini CLI installed? (install = the command to suggest) */
+  detectAgent: (
+    agent: "codex" | "gemini"
+  ) => Promise<{ ok: true; path: string } | { ok: false; error: string; install: string }>;
   onClaudeHook: (
     cb: (payload: {
       cardId: string;
@@ -269,6 +277,9 @@ export type DesktopApi = {
       status: "idle" | "running" | "waiting" | "done" | "error";
       raw?: unknown;
       editedFile?: string;
+      agent?: "codex" | "gemini";
+      /** Codex / Gemini session id to save on the card for resume. */
+      agentSessionId?: string;
     }) => void
   ) => () => void;
   getClaudeUsageCache: () => Promise<{
@@ -386,25 +397,6 @@ export type DesktopApi = {
     cb: (req: import("./automations").AutomationCardRequest) => void
   ) => () => void;
   onAutomationFocus: (cb: (automationId: string) => void) => () => void;
-  agentsState: () => Promise<import("./agent-relay").RelayState>;
-  agentsSync: () => Promise<import("./agent-relay").RelayState>;
-  agentsConnect: (url: string, key: string) => Promise<import("./agent-relay").RelayState>;
-  agentsDisconnect: () => Promise<import("./agent-relay").RelayState>;
-  agentsAdd: (name: string) => Promise<{ id: string; state: import("./agent-relay").RelayState }>;
-  agentsRemove: (id: string) => Promise<import("./agent-relay").RelayState>;
-  agentsSetRole: (id: string, role: string) => Promise<import("./agent-relay").RelayState>;
-  /** minutes: interval to bake into the prompt (default: the agent's last one). */
-  agentsCopyPrompt: (id: string, minutes?: number, rotate?: boolean) => Promise<{ ok: true }>;
-  agentsSend: (input: { roomId: string | null; text: string; agents: string[] }) => Promise<{ roomId: string; state: import("./agent-relay").RelayState }>;
-  agentsRoom: (id: string) => Promise<import("./agent-relay").RoomDetail>;
-  /** Start a team room; returns what's needed to open its coordinator Claude card. */
-  agentsTeam: (text: string) => Promise<{ roomId: string; state: import("./agent-relay").RelayState; lead: AgentLeadCard }>;
-  /** Coordinator card for an existing team room (to reopen it). */
-  agentsLead: (roomId: string) => Promise<AgentLeadCard>;
-  agentsReply: (jobId: string, text: string) => Promise<import("./agent-relay").RelayState>;
-  agentsRemoveRoom: (id: string) => Promise<import("./agent-relay").RelayState>;
-  onAgentsChanged: (cb: (state: import("./agent-relay").RelayState) => void) => () => void;
-  onAgentsFocus: (cb: (roomId: string) => void) => () => void;
   listFlows: () => Promise<FlowDef[]>;
   getFlow: (id: string) => Promise<FlowDef | null>;
   upsertFlow: (input: {
@@ -1114,6 +1106,8 @@ const api: DesktopApi = {
   detectClaude: () => ipcRenderer.invoke("claude:detect"),
   getClaudeModels: () => ipcRenderer.invoke("claude:models"),
   openClaude: (input) => ipcRenderer.invoke("claude:open", input),
+  detectAgent: (agent) => ipcRenderer.invoke("agent:detect", agent),
+  getCodexUsage: () => ipcRenderer.invoke("codex:usage"),
   updateClaudeSession: (input) =>
     ipcRenderer.invoke("claude:update-session", input),
   listClaudeProjects: (input) =>
@@ -1133,8 +1127,8 @@ const api: DesktopApi = {
   abortGitMerge: (input) => ipcRenderer.invoke("git:merge-abort", input),
   resolveGitConflictAI: (input) => ipcRenderer.invoke("git:resolve-ai", input),
   listClaudeTranscripts: () => ipcRenderer.invoke("claude:list-transcripts"),
-  deleteClaudeTranscript: (sessionId) =>
-    ipcRenderer.invoke("claude:delete-transcript", sessionId),
+  deleteClaudeTranscript: (sessionId, agent) =>
+    ipcRenderer.invoke("claude:delete-transcript", sessionId, agent),
   forgetClaudeProject: (folderPath) =>
     ipcRenderer.invoke("claude:forget-project", folderPath),
   listPipelines: () => ipcRenderer.invoke("pipeline:list"),
@@ -1168,6 +1162,8 @@ const api: DesktopApi = {
         status: "idle" | "running" | "waiting" | "done" | "error";
         raw?: unknown;
         editedFile?: string;
+        agent?: "codex" | "gemini";
+        agentSessionId?: string;
       }
     ) => cb(payload);
     ipcRenderer.on("claude:hook", listener);
@@ -1293,30 +1289,6 @@ const api: DesktopApi = {
     const listener = (_e: Electron.IpcRendererEvent, id: string) => cb(id);
     ipcRenderer.on("automations:focus", listener);
     return () => ipcRenderer.removeListener("automations:focus", listener);
-  },
-  agentsState: () => ipcRenderer.invoke("agents:state"),
-  agentsSync: () => ipcRenderer.invoke("agents:sync"),
-  agentsConnect: (url, key) => ipcRenderer.invoke("agents:connect", url, key),
-  agentsDisconnect: () => ipcRenderer.invoke("agents:disconnect"),
-  agentsAdd: (name) => ipcRenderer.invoke("agents:add", name),
-  agentsRemove: (id) => ipcRenderer.invoke("agents:remove", id),
-  agentsSetRole: (id, role) => ipcRenderer.invoke("agents:set-role", id, role),
-  agentsCopyPrompt: (id, minutes, rotate) => ipcRenderer.invoke("agents:copy-prompt", id, minutes, rotate === true),
-  agentsSend: (input) => ipcRenderer.invoke("agents:send", input),
-  agentsRoom: (id) => ipcRenderer.invoke("agents:room", id),
-  agentsTeam: (text) => ipcRenderer.invoke("agents:team", text),
-  agentsLead: (roomId) => ipcRenderer.invoke("agents:lead", roomId),
-  agentsReply: (jobId, text) => ipcRenderer.invoke("agents:reply", jobId, text),
-  agentsRemoveRoom: (id) => ipcRenderer.invoke("agents:remove-room", id),
-  onAgentsChanged: (cb) => {
-    const listener = (_e: Electron.IpcRendererEvent, state: import("./agent-relay").RelayState) => cb(state);
-    ipcRenderer.on("agents:changed", listener);
-    return () => ipcRenderer.removeListener("agents:changed", listener);
-  },
-  onAgentsFocus: (cb) => {
-    const listener = (_e: Electron.IpcRendererEvent, roomId: string) => cb(roomId);
-    ipcRenderer.on("agents:focus", listener);
-    return () => ipcRenderer.removeListener("agents:focus", listener);
   },
   listFlows: () => ipcRenderer.invoke("flows:list"),
   getFlow: (id) => ipcRenderer.invoke("flows:get", id),

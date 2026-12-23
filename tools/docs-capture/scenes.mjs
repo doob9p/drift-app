@@ -165,42 +165,6 @@ scenes.git = {
   ],
 };
 
-// Agents tab
-const AT = Date.now();
-scenes.agents = {
-  file: "agents",
-  arrange: true,
-  scene: {
-    agents: {
-      configured: true, url: "https://drift-relay.example.workers.dev", intervals: { a1: 5, a2: 5, a3: 10 },
-      roles: { a1: "메일·일정 정리", a2: "리서치와 요약", a3: "결제·구독 확인" },
-      agents: [
-        { id: "a1", name: "Pickle", createdAt: AT - 9e8, lastSeenAt: AT - 60000 },
-        { id: "a2", name: "Vooy", createdAt: AT - 9e8, lastSeenAt: AT - 120000 },
-        { id: "a3", name: "Cue", createdAt: AT - 9e8, lastSeenAt: AT - 400000 },
-      ],
-      rooms: [
-        { id: "r1", title: "이번 주 구독 결제 정리", team: true, createdAt: AT - 3e6, updatedAt: AT - 120000 },
-        { id: "r2", title: "경쟁사 가격표 요약", team: false, createdAt: AT - 9e6, updatedAt: AT - 3e6 },
-      ],
-      jobs: [], error: null, lastSyncAt: AT,
-    },
-    agentRooms: {
-      r1: {
-        room: { id: "r1", title: "이번 주 구독 결제 정리", team: true, createdAt: AT - 3e6, updatedAt: AT - 120000 },
-        jobs: [],
-        messages: [
-          { id: "m1", roomId: "r1", author: "me", kind: "text", text: "이번 주 구독 결제 내역을 모아서 정리해줘", targets: ["lead"], jobId: null, attach: null, createdAt: AT - 3e6 },
-          { id: "m2", roomId: "r1", author: "lead", kind: "text", text: "Cue가 결제 내역을 모으고, Vooy가 요약하도록 나눴어요.", targets: [], jobId: null, attach: null, createdAt: AT - 2.9e6 },
-          { id: "m3", roomId: "r1", author: "a3", kind: "text", text: "구독 4건, 합계 48,500원이에요. 다음 달 갱신은 2건입니다.", targets: [], jobId: null, attach: null, createdAt: AT - 2e6 },
-          { id: "m4", roomId: "r1", author: "a2", kind: "text", text: "정리했어요. 사용 빈도가 낮은 구독 1건은 해지를 고려해 볼 만합니다.", targets: [], jobId: null, attach: null, createdAt: AT - 120000 },
-        ],
-      },
-    },
-  },
-  steps: [clickNav("agents"), async (p) => { await p.evaluate(() => document.querySelector("#ag-rooms li .au-main")?.click()); await new Promise((r) => setTimeout(r, 1500)); }],
-};
-
 scenes.permissions = {
   file: "permissions",
   arrange: true,

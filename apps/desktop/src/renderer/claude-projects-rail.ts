@@ -2,6 +2,7 @@
  * Sessions sidebar: Claude projects / worktrees rail + import popover.
  */
 import { icons } from "./icons.js";
+import { mascotSvg } from "./agent-mascot";
 import { t } from "./i18n.js";
 import { askFsConfirm } from "./files-tree.js";
 
@@ -103,9 +104,14 @@ export type BoardClaudeRef = {
   title: string;
   sessionId: string;
   agentStatus?: string;
+  /** Codex / Gemini card; Claude when absent. */
+  agent?: "codex" | "gemini";
 };
 
+export type TranscriptAgent = "claude" | "codex" | "gemini";
+
 export type ClaudeTranscriptRow = {
+  agent: TranscriptAgent;
   id: string;
   cwd: string;
   title: string;
@@ -119,7 +125,8 @@ export type ProjectsRailApi = {
   }) => Promise<{ folders: ProjectFolder[] }>;
   listClaudeTranscripts: () => Promise<{ sessions: ClaudeTranscriptRow[] }>;
   deleteClaudeTranscript: (
-    sessionId: string
+    sessionId: string,
+    agent?: TranscriptAgent
   ) => Promise<{ ok: true; path: string } | { error: string }>;
   forgetClaudeProject: (
     folderPath: string
@@ -150,9 +157,15 @@ export type ProjectsRailHandlers = {
     cwd: string;
     sessionId: string;
     title: string;
+    /** Codex / Gemini chat; Claude when omitted. */
+    agent?: "codex" | "gemini";
   }) => void | Promise<void>;
   /** Start a brand-new Claude session (folder pick + detect). */
   openClaudeNew?: () => void | Promise<void>;
+  /** Folder row ⋯ → new Codex / Gemini card in that folder. */
+  openAgentAt?: (agent: "codex" | "gemini", cwd: string) => void | Promise<void>;
+  /** Claude menu → new Codex / Gemini CLI card. */
+  openAgentNew?: (agent: "codex" | "gemini") => void | Promise<void>;
   /** Show MCP servers Claude would load in this folder (null = user scope). */
   openMcp?: (cwd: string | null) => void;
   /** Open the Git drawer on this folder's repository. */
@@ -186,6 +199,100 @@ function agoLabel(ms: number): string {
   return t("projects.ago.days", { n: String(Math.round(min / 1440)) });
 }
 
+const AGENT_NAMES: Record<TranscriptAgent, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  gemini: "Gemini",
+};
+const AGENT_FILTER_KEY = "drift.pastSessions.filter";
+/** Past chats shown under a folder before "Show N more" (open cards come first). */
+const RECENT_ROWS = 5;
+/** Past chats on disk are re-read at most this often for the sidebar. */
+const RECENT_TTL_MS = 60_000;
+
+export type RecentItem =
+  | { kind: "card"; agent: TranscriptAgent; title: string; cardId: string; status?: string }
+  | { kind: "chat"; agent: TranscriptAgent; title: string; row: ClaudeTranscriptRow };
+
+/**
+ * Sidebar lines for one folder: its open cards, then its newest past chats
+ * that are not on the board. A card still titled after the folder shows its
+ * chat's first prompt, or the agent's name.
+ */
+export function recentForFolder(
+  folder: string | string[],
+  cards: BoardClaudeRef[],
+  chats: ClaudeTranscriptRow[],
+  max = RECENT_ROWS
+): { items: RecentItem[]; total: number } {
+  const same = (a: string, b: string) =>
+    a.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() ===
+    b.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  // A repo's worktrees count as the repo: pass every path.
+  const paths = Array.isArray(folder) ? folder : [folder];
+  const inFolder = (p: string) => paths.some((f) => same(p, f));
+  const here = chats.filter((c) => inFolder(c.cwd)).sort((a, b) => b.at - a.at);
+  const bySession = new Map(here.map((c) => [c.id.toLowerCase(), c]));
+  const names = new Set(paths.map((p) => p.replace(/\\/g, "/").replace(/\/+$/, "").split("/").pop() || p));
+  const items: RecentItem[] = cards
+    .filter((c) => inFolder(c.cwd))
+    .map((c) => {
+      const agent: TranscriptAgent = c.agent ?? "claude";
+      const chat = c.sessionId ? bySession.get(c.sessionId.toLowerCase()) : undefined;
+      // "" = no prompt yet; the sidebar labels it "New chat".
+      const title = c.title && !names.has(c.title) ? c.title : chat?.title || "";
+      return { kind: "card" as const, agent, title, cardId: c.cardId, status: c.agentStatus };
+    });
+  const onBoard = new Set(cards.map((c) => c.sessionId?.toLowerCase()).filter(Boolean));
+  for (const row of here) {
+    if (items.length >= max) break;
+    if (onBoard.has(row.id.toLowerCase())) continue;
+    items.push({ kind: "chat", agent: row.agent, title: row.title, row });
+  }
+  return { items, total: here.length };
+}
+
+/**
+ * A chat title for display: dropped files (file:///…/shot.png) show as their
+ * name, and pasted-image markers ([Image #1]) are dropped so the words show.
+ */
+export function displayTitle(title: string): string {
+  const s = title
+    .replace(/file:\/\/\/?\S*?\/([^\s/]+)(?=\s|$)/g, "$1")
+    .replace(/\[Image #\d+\]\s*/g, "")
+    .trim();
+  return s || title.trim();
+}
+
+function readAgentFilter(): TranscriptAgent | "all" {
+  try {
+    const v = localStorage.getItem(AGENT_FILTER_KEY);
+    if (v === "claude" || v === "codex" || v === "gemini") return v;
+  } catch {
+    /* storage blocked */
+  }
+  return "all";
+}
+
+const WT_SCOPE_KEY = "drift.sidebar.worktreeScope";
+
+function readWtScope(): Map<string, string> {
+  try {
+    const raw = localStorage.getItem(WT_SCOPE_KEY);
+    return new Map(raw ? (Object.entries(JSON.parse(raw)) as Array<[string, string]>) : []);
+  } catch {
+    return new Map();
+  }
+}
+
+function saveWtScope(m: Map<string, string>): void {
+  try {
+    localStorage.setItem(WT_SCOPE_KEY, JSON.stringify(Object.fromEntries(m)));
+  } catch {
+    /* storage blocked: the choice just resets */
+  }
+}
+
 function statusRank(status: string | undefined): number {
   if (status === "waiting") return 3;
   if (status === "running") return 2;
@@ -212,21 +319,30 @@ export function createProjectsRail(
 ) {
   const railEl = document.getElementById("claude-projects-rail");
   const formEl = document.getElementById("claude-wt-form") as HTMLFormElement | null;
-  const importPop = document.getElementById("claude-import-pop");
-  const importList = document.getElementById("claude-import-list");
-  const importSearch = document.getElementById(
-    "claude-import-search"
-  ) as HTMLInputElement | null;
+  const searchEl = document.getElementById("proj-search") as HTMLInputElement | null;
 
   let folders: ProjectFolder[] = [];
-  let collapsed = new Set<string>();
   let activeCwd: string | null = null;
   /** Highlight only while a card at activeCwd has focus; cwd stays for New Claude. */
   let activeShown = false;
   let highlightCwd: string | null = null;
   let highlightTimer = 0;
   let wtRepo: string | null = null;
-  let importRows: ClaudeTranscriptRow[] = [];
+  /** Past chats of every agent (sidebar chat lists). */
+  let recentChats: ClaudeTranscriptRow[] = [];
+  let recentLoadedAt = 0;
+  let recentLoading: Promise<void> | null = null;
+  let agentFilter: TranscriptAgent | "all" = readAgentFilter();
+  /** Sidebar search text. */
+  let query = "";
+  /** Folders listing every chat, not just the newest few. */
+  const showAll = new Set<string>();
+  /** The selected folder's chat list was folded by clicking the folder again. */
+  let chatsFolded = false;
+  /** "Other folders" (no chats, no cards) unfolded at the bottom. */
+  let otherOpen = false;
+  /** Per repo: which workspace's chats to list ("all", or a folder path). */
+  const wtScope = readWtScope();
   let refreshTimer = 0;
 
   function setActiveShown(on: boolean): void {
@@ -259,6 +375,22 @@ export function createProjectsRail(
     return activeCwd;
   }
 
+  /** Worktrees of a repo folder (shown as part of it, not as rows). */
+  function worktreesOf(f: ProjectFolder): ProjectFolder[] {
+    return f.worktreeOf ? [] : folders.filter((w) => w.worktreeOf && samePath(w.worktreeOf, f.path));
+  }
+
+  /** The folder's own path plus its worktrees'. */
+  function pathsOf(f: ProjectFolder): string[] {
+    return [f.path, ...worktreesOf(f).map((w) => w.path)];
+  }
+
+  /** Branch of the worktree a path is in, when it is one. */
+  function worktreeBranch(p: string): string | null {
+    const w = folders.find((f) => f.worktreeOf && samePath(f.path, p));
+    return w ? w.branch || basenamePath(w.path) : null;
+  }
+
   function cardsAt(p: string): BoardClaudeRef[] {
     return handlers.getBoardClaudeCards().filter((c) => samePath(c.cwd, p));
   }
@@ -274,8 +406,41 @@ export function createProjectsRail(
   let refreshing: Promise<void> | null = null;
   let refreshAgain = false;
 
+  /**
+   * Folders only Codex / Gemini worked in are not Claude projects: list them
+   * too (last 30 days, not temp dirs) so their chats have a place.
+   */
+  function agentChatFolders(): string[] {
+    const since = Date.now() - 30 * 86_400_000;
+    const out = new Map<string, string>();
+    for (const c of recentChats) {
+      if (c.agent === "claude" || !c.cwd || c.at < since) continue;
+      if (/^\/(private\/)?(tmp|var\/folders)\//.test(c.cwd)) continue;
+      out.set(c.cwd.toLowerCase(), c.cwd);
+    }
+    return [...out.values()];
+  }
+
+  function loadRecentChats(force = false): void {
+    if (recentLoading) return;
+    if (!force && Date.now() - recentLoadedAt < RECENT_TTL_MS) return;
+    recentLoading = (async () => {
+      try {
+        const res = await api.listClaudeTranscripts();
+        recentChats = res.sessions || [];
+      } catch {
+        /* keep the last list */
+      }
+      recentLoadedAt = Date.now();
+      recentLoading = null;
+      if (agentChatFolders().some((p) => !folders.some((f) => samePath(f.path, p)))) scheduleRefresh();
+      render();
+    })();
+  }
+
   async function refresh(): Promise<void> {
     if (!railEl) return;
+    loadRecentChats();
     // One git sweep at a time; a request during a sweep runs once after it.
     if (refreshing) {
       refreshAgain = true;
@@ -284,7 +449,7 @@ export function createProjectsRail(
     refreshing = (async () => {
       do {
         refreshAgain = false;
-        const extra = handlers.getBoardClaudeCards().map((c) => c.cwd);
+        const extra = [...handlers.getBoardClaudeCards().map((c) => c.cwd), ...agentChatFolders()];
         try {
           const res = await api.listClaudeProjects({ extraCwds: extra });
           folders = res.folders || [];
@@ -473,7 +638,7 @@ export function createProjectsRail(
   }
   function openRowPopover(
     anchor: HTMLElement,
-    items: { label: string; icon: string; danger?: boolean; run: () => void }[]
+    items: { label: string; icon: string; danger?: boolean; sep?: boolean; run: () => void }[]
   ): void {
     const wasOpen = rowPopover !== null;
     closeRowPopover();
@@ -482,6 +647,12 @@ export function createProjectsRail(
     pop.className = "claude-proj-menu";
     pop.setAttribute("role", "menu");
     for (const it of items) {
+      if (it.sep && pop.childElementCount) {
+        const sep = document.createElement("div");
+        sep.className = "claude-proj-menu-sep";
+        sep.setAttribute("role", "separator");
+        pop.append(sep);
+      }
       const b = document.createElement("button");
       b.type = "button";
       b.setAttribute("role", "menuitem");
@@ -495,6 +666,51 @@ export function createProjectsRail(
       });
       pop.append(b);
     }
+    showRowPopover(anchor, pop);
+  }
+
+  /** "+" on a folder row: the three agents side by side, as on the sidebar top. */
+  function openAgentPopover(anchor: HTMLElement, cwd: string): void {
+    const wasOpen = rowPopover !== null;
+    closeRowPopover();
+    if (wasOpen) return;
+    const pop = document.createElement("div");
+    pop.className = "claude-proj-menu claude-proj-agent-menu";
+    pop.setAttribute("role", "menu");
+    const caption = document.createElement("div");
+    caption.className = "board-overflow-caption";
+    caption.textContent = t("board.menu.newSession");
+    const pick = document.createElement("div");
+    pick.className = "agent-pick";
+    pick.setAttribute("role", "group");
+    const agents = [
+      { id: "claude", name: "Claude", title: t("board.menu.openClaude") },
+      { id: "codex", name: "Codex", title: t("board.menu.openCodex") },
+      { id: "gemini", name: "Gemini", title: t("board.menu.openGemini") },
+    ] as const;
+    for (const a of agents) {
+      if (a.id !== "claude" && !handlers.openAgentAt) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "agent-pick-item";
+      b.dataset.agent = a.id;
+      b.setAttribute("role", "menuitem");
+      b.title = a.title;
+      b.innerHTML = `<span class="agent-pick-ico crew-ch" data-s="calm" aria-hidden="true">${mascotSvg(a.id)}</span><span>${a.name}</span>`;
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeRowPopover();
+        setActiveCwd(cwd);
+        if (a.id === "claude") void handlers.openClaudeAt(cwd);
+        else void handlers.openAgentAt?.(a.id, cwd);
+      });
+      pick.append(b);
+    }
+    pop.append(caption, pick);
+    showRowPopover(anchor, pop);
+  }
+
+  function showRowPopover(anchor: HTMLElement, pop: HTMLElement): void {
     document.body.append(pop);
     const r = anchor.getBoundingClientRect();
     const w = pop.offsetWidth;
@@ -513,7 +729,7 @@ export function createProjectsRail(
     badge: string | null,
     repoForWt: string | null
   ): HTMLElement {
-    const sessions = cardsAt(f.path);
+    const sessions = pathsOf(f).flatMap((p) => cardsAt(p));
     const row = document.createElement("div");
     row.className = "claude-proj-row";
     row.tabIndex = 0;
@@ -547,26 +763,23 @@ export function createProjectsRail(
     }
     main.append(line);
 
-    const marks = gitMarks(f, label);
-    if (marks.length) {
-      const meta = document.createElement("div");
-      meta.className = "claude-proj-meta";
-      for (const m of marks) {
-        const span = document.createElement("span");
-        span.className = `claude-proj-mark tone-${m.tone}`;
-        span.textContent = m.text;
-        span.title = m.title;
-        if (m.text !== m.title) span.setAttribute("aria-label", m.title);
-        meta.append(span);
-      }
-      main.append(meta);
-    }
+    // Branch and changes live on each card's branch chip: cards in one folder
+    // can be on different branches, so the folder row doesn't claim one.
 
     const actions = document.createElement("div");
     actions.className = "claude-proj-actions";
 
-    type MenuItem = { label: string; icon: string; danger?: boolean; run: () => void };
+    // "+" starts a session (any agent); "⋯" holds the folder's tools.
+    type MenuItem = { label: string; icon: string; danger?: boolean; sep?: boolean; run: () => void };
     const menuItems: MenuItem[] = [];
+    // Git lives on the cards (branch chip); here only for folders with no card open.
+    if (handlers.openGit && f.branch) {
+      menuItems.push({
+        label: t("git.open"),
+        icon: icons.gitGraph(13),
+        run: () => handlers.openGit?.(f.path),
+      });
+    }
     if (repoForWt) {
       menuItems.push({
         label: t("projects.worktree.add"),
@@ -584,11 +797,21 @@ export function createProjectsRail(
         },
       });
     }
+    worktreesOf(f).forEach((w, i) => {
+      menuItems.push({
+        label: t("projects.worktree.removeNamed", { name: w.branch || basenamePath(w.path) }),
+        icon: icons.gitBranch(13),
+        danger: true,
+        sep: i === 0,
+        run: () => void removeWt(w.path),
+      });
+    });
     if (f.worktreeOf) {
       menuItems.push({
         label: t("projects.worktree.remove"),
         icon: icons.trash(13),
         danger: true,
+        sep: true,
         run: () => void removeWt(f.path),
       });
     } else if (f.listedInClaude) {
@@ -596,36 +819,23 @@ export function createProjectsRail(
         label: t("projects.forget"),
         icon: icons.close(13),
         danger: true,
+        sep: true,
         run: () => void forgetFolder(f),
       });
     }
 
     const openBtn = document.createElement("button");
     openBtn.type = "button";
-    openBtn.className = "icon ghost claude-proj-action claude-proj-action-primary";
-    openBtn.title = t("projects.openClaude");
-    openBtn.setAttribute("aria-label", t("projects.openClaude"));
-    openBtn.innerHTML = icons.bot(13);
+    openBtn.className = "icon ghost claude-proj-action";
+    openBtn.title = t("board.menu.newSession");
+    openBtn.setAttribute("aria-label", t("board.menu.newSession"));
+    openBtn.setAttribute("aria-haspopup", "menu");
+    openBtn.innerHTML = icons.plus(14);
     openBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      setActiveCwd(f.path);
-      void handlers.openClaudeAt(f.path);
+      openAgentPopover(openBtn, f.path);
     });
     actions.append(openBtn);
-
-    if (handlers.openGit && f.branch) {
-      const gitBtn = document.createElement("button");
-      gitBtn.type = "button";
-      gitBtn.className = "icon ghost claude-proj-action";
-      gitBtn.title = t("git.open");
-      gitBtn.setAttribute("aria-label", t("git.open"));
-      gitBtn.innerHTML = icons.gitGraph(13);
-      gitBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        handlers.openGit?.(f.path);
-      });
-      actions.append(gitBtn);
-    }
 
     if (menuItems.length) {
       const moreBtn = document.createElement("button");
@@ -645,27 +855,35 @@ export function createProjectsRail(
     top.append(main, actions);
     row.append(top);
 
-    if (sessions.length) {
-      const box = document.createElement("div");
-      box.className = "claude-proj-sessions";
-      for (const s of sessions) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "claude-proj-session-chip";
-        if (s.agentStatus) chip.dataset.status = s.agentStatus;
-        chip.title = s.title;
-        chip.textContent = s.title.slice(0, 22);
-        chip.addEventListener("click", (e) => {
-          e.stopPropagation();
-          setActiveCwd(f.path);
-          handlers.focusClaudeCard(s.cardId);
-        });
-        box.append(chip);
+    const selected = Boolean(activeCwd && samePath(activeCwd, f.path));
+    const searching = Boolean(query.trim());
+    const chatsBox = searching || (selected && !chatsFolded) ? renderChats(f, sessions) : null;
+    if (chatsBox) row.append(chatsBox);
+    else if (sessions.length) {
+      // Other folders: how many cards are open there; a dot only while one is busy.
+      const pill = document.createElement("span");
+      pill.className = "claude-proj-cards";
+      pill.title = t("projects.cards.title", { n: String(sessions.length) });
+      const busy = sessions.find((s) => s.agentStatus === "waiting") ?? sessions.find((s) => s.agentStatus === "running");
+      if (busy) {
+        const dot = document.createElement("span");
+        dot.className = "claude-recent-dot";
+        dot.dataset.agent = busy.agent ?? "claude";
+        dot.dataset.status = busy.agentStatus;
+        pill.append(dot);
       }
-      row.append(box);
+      pill.append(t("projects.cards", { n: String(sessions.length) }));
+      line.append(pill);
     }
 
     const pick = () => {
+      // Clicking the selected folder again folds / unfolds its chats.
+      if (selected) {
+        chatsFolded = !chatsFolded;
+        render();
+        return;
+      }
+      chatsFolded = false;
       setActiveCwd(f.path);
       if (sessions[0]) handlers.focusClaudeCard(sessions[0].cardId);
     };
@@ -683,77 +901,237 @@ export function createProjectsRail(
     return row;
   }
 
+  /** Matches the sidebar's search box and agent filter. */
+  function chatVisible(c: ClaudeTranscriptRow, q: string, folderHit: boolean): boolean {
+    if (agentFilter !== "all" && c.agent !== agentFilter) return false;
+    if (!q || folderHit) return true;
+    return c.title.toLowerCase().includes(q);
+  }
+
+  function folderHit(f: ProjectFolder, q: string): boolean {
+    if (!q) return false;
+    return [f, ...worktreesOf(f)].some(
+      (x) => x.path.toLowerCase().includes(q) || (x.branch ?? "").toLowerCase().includes(q)
+    );
+  }
+
+  /** While searching: folders with a matching chat or name. */
+  function folderVisible(f: ProjectFolder): boolean {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    const hit = folderHit(f, q);
+    const paths = pathsOf(f);
+    return hit || recentChats.some((c) => paths.some((p) => samePath(c.cwd, p)) && chatVisible(c, q, false));
+  }
+
+  function chatMenu(anchor: HTMLElement, c: ClaudeTranscriptRow, onBoard: boolean): void {
+    openRowPopover(anchor, [
+      {
+        label: t("projects.import.delete"),
+        icon: icons.trash(13),
+        danger: true,
+        run: () => {
+          if (onBoard) handlers.showToast(t("projects.import.deleteOnBoard"), "error");
+          else void deleteChat(c);
+        },
+      },
+    ]);
+  }
+
+  /** Chats under a folder: open cards first, then past chats (5, then "N more"). */
+  /** Chips to pick one workspace of a repo with worktrees (main or a worktree). */
+  function renderScopeChips(f: ProjectFolder, scope: string): HTMLElement {
+    const chips = document.createElement("div");
+    chips.className = "claude-wt-chips";
+    chips.setAttribute("role", "radiogroup");
+    const options = [
+      { id: "all", label: t("projects.import.filterAll"), wt: false },
+      { id: f.path, label: f.branch || basenamePath(f.path), wt: false },
+      ...worktreesOf(f).map((w) => ({ id: w.path, label: w.branch || basenamePath(w.path), wt: true })),
+    ];
+    for (const o of options) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("role", "radio");
+      b.setAttribute("aria-checked", String(o.id === scope));
+      b.title = o.id === "all" ? f.path : o.id;
+      if (o.wt) b.innerHTML = icons.gitBranch(10);
+      b.append(o.label);
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (o.id === "all") wtScope.delete(f.path.toLowerCase());
+        else wtScope.set(f.path.toLowerCase(), o.id);
+        saveWtScope(wtScope);
+        render();
+      });
+      chips.append(b);
+    }
+    return chips;
+  }
+
+  function renderChats(f: ProjectFolder, sessions: BoardClaudeRef[]): HTMLElement | null {
+    const q = query.trim().toLowerCase();
+    const key = f.path.toLowerCase();
+    const worktrees = worktreesOf(f);
+    // Searching a branch or worktree name narrows to that workspace.
+    const rootHit = Boolean(q) && f.path.toLowerCase().includes(q);
+    const wtHits = q && !rootHit
+      ? worktrees.filter((w) => w.path.toLowerCase().includes(q) || (w.branch ?? "").toLowerCase().includes(q))
+      : [];
+    const hit = rootHit || wtHits.length > 0;
+    const saved = wtScope.get(key);
+    const scope =
+      worktrees.length && saved && pathsOf(f).some((p) => samePath(p, saved)) ? saved : "all";
+    const paths = wtHits.length ? wtHits.map((w) => w.path) : scope === "all" ? pathsOf(f) : [scope];
+    const inScope = (p: string) => paths.some((x) => samePath(p, x));
+    const chats = recentChats.filter((c) => chatVisible(c, q, hit));
+    const cards = sessions.filter(
+      (s) => inScope(s.cwd) && (agentFilter === "all" || (s.agent ?? "claude") === agentFilter)
+    );
+    const limit = showAll.has(key) ? Number.MAX_SAFE_INTEGER : RECENT_ROWS;
+    const { items } = recentForFolder(paths, q && !hit ? [] : cards, chats, limit);
+    const showChips = worktrees.length > 0 && !wtHits.length;
+    if (!items.length && !showChips && !wtHits.length) return null;
+    const box = document.createElement("div");
+    box.className = "claude-recent";
+    if (showChips) box.append(renderScopeChips(f, scope));
+    if (!items.length) {
+      const none = document.createElement("span");
+      none.className = "claude-recent-none";
+      none.textContent = t("projects.import.noneMatch");
+      box.append(none);
+    }
+    for (const it of items) {
+      const line = document.createElement("div");
+      line.className = "claude-recent-line";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "claude-recent-item";
+      btn.dataset.agent = it.agent;
+      const label = it.title ? displayTitle(it.title) : t("projects.recent.newChat");
+      btn.title = `${AGENT_NAMES[it.agent]} · ${label}`;
+      const dot = document.createElement("span");
+      dot.className = "claude-recent-dot";
+      dot.dataset.agent = it.agent;
+      const name = document.createElement("span");
+      name.className = "claude-recent-title";
+      name.textContent = label;
+      if (!it.title) name.classList.add("is-new");
+      const side = document.createElement("span");
+      side.className = "claude-recent-when";
+      if (it.kind === "card") {
+        if (it.status) dot.dataset.status = it.status;
+        btn.classList.add("is-card");
+        // Open cards say something only when it matters: busy or waiting on you.
+        side.textContent =
+          it.status === "running"
+            ? t("projects.recent.running")
+            : it.status === "waiting"
+              ? t("projects.recent.waiting")
+              : "";
+        if (it.status === "waiting") side.classList.add("is-waiting");
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          handlers.focusClaudeCard(it.cardId);
+        });
+        btn.append(dot, name, side);
+        line.append(btn);
+      } else {
+        const branch = worktreeBranch(it.row.cwd);
+        if (branch) {
+          // Chat from one of the repo's worktrees: a small branch mark.
+          name.insertAdjacentHTML("afterbegin", `<span class="claude-recent-wt" aria-hidden="true">${icons.gitBranch(11)}</span>`);
+          btn.title = `${AGENT_NAMES[it.agent]} · ${branch} · ${label}`;
+        }
+        side.textContent = agoLabel(it.row.at);
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          void openChat(it.row);
+        });
+        btn.append(dot, name, side);
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "icon ghost claude-recent-more";
+        more.title = t("projects.import.more");
+        more.setAttribute("aria-label", t("projects.import.more"));
+        more.setAttribute("aria-haspopup", "menu");
+        more.innerHTML = icons.more(13);
+        const row = it.row;
+        more.addEventListener("click", (e) => {
+          e.stopPropagation();
+          chatMenu(more, row, false);
+        });
+        line.append(btn, more);
+      }
+      box.append(line);
+    }
+    // Chats of this folder not listed yet (ones open on the board are cards above).
+    const onBoard = new Set(sessions.map((s) => s.sessionId?.toLowerCase()).filter(Boolean));
+    const notOnBoard = chats.filter(
+      (c) => paths.some((p) => samePath(c.cwd, p)) && !onBoard.has(c.id.toLowerCase())
+    ).length;
+    const rest = notOnBoard - items.filter((i) => i.kind === "chat").length;
+    if (rest > 0) {
+      const all = document.createElement("button");
+      all.type = "button";
+      all.className = "claude-recent-all";
+      all.textContent = t("projects.import.showMore", { n: String(rest) });
+      all.addEventListener("click", (e) => {
+        e.stopPropagation();
+        showAll.add(key);
+        render();
+      });
+      box.append(all);
+    }
+    return box;
+  }
+
   function render(): void {
     if (!railEl) return;
     const roots = folders.filter((f) => !f.worktreeOf);
     const groups: HTMLElement[] = [];
+    const searching = Boolean(query.trim());
 
-    for (const root of roots) {
-      const members = [
-        root,
-        ...folders.filter(
-          (f) => f.worktreeOf && samePath(f.worktreeOf, root.path)
-        ),
-      ];
-      const key = root.path.toLowerCase();
-      const open = !collapsed.has(key);
-
-      if (members.length === 1) {
-        const section = document.createElement("section");
-        section.className = "claude-proj-group";
-        section.append(
-          renderRow(root, basenamePath(root.path), null, root.path)
-        );
-        groups.push(section);
-        continue;
-      }
-
+    // Folders you actually work in: a past chat, an open card, or selected.
+    const isActive = (f: ProjectFolder): boolean =>
+      pathsOf(f).some(
+        (p) =>
+          Boolean(activeCwd && samePath(activeCwd, p)) ||
+          cardsAt(p).length > 0 ||
+          recentChats.some((c) => samePath(c.cwd, p))
+      );
+    // One row per repo; its worktrees' chats and cards are listed under it.
+    const pushGroup = (root: ProjectFolder): void => {
+      if (searching && !folderVisible(root)) return;
       const section = document.createElement("section");
       section.className = "claude-proj-group";
-      const head = document.createElement("div");
-      head.className = "claude-proj-group-head";
+      section.append(renderRow(root, basenamePath(root.path), null, root.path));
+      groups.push(section);
+    };
+    const activeRoots = searching ? roots : roots.filter(isActive);
+    const otherRoots = searching ? [] : roots.filter((r) => !isActive(r));
+    activeRoots.forEach((r) => pushGroup(r));
+    if (otherRoots.length) {
       const toggle = document.createElement("button");
       toggle.type = "button";
-      toggle.className = "claude-proj-group-toggle";
-      toggle.setAttribute("aria-expanded", open ? "true" : "false");
-      toggle.innerHTML = `<span class="claude-proj-chev" aria-hidden="true">${icons.chevronRight(10)}</span><span class="claude-proj-group-label">${basenamePath(root.path)}</span>`;
+      toggle.className = "claude-proj-other";
+      toggle.setAttribute("aria-expanded", String(otherOpen));
+      toggle.innerHTML = `<span class="claude-proj-chev" aria-hidden="true">${icons.chevronRight(10)}</span><span></span>`;
+      (toggle.lastElementChild as HTMLElement).textContent = t("projects.other", { n: String(otherRoots.length) });
       toggle.addEventListener("click", () => {
-        if (collapsed.has(key)) collapsed.delete(key);
-        else collapsed.add(key);
+        otherOpen = !otherOpen;
         render();
       });
-      head.append(toggle);
-      const wtBtn = document.createElement("button");
-      wtBtn.type = "button";
-      wtBtn.className = "icon ghost claude-proj-action";
-      wtBtn.title = t("projects.worktree.add");
-      wtBtn.innerHTML = icons.gitBranch(13);
-      wtBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        openWorktreeForm(root.path);
-      });
-      head.append(wtBtn);
-      section.append(head);
-      if (open) {
-        members.forEach((f, i) => {
-          section.append(
-            renderRow(
-              f,
-              i === 0 ? f.branch || basenamePath(f.path) : f.branch || basenamePath(f.path),
-              i === 0 ? t("projects.badge.main") : t("projects.badge.worktree"),
-              i === 0 ? root.path : null
-            )
-          );
-        });
-      }
-      groups.push(section);
+      groups.push(toggle);
+      if (otherOpen) otherRoots.forEach((r) => pushGroup(r));
     }
 
     // Folders that are worktrees of unknown roots
     const orphanWts = folders.filter(
       (f) =>
         f.worktreeOf &&
-        !roots.some((r) => samePath(r.path, f.worktreeOf!))
+        !roots.some((r) => samePath(r.path, f.worktreeOf!)) &&
+        (!searching || folderVisible(f))
     );
     if (orphanWts.length) {
       const section = document.createElement("section");
@@ -774,7 +1152,7 @@ export function createProjectsRail(
     if (!groups.length) {
       const empty = document.createElement("p");
       empty.className = "claude-proj-empty";
-      empty.textContent = t("projects.empty");
+      empty.textContent = searching ? t("projects.import.noneMatch") : t("projects.empty");
       railEl.replaceChildren(empty);
       return;
     }
@@ -803,130 +1181,20 @@ export function createProjectsRail(
     }, 1600);
   }
 
-  function closeRowMenus(except?: HTMLElement): void {
-    if (!importList) return;
-    for (const li of importList.querySelectorAll(".claude-import-item")) {
-      if (except && li === except) continue;
-      li.classList.remove("is-menu-open");
-      const more = li.querySelector(".claude-import-more") as HTMLButtonElement | null;
-      const menu = li.querySelector(".claude-import-row-menu");
-      more?.setAttribute("aria-expanded", "false");
-      menu?.classList.add("hidden");
-    }
-  }
-
-  function renderImportList(): void {
-    if (!importList) return;
-    const q = (importSearch?.value || "").trim().toLowerCase();
-    const list = importRows.filter(
-      (s) =>
-        !q ||
-        s.title.toLowerCase().includes(q) ||
-        s.cwd.toLowerCase().includes(q) ||
-        basenamePath(s.cwd).toLowerCase().includes(q)
-    );
-    if (!list.length) {
-      const li = document.createElement("li");
-      li.className = "claude-import-none";
-      const copy = document.createElement("div");
-      copy.textContent = q
-        ? t("projects.import.noneMatch")
-        : t("projects.import.none");
-      li.append(copy);
-      if (!q && handlers.openClaudeNew) {
-        const cta = document.createElement("button");
-        cta.type = "button";
-        cta.className = "claude-import-none-cta";
-        cta.textContent = t("projects.import.noneCta");
-        cta.addEventListener("click", () => {
-          closeImport();
-          void handlers.openClaudeNew?.();
-        });
-        li.append(cta);
-      }
-      importList.replaceChildren(li);
-      return;
-    }
-    importList.replaceChildren(
-      ...list.map((s) => {
-        const li = document.createElement("li");
-        li.className = "claude-import-item";
-        const body = document.createElement("button");
-        body.type = "button";
-        body.className = "claude-import-body";
-        body.title = s.cwd || t("projects.import.noCwd");
-        const name = document.createElement("span");
-        name.className = "claude-import-name";
-        name.textContent = s.title;
-        const meta = document.createElement("span");
-        meta.className = "claude-import-meta";
-        const folder = s.cwd ? basenamePath(s.cwd) : t("projects.import.noCwd");
-        if (s.onBoard) {
-          meta.classList.add("is-open");
-          meta.textContent = `${folder} · ${t("projects.import.onBoard")}`;
-        } else if (Date.now() - s.at < 120_000) {
-          meta.textContent = `${folder} · ${t("projects.import.maybeBusy")}`;
-        } else {
-          meta.textContent = `${folder} · ${agoLabel(s.at)}`;
-        }
-        body.append(name, meta);
-        body.addEventListener("click", () => void openImported(s));
-
-        const more = document.createElement("button");
-        more.type = "button";
-        more.className = "icon ghost claude-import-more";
-        more.title = t("projects.import.more");
-        more.setAttribute("aria-label", t("projects.import.more"));
-        more.setAttribute("aria-expanded", "false");
-        more.innerHTML = icons.more(14);
-        const rowMenu = document.createElement("div");
-        rowMenu.className = "claude-import-row-menu hidden";
-        rowMenu.setAttribute("role", "menu");
-        const del = document.createElement("button");
-        del.type = "button";
-        del.setAttribute("role", "menuitem");
-        del.innerHTML = `${icons.trash(13)}<span>${t("projects.import.delete")}</span>`;
-        if (s.onBoard) {
-          del.disabled = true;
-          del.title = t("projects.import.deleteOnBoard");
-        }
-        del.addEventListener("click", (e) => {
-          e.stopPropagation();
-          closeRowMenus();
-          void deleteImported(s);
-        });
-        rowMenu.append(del);
-        more.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const open = rowMenu.classList.contains("hidden");
-          closeRowMenus(li);
-          if (open) {
-            li.classList.add("is-menu-open");
-            rowMenu.classList.remove("hidden");
-            more.setAttribute("aria-expanded", "true");
-          }
-        });
-
-        li.append(body, more, rowMenu);
-        return li;
-      })
-    );
-  }
-
-  async function deleteImported(s: ClaudeTranscriptRow): Promise<void> {
+  async function deleteChat(s: ClaudeTranscriptRow): Promise<void> {
     if (s.onBoard) {
       handlers.showToast(t("projects.import.deleteOnBoard"), "error");
       return;
     }
     const ok = await askFsConfirm({
       title: t("projects.import.deleteTitle"),
-      body: t("projects.import.deleteBody", { title: s.title }),
+      body: t("projects.import.deleteBody", { title: s.title, agent: AGENT_NAMES[s.agent] }),
       okLabel: t("projects.import.delete"),
       cancelLabel: t("files.dialogCancel"),
       danger: true,
     });
     if (!ok) return;
-    const res = await api.deleteClaudeTranscript(s.id);
+    const res = await api.deleteClaudeTranscript(s.id, s.agent);
     if ("error" in res) {
       handlers.showToast(t("projects.import.deleteFail"), "error", {
         detail: res.error,
@@ -934,12 +1202,11 @@ export function createProjectsRail(
       });
       return;
     }
-    importRows = importRows.filter((row) => row.id !== s.id);
-    renderImportList();
+    recentChats = recentChats.filter((row) => !(row.id === s.id && row.agent === s.agent));
+    render();
   }
 
-  async function openImported(s: ClaudeTranscriptRow): Promise<void> {
-    closeImport();
+  async function openChat(s: ClaudeTranscriptRow): Promise<void> {
     const onBoard = handlers
       .getBoardClaudeCards()
       .find((c) => c.sessionId.toLowerCase() === s.id.toLowerCase());
@@ -957,82 +1224,8 @@ export function createProjectsRail(
       cwd,
       sessionId: s.id,
       title: s.title,
+      agent: s.agent === "claude" ? undefined : s.agent,
     });
-  }
-
-  async function openImport(): Promise<void> {
-    if (!importPop || !importList) return;
-    closeWorktreeForm();
-    closeClaudeEntryMenu();
-    importPop.classList.remove("hidden");
-    importPop.setAttribute("aria-hidden", "false");
-    if (importSearch) importSearch.value = "";
-    importList.replaceChildren();
-    const loading = document.createElement("li");
-    loading.className = "claude-import-none";
-    const loadingCopy = document.createElement("div");
-    loadingCopy.textContent = t("projects.import.loading");
-    loading.append(loadingCopy);
-    importList.append(loading);
-    importSearch?.focus();
-    try {
-      const res = await api.listClaudeTranscripts();
-      const boardIds = new Set(
-        handlers.getBoardClaudeCards().map((c) => c.sessionId.toLowerCase())
-      );
-      importRows = (res.sessions || []).map((s) => ({
-        ...s,
-        onBoard: s.onBoard || boardIds.has(s.id.toLowerCase()),
-      }));
-    } catch {
-      importRows = [];
-    }
-    renderImportList();
-  }
-
-  function closeImport(): void {
-    closeRowMenus();
-    importPop?.classList.add("hidden");
-    importPop?.setAttribute("aria-hidden", "true");
-  }
-
-  function isImportOpen(): boolean {
-    return Boolean(importPop && !importPop.classList.contains("hidden"));
-  }
-
-  function claudeEntryMenu(): HTMLElement | null {
-    return document.getElementById("claude-entry-menu");
-  }
-
-  function claudeEntryBtn(): HTMLButtonElement | null {
-    return document.getElementById(
-      "btn-claude-projects"
-    ) as HTMLButtonElement | null;
-  }
-
-  function isClaudeEntryMenuOpen(): boolean {
-    const menu = claudeEntryMenu();
-    return Boolean(menu && !menu.classList.contains("hidden"));
-  }
-
-  function openClaudeEntryMenu(): void {
-    const menu = claudeEntryMenu();
-    const btn = claudeEntryBtn();
-    if (!menu || !btn || btn.disabled) return;
-    menu.classList.remove("hidden");
-    btn.setAttribute("aria-expanded", "true");
-  }
-
-  function closeClaudeEntryMenu(): void {
-    const menu = claudeEntryMenu();
-    const btn = claudeEntryBtn();
-    menu?.classList.add("hidden");
-    btn?.setAttribute("aria-expanded", "false");
-  }
-
-  function toggleClaudeEntryMenu(): void {
-    if (isClaudeEntryMenuOpen()) closeClaudeEntryMenu();
-    else openClaudeEntryMenu();
   }
 
   /** Open worktree form for a card cwd (resolves git root). */
@@ -1055,63 +1248,49 @@ export function createProjectsRail(
       .querySelector("[data-wt-branch]")
       ?.addEventListener("input", () => void updatePreview());
   }
-  importSearch?.addEventListener("input", () => renderImportList());
-  document
-    .getElementById("btn-claude-projects")
-    ?.addEventListener("click", (e) => {
+  searchEl?.addEventListener("input", () => {
+    query = searchEl.value;
+    loadRecentChats();
+    render();
+  });
+  searchEl?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && searchEl.value) {
       e.stopPropagation();
-      toggleClaudeEntryMenu();
+      searchEl.value = "";
+      query = "";
+      render();
+    }
+  });
+  function syncFilter(): void {
+    for (const btn of document.querySelectorAll<HTMLButtonElement>("#proj-filter [data-agent-filter]")) {
+      btn.setAttribute("aria-checked", String(btn.dataset.agentFilter === agentFilter));
+    }
+  }
+  syncFilter();
+  for (const btn of document.querySelectorAll<HTMLButtonElement>("#proj-filter [data-agent-filter]")) {
+    btn.addEventListener("click", () => {
+      const v = btn.dataset.agentFilter;
+      agentFilter = v === "claude" || v === "codex" || v === "gemini" ? v : "all";
+      try {
+        localStorage.setItem(AGENT_FILTER_KEY, agentFilter);
+      } catch {
+        /* storage blocked */
+      }
+      syncFilter();
+      render();
     });
+  }
   document.getElementById("btn-claude-new")?.addEventListener("click", () => {
-    closeClaudeEntryMenu();
     void handlers.openClaudeNew?.();
   });
-  document.getElementById("btn-claude-past")?.addEventListener("click", () => {
-    closeClaudeEntryMenu();
-    if (isImportOpen()) closeImport();
-    else void openImport();
-  });
-  document.getElementById("btn-claude-mcp")?.addEventListener("click", () => {
-    closeClaudeEntryMenu();
-    handlers.openMcp?.(activeCwd);
-  });
+  for (const agent of ["codex", "gemini"] as const) {
+    document.getElementById(`btn-agent-${agent}`)?.addEventListener("click", () => {
+      void handlers.openAgentNew?.(agent);
+    });
+  }
   document
     .getElementById("btn-refresh-projects")
     ?.addEventListener("click", () => void refresh());
-  document
-    .getElementById("btn-claude-import-close")
-    ?.addEventListener("click", () => closeImport());
-  importPop?.addEventListener("click", (e) => {
-    if (e.target === importPop) closeImport();
-  });
-  document.addEventListener("click", (e) => {
-    const target = e.target as Node | null;
-    if (isClaudeEntryMenuOpen()) {
-      const entry = document.querySelector(".claude-entry");
-      if (!entry || !target || !entry.contains(target)) closeClaudeEntryMenu();
-    }
-    if (
-      importList &&
-      target &&
-      !importList.contains(target) &&
-      !(target as HTMLElement).closest?.(".claude-import-row-menu")
-    ) {
-      closeRowMenus();
-    }
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
-    if (isImportOpen()) {
-      e.preventDefault();
-      closeImport();
-      return;
-    }
-    if (isClaudeEntryMenuOpen()) {
-      e.preventDefault();
-      closeClaudeEntryMenu();
-    }
-  });
-
   return {
     refresh,
     scheduleRefresh,
@@ -1120,8 +1299,6 @@ export function createProjectsRail(
     setActiveShown,
     highlightPath,
     openWorktreeForCwd,
-    openImport,
-    closeImport,
   };
 }
 

@@ -13,7 +13,6 @@ Drift — 보드 위에 터미널·SSH·Claude Code·PDF 카드를 펼치는 Ele
 | `docs-src/` → `docs/guide/` | VitePress 가이드 원본 → 빌드 결과. `docs-src/`만 고치고 `cd docs-src && npm install && npm run build`로 다시 만든다 |
 | `tools/docs-capture/` | 가이드 스크린샷 캡처 (Puppeteer, 별도 패키지) |
 | `scripts/` | `release.mjs`, `fetch-agent-desktop.mjs`, `fetch-win-openssh.mjs`, `patch-electron-name.mjs`, `after-sign-mac.cjs`, `verify.sh` |
-| `services/pickle-relay/` | Cloudflare Workers 릴레이 (루트 워크스페이스 밖) |
 | `.github/workflows/release-windows.yml` | Windows 릴리스 CI (태그 `v*` / 수동 실행) |
 
 ## 명세 고정

@@ -1,8 +1,8 @@
 import type { IconNode } from "lucide";
 import {
+  History,
   Bot,
   Gamepad2,
-  Smartphone,
   ShieldCheck,
   KeyRound,
   Check,
@@ -157,6 +157,7 @@ export const icons = {
   sparkles: (size = 14) => lucideSvg(Sparkles, { size }),
   bot: (size = 14) => lucideSvg(Bot, { size }),
   message: (size = 14) => lucideSvg(MessageCircle, { size }),
+  history: (size = 14) => lucideSvg(History, { size }),
   brand: (size = 16) => lucideSvg(Terminal, { size, strokeWidth: 2 }),
   loading: (size = 16) => lucideSvg(LoaderCircle, { size, strokeWidth: 2 }),
   cpu: (size = 13) => lucideSvg(Cpu, { size }),
@@ -211,7 +212,6 @@ export const icons = {
   schedule: (size = 14) => lucideSvg(CalendarClock, { size }),
   flow: (size = 14) => lucideSvg(Workflow, { size }),
   gamepad: (size = 14) => lucideSvg(Gamepad2, { size }),
-  phone: (size = 14) => lucideSvg(Smartphone, { size }),
   shield: (size = 14) => lucideSvg(ShieldCheck, { size }),
   key: (size = 14) => lucideSvg(KeyRound, { size }),
   upload: (size = 14) => lucideSvg(Upload, { size }),

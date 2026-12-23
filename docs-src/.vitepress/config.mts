@@ -23,7 +23,6 @@ export default defineConfig({
       { text: "Git 서랍", link: "/git" },
       { text: "Claude가 쓰는 도구", link: "/claude-tools" },
       { text: "자동화", link: "/automations" },
-      { text: "에이전트와 팀", link: "/agents" },
       { text: "팀 수신함", link: "/inbox" },
       { text: "메모", link: "/memo" },
       { text: "설정과 업데이트", link: "/settings" },

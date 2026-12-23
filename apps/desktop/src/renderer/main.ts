@@ -1,4 +1,5 @@
 import { mountCrew, type CrewState } from "./crew";
+import { mascotSvg } from "./agent-mascot";
 import "./styles.css";
 import { extractEditHunks } from "./claude-conflicts.js";
 import { claudeModelLabel, refreshClaudeModelCatalog } from "./claude-model-catalog.js";
@@ -40,6 +41,7 @@ import {
   type SubagentMetaPatch,
 } from "./subagent-flow.js";
 import { mountGitChanges } from "./git-changes.js";
+import { createActivityTracker } from "./agent-activity.js";
 import { mountGitPane, type GitPaneController } from "./git-pane.js";
 import { escapeHtml } from "./html.js";
 import { createJournalSidebar } from "./journal-sidebar.js";
@@ -70,7 +72,6 @@ import {
 import { mountPotomonTab, type PotomonTab } from "./potomon-tab.js";
 import { mountInboxPane, type InboxPane } from "./inbox-pane.js";
 import { mountAutomationsPane } from "./automations-pane.js";
-import { mountAgentsPane } from "./agents-pane.js";
 import { mountRailLayout, type RailController } from "./rail-layout.js";
 import { mountUpdateBar } from "./update-bar.js";
 import { createPotomonWindow } from "./potomon-float.js";
@@ -81,6 +82,7 @@ import type {
   ClaudeCard,
   ClaudeEffortLevel,
   ClaudePermissionMode,
+  CliAgent,
   FlowCard,
   FlowCardStepState,
   TerminalCard,
@@ -306,7 +308,6 @@ type NavId =
   | "files"
   | "flows"
   | "automations"
-  | "agents"
   | "inbox"
   | "meetings"
   | "journal"
@@ -366,6 +367,7 @@ app.innerHTML = `
           <span class="strip-bar"><span id="strip-claude-7d-bar"></span><i class="strip-pace"></i></span>
           <span class="strip-metric-val" id="strip-claude-7d-val">—</span>
         </button>
+        <div class="strip-codex hidden" id="strip-codex" aria-label="Codex"></div>
         <div class="strip-crew" id="strip-crew"></div>
       </div>
     </header>
@@ -385,7 +387,6 @@ app.innerHTML = `
             <button type="button" class="rail-btn rail-off" data-nav="automations" data-i18n-title="nav.automations" title="Automations" aria-label="Automations">${icons.schedule(17)}<span class="rail-btn-badge hidden" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn rail-off" data-nav="journal" data-i18n-title="nav.journal" title="Journal" aria-label="Journal">${icons.notebook(17)}</button>
             <button type="button" class="rail-btn rail-off" data-nav="meetings" data-i18n-title="nav.meetings" title="Meetings" aria-label="Meetings">${icons.mic(17)}</button>
-            <button type="button" class="rail-btn rail-off" data-nav="agents" data-i18n-title="nav.agents" title="Agents" aria-label="Agents">${icons.phone(17)}<span class="rail-btn-badge hidden" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn hidden" data-nav="potomon" id="rail-potomon" title="포켓몬 대전" aria-label="포켓몬 대전" hidden>${icons.gamepad(17)}<span class="rail-btn-badge hidden" id="rail-potomon-badge" aria-hidden="true">1</span></button>
           </div>
         </div>
@@ -440,33 +441,19 @@ app.innerHTML = `
 
         <section class="nav-view hidden projects-view" data-view="projects">
           <div class="sidebar-tools">
-            <div class="claude-entry">
-              <button
-                type="button"
-                class="primary"
-                id="btn-claude-projects"
-                aria-expanded="false"
-                aria-haspopup="menu"
-                aria-controls="claude-entry-menu"
-              >
-                ${icons.bot(14)}
-                <span data-i18n="sidebar.claude">Claude</span>
-                <span class="claude-entry-chev" aria-hidden="true">${icons.chevronDown(12)}</span>
+            <div class="agent-tiles" role="group" data-i18n-aria-label="sidebar.agentNew" aria-label="New agent">
+              <button type="button" class="agent-tile" data-agent="claude" id="btn-claude-new" data-i18n-title="board.menu.openClaude" title="New Claude session">
+                <span class="agent-tile-ico crew-ch" data-s="calm" aria-hidden="true">${mascotSvg("claude")}</span>
+                <span>Claude</span>
               </button>
-              <div class="claude-entry-menu hidden" id="claude-entry-menu" role="menu">
-                <button type="button" class="claude-entry-item" role="menuitem" id="btn-claude-new">
-                  <span class="claude-entry-ico" aria-hidden="true">${icons.plus(14)}</span>
-                  <span data-i18n="sidebar.claudeNew">New session</span>
-                </button>
-                <button type="button" class="claude-entry-item" role="menuitem" id="btn-claude-past" aria-controls="claude-import-pop">
-                  <span class="claude-entry-ico" aria-hidden="true">${icons.message(14)}</span>
-                  <span data-i18n="sidebar.claudePast">Past sessions</span>
-                </button>
-                <button type="button" class="claude-entry-item" role="menuitem" id="btn-claude-mcp">
-                  <span class="claude-entry-ico" aria-hidden="true">${icons.server(14)}</span>
-                  <span data-i18n="sidebar.claudeMcp">MCP servers</span>
-                </button>
-              </div>
+              <button type="button" class="agent-tile" data-agent="codex" id="btn-agent-codex" data-i18n-title="board.menu.openCodex" title="New Codex session">
+                <span class="agent-tile-ico crew-ch" data-s="calm" aria-hidden="true">${mascotSvg("codex")}</span>
+                <span>Codex</span>
+              </button>
+              <button type="button" class="agent-tile" data-agent="gemini" id="btn-agent-gemini" data-i18n-title="board.menu.openGemini" title="New Gemini session">
+                <span class="agent-tile-ico crew-ch" data-s="calm" aria-hidden="true">${mascotSvg("gemini")}</span>
+                <span>Gemini</span>
+              </button>
             </div>
           </div>
           <div class="section-label section-label-projects">
@@ -480,6 +467,15 @@ app.innerHTML = `
                 title="Refresh"
                 aria-label="Refresh"
               >${icons.refresh(14)}</button>
+            </div>
+          </div>
+          <div class="proj-search">
+            <label class="proj-searchbox">${icons.search(13)}<input type="search" id="proj-search" data-i18n-placeholder="projects.import.search" data-i18n-aria-label="projects.import.search" aria-label="Search title or folder" placeholder="Search title or folder" autocomplete="off" spellcheck="false" /></label>
+            <div class="proj-filter" id="proj-filter" role="radiogroup" data-i18n-aria-label="projects.import.filter" aria-label="Agent">
+              <button type="button" role="radio" data-agent-filter="all" data-i18n="projects.import.filterAll">All</button>
+              <button type="button" role="radio" data-agent-filter="claude" title="Claude" aria-label="Claude"><span class="claude-recent-dot" data-agent="claude"></span></button>
+              <button type="button" role="radio" data-agent-filter="codex" title="Codex" aria-label="Codex"><span class="claude-recent-dot" data-agent="codex"></span></button>
+              <button type="button" role="radio" data-agent-filter="gemini" title="Gemini" aria-label="Gemini"><span class="claude-recent-dot" data-agent="gemini"></span></button>
             </div>
           </div>
           <div class="claude-projects-rail" id="claude-projects-rail"></div>
@@ -559,8 +555,6 @@ app.innerHTML = `
         </section>
 
         <section class="nav-view hidden" data-view="automations" id="automations-host"></section>
-
-        <section class="nav-view hidden" data-view="agents" id="agents-host"></section>
 
         <section class="nav-view hidden" data-view="journal">
           <div class="sidebar-tools journal-tools">
@@ -677,7 +671,6 @@ app.innerHTML = `
           <div class="board-stage" id="board-stage"></div>
           <div class="potomon-stage hidden" id="potomon-stage"></div>
           <div class="inbox-stage hidden" id="inbox-stage"></div>
-          <div class="inbox-stage ag-stage hidden" id="agents-stage"></div>
           <div class="inbox-stage git-stage" id="git-stage"></div>
           <div class="meeting-stage hidden" id="meeting-stage">
             <div class="meeting-stage-empty" id="meeting-stage-empty">
@@ -984,27 +977,6 @@ app.innerHTML = `
           </div>
         </div>
       </div>
-    </div>
-  </div>
-
-  <div
-    class="modal-backdrop hidden"
-    id="claude-import-pop"
-    role="dialog"
-    aria-modal="true"
-    aria-hidden="true"
-    aria-labelledby="claude-import-title"
-  >
-    <div class="modal modal-claude-import" role="document">
-      <header class="claude-import-head">
-        <div class="claude-import-head-copy">
-          <h2 id="claude-import-title" data-i18n="projects.import.title">Recent Claude chats</h2>
-          <p class="lead" data-i18n="projects.import.hint">Pick one to continue on the board</p>
-        </div>
-        <button type="button" class="icon ghost" id="btn-claude-import-close" aria-label="Close">${icons.close(14)}</button>
-      </header>
-      <input type="search" id="claude-import-search" class="claude-import-search" data-i18n-placeholder="projects.import.search" placeholder="Search title or folder" autocomplete="off" spellcheck="false" />
-      <ul class="claude-import-list" id="claude-import-list"></ul>
     </div>
   </div>
 
@@ -1657,12 +1629,13 @@ const stripCrew = mountCrew(els.stripCrew, {
       .map((c) => ({
         id: c.id,
         title: c.title || basenamePath(c.cwd) || "Claude",
+        agent: c.agent ?? "claude",
         // A finished session keeps cheering until the user looks at it.
         status: c.agentStatus === "done" && !board.isUnseenDone(c.id) ? "idle" : crewStateOf(c.agentStatus),
       })),
   onSelect: (id) => {
-    // 보드가 가려진 화면(회의·에이전트)에서만 세션 탭으로 돌아온다. 그 밖의 탭은 그대로 둔다.
-    if (activeNav === "meetings" || activeNav === "agents") setNav("sessions");
+    // 보드가 가려진 화면(회의)에서만 세션 탭으로 돌아온다. 그 밖의 탭은 그대로 둔다.
+    if (activeNav === "meetings") setNav("sessions");
     board.focusCard(id);
   },
   label: (s) => `${s.title} · ${t(`crew.${s.status}`)}`,
@@ -1781,6 +1754,112 @@ function claudePaceInfo(
   };
 }
 
+/** One plan-usage meter in the top strip (Claude 5h / Wk, Codex windows). */
+function paintStripUsage(
+  root: HTMLElement,
+  bar: HTMLElement,
+  val: HTMLElement,
+  window: { usedPercent: number; resetsAt?: number } | undefined,
+  windowSec: number
+): void {
+  const tick = root.querySelector<HTMLElement>(".strip-pace");
+  if (!window) {
+    val.textContent = "—";
+    bar.style.width = "4%";
+    tick?.classList.remove("on");
+    setMetricWarn(root, false);
+    return;
+  }
+  const used = Math.max(0, Math.min(100, Math.round(window.usedPercent)));
+  const left = Math.max(0, 100 - used);
+  // Remaining headroom: the number and the bar fill both mean "what's left".
+  val.textContent = `${left}%`;
+  bar.style.width = `${Math.max(4, left)}%`;
+  setMetricWarn(root, used >= 85);
+  // Pace tick: where the bar would end if usage were spread evenly over the window.
+  const pace = claudePaceInfo(window, windowSec);
+  if (tick && pace) {
+    tick.style.left = `${Math.max(0, Math.min(100, 100 - pace.elapsedPct))}%`;
+    tick.classList.add("on");
+  } else {
+    tick?.classList.remove("on");
+  }
+}
+
+// ── Codex plan usage (from its session logs; refreshed after Codex turns) ──
+type CodexUsage = NonNullable<Awaited<ReturnType<typeof api.getCodexUsage>>>;
+let codexUsage: CodexUsage | null = null;
+let codexUsageLoading = false;
+const CODEX_RECENT_MS = 24 * 3600_000;
+
+function hasCodexCard(): boolean {
+  return board.getCards().some((c) => c.kind === "claude" && c.agent === "codex");
+}
+
+async function loadCodexUsage(): Promise<void> {
+  if (codexUsageLoading) return;
+  codexUsageLoading = true;
+  try {
+    codexUsage = await api.getCodexUsage();
+  } catch {
+    /* keep the last value */
+  } finally {
+    codexUsageLoading = false;
+  }
+  renderCodexStrip();
+}
+
+/** Label for a Codex limit window: 5h / weekly / monthly (free plan), else its length. */
+function codexWindowLabel(minutes: number): string {
+  if (minutes <= 360) return t("claude.usage.fiveHour");
+  if (minutes === 7 * 1440) return t("claude.usage.sevenDay");
+  if (minutes >= 28 * 1440 && minutes <= 31 * 1440) return t("strip.codexMonth");
+  return minutes % 1440 === 0 ? `${minutes / 1440}d` : `${Math.round(minutes / 60)}h`;
+}
+
+/** Shown while a Codex card is on the board or Codex was used in the last day. */
+function renderCodexStrip(): void {
+  const host = document.getElementById("strip-codex");
+  if (!host) return;
+  const recent = codexUsage && Date.now() - codexUsage.updatedAt < CODEX_RECENT_MS;
+  if (!hasCodexCard() && !recent) {
+    host.classList.add("hidden");
+    host.replaceChildren();
+    return;
+  }
+  host.classList.remove("hidden");
+  const nowSec = Date.now() / 1000;
+  // A window whose reset already passed says nothing about now.
+  const windows = (codexUsage?.windows ?? []).map((w) =>
+    typeof w.resetsAt === "number" && w.resetsAt < nowSec ? { ...w, stale: true } : { ...w, stale: false }
+  );
+  const shown = windows.length ? windows : [{ usedPercent: 0, windowMinutes: 300, stale: true }];
+  host.replaceChildren(
+    ...shown.map((w, i) => {
+      const el = document.createElement("div");
+      el.className = "strip-metric strip-codex-metric";
+      el.innerHTML = `${i === 0 ? `<span class="strip-metric-ico">${icons.terminal(13)}</span>` : ""}<span class="strip-metric-label"></span><span class="strip-bar"><span></span><i class="strip-pace"></i></span><span class="strip-metric-val"></span>`;
+      const label = codexWindowLabel(w.windowMinutes);
+      (el.querySelector(".strip-metric-label") as HTMLElement).textContent = label;
+      paintStripUsage(
+        el,
+        el.querySelector(".strip-bar > span") as HTMLElement,
+        el.querySelector(".strip-metric-val") as HTMLElement,
+        w.stale ? undefined : w,
+        w.windowMinutes * 60
+      );
+      const reset =
+        !w.stale && typeof w.resetsAt === "number"
+          ? formatClaudeResetAt(w.resetsAt).when
+          : "";
+      el.title = reset
+        ? t("strip.codexTitleReset", { window: label, reset })
+        : t("strip.codexTitle", { window: label });
+      return el;
+    })
+  );
+}
+
 function refreshClaudeStripUsage(): void {
   // Plan headroom is account-wide: show it everywhere once usage has been received.
   // A focused Claude card (with no data yet) still shows the "—" placeholder.
@@ -1806,36 +1885,7 @@ function refreshClaudeStripUsage(): void {
   els.stripClaude5h.classList.remove("hidden");
   els.stripClaude7d.classList.remove("hidden");
 
-  const paint = (
-    root: HTMLElement,
-    bar: HTMLElement,
-    val: HTMLElement,
-    window: { usedPercent: number; resetsAt?: number } | undefined,
-    windowSec: number
-  ) => {
-    const tick = root.querySelector<HTMLElement>(".strip-pace");
-    if (!window) {
-      val.textContent = "—";
-      bar.style.width = "4%";
-      tick?.classList.remove("on");
-      setMetricWarn(root, false);
-      return;
-    }
-    const used = Math.max(0, Math.min(100, Math.round(window.usedPercent)));
-    const left = Math.max(0, 100 - used);
-    // Remaining headroom: the number and the bar fill both mean "what's left".
-    val.textContent = `${left}%`;
-    bar.style.width = `${Math.max(4, left)}%`;
-    setMetricWarn(root, used >= 85);
-    // Pace tick: where the bar would end if usage were spread evenly over the window.
-    const pace = claudePaceInfo(window, windowSec);
-    if (tick && pace) {
-      tick.style.left = `${Math.max(0, Math.min(100, 100 - pace.elapsedPct))}%`;
-      tick.classList.add("on");
-    } else {
-      tick?.classList.remove("on");
-    }
-  };
+  const paint = paintStripUsage;
 
   paint(
     els.stripClaude5h,
@@ -3071,6 +3121,7 @@ projectsRail = createProjectsRail(api, {
         title: c.title,
         sessionId: c.sessionId,
         agentStatus: c.agentStatus,
+        agent: c.agent,
       })),
   openClaudeAt: async (cwd, opts) => {
     const detected = await api.detectClaude();
@@ -3090,6 +3141,17 @@ projectsRail = createProjectsRail(api, {
     void focusClaudeTab(card.tabId);
   },
   openClaudeResume: async (input) => {
+    if (input.agent) {
+      if (!(await ensureAgentCli(input.agent))) return;
+      await openClaudeSession({
+        cwd: input.cwd,
+        sessionId: input.sessionId,
+        title: input.title,
+        agent: input.agent,
+      });
+      projectsRail?.scheduleRefresh();
+      return;
+    }
     const detected = await api.detectClaude();
     if (!detected.ok || detected.source !== "path") {
       showClaudeMissingCliToast({
@@ -3105,6 +3167,12 @@ projectsRail = createProjectsRail(api, {
     projectsRail?.scheduleRefresh();
   },
   openClaudeNew: () => openClaudeFromSidebar(),
+  openAgentNew: (agent: CliAgent) => openAgentFromSidebar(agent),
+  openAgentAt: async (agent: CliAgent, cwd: string) => {
+    if (!(await ensureAgentCli(agent))) return;
+    await openClaudeSession({ cwd, agent });
+    projectsRail?.scheduleRefresh();
+  },
   openMcp: (cwd) => void mcpPane.open(cwd),
   openGit: (cwd) => gitPane?.toggle(cwd),
   onFoldersChange: (folders) => {
@@ -4507,22 +4575,6 @@ api.onAutomationOpenCard((req) => {
 });
 void api.automationsRendererReady();
 
-// 에이전트: 내 릴레이 서버를 거쳐 피클·Vooy·Cue 같은 개인 AI 에이전트와 대화한다.
-mountAgentsPane({
-  api,
-  host: document.getElementById("agents-host")!,
-  stage: document.getElementById("agents-stage")!,
-  show: () => setNav("agents"),
-  onBadge: (n) => rail?.setBadge("agents", n),
-  openLead: (card) => {
-    void openClaudeSession({
-      cwd: card.cwd,
-      title: card.title,
-      initialPrompt: card.prompt.replace(/\s*\n+\s*/g, " / "),
-    });
-  },
-});
-
 /** 도전 초대가 오면 게임 탭 레일에 빨간 뱃지. 수락·거절·만료·취소 시 지움. 탭은 자동 전환하지 않음. */
 function setPotomonInviteBadge(on: boolean): void {
   const badge = document.getElementById("rail-potomon-badge");
@@ -4795,9 +4847,8 @@ function setNav(id: NavId): void {
   els.boardStage.classList.toggle("hidden", meetings);
   els.meetingStage.classList.toggle("hidden", !meetings);
   document.getElementById("inbox-stage")?.classList.toggle("hidden", !inbox);
-  document.getElementById("agents-stage")?.classList.toggle("hidden", id !== "agents");
   // Git 서랍은 탭과 따로 열려 있지만, 같은 자리를 쓰는 창이 뜨는 동안은 비켜 준다.
-  document.getElementById("git-stage")?.classList.toggle("hidden", meetings || inbox || id === "agents");
+  document.getElementById("git-stage")?.classList.toggle("hidden", meetings || inbox);
   const mainStage = document.getElementById("main-stage");
   mainStage?.classList.toggle("mode-meetings", meetings);
   inboxPane?.setActive(inbox);
@@ -5797,6 +5848,7 @@ function mountClaudeTabView(
   bindPtySizeToTerm(term, tabId);
 
   term.onData((data) => {
+    agentActivity.noteInput(cardId, data);
     void api.writeTerminal(tabId, data);
   });
 
@@ -5888,6 +5940,8 @@ function mountClaudeTabView(
 
 async function openClaudeSession(input: {
   cwd: string;
+  /** Run Codex / Gemini CLI instead of Claude Code. */
+  agent?: CliAgent;
   sessionId?: string;
   cardId?: string;
   title?: string;
@@ -5929,9 +5983,10 @@ async function openClaudeSession(input: {
       rows,
       initialPrompt: input.initialPrompt,
       addDirs: input.addDirs,
+      agent: input.agent,
     });
     if ("error" in opened) {
-      if (isClaudeCliMissingError(opened.error)) {
+      if (!input.agent && isClaudeCliMissingError(opened.error)) {
         showClaudeMissingCliToast();
       } else {
         showToast(t("claude.openFailed"), "error", {
@@ -5956,11 +6011,18 @@ async function openClaudeSession(input: {
       h: input.layout?.h,
       minimized: input.layout?.minimized,
       z: input.layout?.z,
-      meta: input.meta,
+      meta: input.agent ? { ...input.meta, agent: input.agent } : input.meta,
     });
     const view = mountClaudeTabView(opened.tabId, opened.title, card.id, {
       activate: input.activate !== false,
     });
+    if (input.agent) {
+      agentActivity.watch(card.id);
+      agentCardByTab.set(opened.tabId, card.id);
+      if (input.agent === "codex") void loadCodexUsage();
+      // Not on restore at launch: only when the user opens one.
+      if (input.activate !== false) showAgentIntroOnce(input.agent);
+    }
     view.lastCols = cols;
     view.lastRows = rows;
     const freezeMs = 2500;
@@ -5984,7 +6046,7 @@ async function openClaudeSession(input: {
     return card;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (isClaudeCliMissingError(msg)) {
+    if (!input.agent && isClaudeCliMissingError(msg)) {
       showClaudeMissingCliToast();
     } else {
       showToast(t("claude.openFailed"), "error", {
@@ -6050,15 +6112,15 @@ async function continueClaudeWithFolderPick(): Promise<void> {
 }
 
 async function openClaudeFromSidebar(): Promise<void> {
-  const btn = document.getElementById(
-    "btn-claude-projects"
-  ) as HTMLButtonElement | null;
+  const btn = document.getElementById("btn-claude-new") as HTMLButtonElement | null;
   if (btn?.disabled) return;
+  // While Claude is detected, the mascot works (state "run") instead of a spinner.
+  const ico = btn?.querySelector<HTMLElement>(".agent-tile-ico");
   if (btn) {
     btn.disabled = true;
     btn.classList.add("is-busy");
     btn.setAttribute("aria-busy", "true");
-    btn.innerHTML = `${icons.loading(14)}<span>${t("claude.preparing")}</span>`;
+    if (ico) ico.dataset.s = "run";
   }
   try {
     const detected = await api.detectClaude();
@@ -6076,10 +6138,65 @@ async function openClaudeFromSidebar(): Promise<void> {
       btn.disabled = false;
       btn.classList.remove("is-busy");
       btn.removeAttribute("aria-busy");
-      btn.innerHTML = `${icons.bot(14)}<span data-i18n="sidebar.claude">${t("sidebar.claude")}</span><span class="claude-entry-chev" aria-hidden="true">${icons.chevronDown(12)}</span>`;
+      if (ico) ico.dataset.s = "calm";
     }
   }
 }
+
+/** Codex / Gemini CLI installed? If not, say how to install it (no folder picker). */
+async function ensureAgentCli(agent: CliAgent): Promise<boolean> {
+  const found = await api.detectAgent(agent);
+  if (found.ok) return true;
+  const name = agent === "codex" ? "Codex" : "Gemini";
+  showToast(t("agent.missing", { name }), "error", {
+    detail: found.install,
+    ms: 16000,
+    action: {
+      label: t("agent.copyInstall"),
+      onClick: () => void copyText(found.install),
+    },
+  });
+  return false;
+}
+
+/**
+ * First Codex / Gemini card on this machine: say once what happens inside the
+ * card (sign-in, trust prompts) and, for Gemini, that Drift added its hook to
+ * ~/.gemini/settings.json. Remembered per viewer; failing storage just shows it again.
+ */
+function showAgentIntroOnce(agent: CliAgent): void {
+  const key = `drift.agentIntro.${agent}`;
+  try {
+    if (localStorage.getItem(key)) return;
+    localStorage.setItem(key, "1");
+  } catch {
+    /* storage blocked: show it anyway */
+  }
+  showToast(t(`agent.intro.${agent}.title`), "info", {
+    detail: t(`agent.intro.${agent}.detail`),
+    ms: 20000,
+  });
+}
+
+/** "새 에이전트" → Codex / Gemini: pick a folder, open a card there. */
+async function openAgentFromSidebar(agent: CliAgent): Promise<void> {
+  if (!(await ensureAgentCli(agent))) return;
+  const cwd = await api.pickDirectory({
+    title: t("claude.pickCwd"),
+    defaultPath: projectsRail?.getActiveCwd() || undefined,
+  });
+  if (!cwd) return;
+  projectsRail?.setActiveCwd(cwd);
+  await openClaudeSession({ cwd, agent });
+  projectsRail?.scheduleRefresh();
+}
+
+// Codex meter: hide it when the last Codex card closes; poll while one is open.
+window.setInterval(() => {
+  if (hasCodexCard()) void loadCodexUsage();
+  else renderCodexStrip();
+}, 120_000);
+void loadCodexUsage();
 
 async function restoreSavedClaude(saved: BoardPersistedState): Promise<void> {
   for (const raw of saved.cards) {
@@ -6087,6 +6204,7 @@ async function restoreSavedClaude(saved: BoardPersistedState): Promise<void> {
     if (!raw.cwd?.trim()) continue;
     const card = await openClaudeSession({
       cwd: raw.cwd,
+      agent: raw.agent,
       sessionId: raw.sessionId,
       cardId: raw.id,
       title: raw.title,
@@ -6597,7 +6715,8 @@ function layoutBesideTerminal(
   return { x, y, w: term.w, h: term.h };
 }
 
-async function openClaudeFromTerminal(tabId: string): Promise<void> {
+/** Terminal card ⋯ → new Claude / Codex / Gemini card in that terminal's folder. */
+async function openClaudeFromTerminal(tabId: string, agent?: CliAgent): Promise<void> {
   const tab = state.tabs.get(tabId);
   if (!tab) return;
   if (tab.kind !== "local") {
@@ -6610,9 +6729,11 @@ async function openClaudeFromTerminal(tabId: string): Promise<void> {
     return;
   }
   tabCwds.set(tabId, cwd);
+  if (agent && !(await ensureAgentCli(agent))) return;
 
   await openClaudeSession({
     cwd,
+    agent,
     layout: layoutBesideTerminal(tabId),
   });
   board.refreshLinks();
@@ -6624,6 +6745,10 @@ async function handleTerminalOverflowAction(
 ): Promise<void> {
   if (action === "open-claude") {
     await openClaudeFromTerminal(tabId);
+    return;
+  }
+  if (action === "open-codex" || action === "open-gemini") {
+    await openClaudeFromTerminal(tabId, action === "open-codex" ? "codex" : "gemini");
     return;
   }
   if (action === "open-cursor") {
@@ -7346,17 +7471,76 @@ async function syncFilesPanelInner(): Promise<void> {
 // Wire UI
 document.getElementById("btn-local")!.onclick = () => void openLocal();
 
-api.onClaudeHook((payload) => {
+type ClaudeHookEvent = Parameters<Parameters<typeof api.onClaudeHook>[0]>[0];
+
+/** Codex / Gemini cards: status from terminal activity until a hook arrives. */
+const agentActivity = createActivityTracker({
+  quietMs: 4000,
+  minRunMs: 1500,
+  onStatus: (cardId, status) => {
+    const card = board.findCard(cardId);
+    if (card?.kind !== "claude" || !card.agent) return;
+    handleClaudeHook({ cardId, event: "activity", status, agent: card.agent });
+  },
+});
+/** PTY tab → Codex / Gemini card it runs in (for the activity fallback). */
+const agentCardByTab = new Map<string, string>();
+
+/**
+ * A cancelled turn (Esc) sends no end-of-turn hook from Gemini, so the card
+ * would stay "running". While working, both CLIs redraw an elapsed-time
+ * spinner every second; this long with no output at all means the turn is over.
+ */
+const AGENT_STALL_MS = 15_000;
+const agentStallTimers = new Map<string, number>();
+function armAgentStall(cardId: string): void {
+  const prev = agentStallTimers.get(cardId);
+  if (prev) window.clearTimeout(prev);
+  agentStallTimers.set(
+    cardId,
+    window.setTimeout(() => {
+      agentStallTimers.delete(cardId);
+      const card = board.findCard(cardId);
+      if (card?.kind !== "claude" || !card.agent || card.agentStatus !== "running") return;
+      handleClaudeHook({ cardId, event: "activity", status: "idle", agent: card.agent });
+    }, AGENT_STALL_MS)
+  );
+}
+function clearAgentStall(cardId: string): void {
+  const prev = agentStallTimers.get(cardId);
+  if (prev) window.clearTimeout(prev);
+  agentStallTimers.delete(cardId);
+}
+
+function handleClaudeHook(payload: ClaudeHookEvent): void {
+  // Guessed from terminal output (no hook yet): update the badge only — no
+  // alerts and no verify run, since a quiet CLI may just be asking for approval.
+  const fromActivity = payload.event === "activity";
+  if (payload.agent && !fromActivity) agentActivity.noteHook(payload.cardId);
+  if (payload.agent) {
+    if (payload.status === "running") armAgentStall(payload.cardId);
+    else clearAgentStall(payload.cardId);
+  }
   const prevCard = board.findCard(payload.cardId);
   const prevStatus = prevCard?.kind === "claude" ? prevCard.agentStatus : undefined;
   board.setClaudeAgentStatus(payload.cardId, payload.status);
+  // Codex / Gemini: keep the CLI's session id so a restart resumes it.
+  if (
+    payload.agentSessionId &&
+    prevCard?.kind === "claude" &&
+    prevCard.sessionId !== payload.agentSessionId
+  ) {
+    board.updateClaude(payload.cardId, { sessionId: payload.agentSessionId });
+    scheduleBoardSave();
+  }
   // A new turn starts: remember which files were already dirty so the verify
   // gate only reacts to what this turn changes.
   if (
     payload.status === "running" &&
     prevStatus !== "running" &&
     prevStatus !== "waiting" &&
-    prevCard?.kind === "claude"
+    prevCard?.kind === "claude" &&
+    !fromActivity
   ) {
     void api.verify.turnStart({ cardId: payload.cardId, cwd: prevCard.cwd });
   }
@@ -7367,7 +7551,7 @@ api.onClaudeHook((payload) => {
   ) {
     verifyGate?.afterClaudeDone(payload.cardId);
   }
-  syncClaudePermissionMode(payload.cardId);
+  if (!payload.agent) syncClaudePermissionMode(payload.cardId);
   stripCrew.refresh();
   // A Claude card edited files or stopped: its worktree's git state changed.
   if (payload.editedFile || payload.status !== "running") {
@@ -7400,6 +7584,7 @@ api.onClaudeHook((payload) => {
     }
   }
   if (
+    !fromActivity &&
     !document.hasFocus() &&
     (payload.status === "done" ||
       payload.status === "error" ||
@@ -7407,12 +7592,24 @@ api.onClaudeHook((payload) => {
   ) {
     api.requestAttention();
   }
+  // "작업 시작" card finished a turn: its PR button may show from now on.
+  // Codex writes its rate-limit snapshot when a turn ends.
+  if (
+    payload.agent === "codex" &&
+    (payload.status === "done" || payload.status === "waiting")
+  ) {
+    window.setTimeout(() => void loadCodexUsage(), 1500);
+  }
+  const turnOver =
+    payload.status === "done" ||
+    (fromActivity && payload.status === "waiting" && prevStatus === "running");
   void api.updateClaudeSession({
     cardId: payload.cardId,
     status: payload.status,
   });
   projectsRail?.scheduleRefresh();
-});
+}
+api.onClaudeHook(handleClaudeHook);
 api.onClaudeFocusCard((cardId) => {
   if (activeNav === "meetings") setNav("sessions");
   board.focusCard(cardId);
@@ -8421,6 +8618,11 @@ document.getElementById("btn-toggle-nav")!.onclick = () => {
 
 api.onTerminalData(({ tabId, data }) => {
   state.tabs.get(tabId)?.term.write(data);
+  const agentCard = agentCardByTab.get(tabId);
+  if (agentCard) {
+    agentActivity.noteOutput(agentCard);
+    if (agentStallTimers.has(agentCard)) armAgentStall(agentCard);
+  }
 });
 
 api.onTerminalCwd(({ tabId, cwd }) => {

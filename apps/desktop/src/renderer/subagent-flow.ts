@@ -14,6 +14,7 @@ import {
 export type SubagentMetaPatch = Partial<
   Pick<
     ClaudeCard,
+    | "agent"
     | "sourceCardId"
     | "parentCardId"
     | "childCardIds"

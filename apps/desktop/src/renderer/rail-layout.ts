@@ -18,8 +18,7 @@ export type RailNavId =
   | "flows"
   | "automations"
   | "journal"
-  | "meetings"
-  | "agents";
+  | "meetings";
 
 type Def = { id: RailNavId; icon: (size?: number) => string; label: string; i18n?: string };
 
@@ -32,14 +31,13 @@ const DEFS: Def[] = [
   { id: "automations", icon: icons.schedule, label: "Automations", i18n: "nav.automations" },
   { id: "journal", icon: icons.notebook, label: "Journal", i18n: "nav.journal" },
   { id: "meetings", icon: icons.mic, label: "Meetings", i18n: "nav.meetings" },
-  { id: "agents", icon: icons.phone, label: "Agents", i18n: "nav.agents" },
 ];
 
 export type RailLayout = { rail: RailNavId[]; more: RailNavId[] };
 
 export const DEFAULT_LAYOUT: RailLayout = {
   rail: ["inbox", "sessions", "projects", "files"],
-  more: ["flows", "automations", "journal", "meetings", "agents"],
+  more: ["flows", "automations", "journal", "meetings"],
 };
 
 const STORAGE_KEY = "drift.railLayout";

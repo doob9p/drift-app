@@ -30,6 +30,5 @@ Drift는 터미널, Claude Code 세션, PDF, 웹 페이지를 카드로 펼쳐 �
 - [Claude가 쓰는 도구](/claude-tools): 웹 카드 제어, Flows, 다른 Mac 앱, 보드의 움직임
 - [자동화](/automations): 정해진 시각에 Claude 실행
 - [팀 수신함](/inbox): 작업 지시서 주고받기
-- [에이전트와 팀](/agents): 개인 에이전트 대화, 팀에 작업 맡기기
 - [메모](/memo): 폴더 저널, 검색, 요약
 - [설정과 업데이트](/settings)

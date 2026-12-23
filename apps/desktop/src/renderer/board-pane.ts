@@ -1,4 +1,5 @@
 import { savePdfMarks, loadPdfMarks } from "./pdf-marks-store";
+import { mascotSvg, type MascotAgent } from "./agent-mascot";
 import type { BoardSizeId } from "@drift/core";
 import { icons } from "./icons.js";
 import { t } from "./i18n.js";
@@ -82,6 +83,8 @@ import { SUBAGENT_ROLE_PRESETS } from "../shared/subagent-core.js";
 /** Extensible overflow actions on each terminal card (⋯ menu). */
 export type TerminalOverflowAction =
   | "open-claude"
+  | "open-codex"
+  | "open-gemini"
   | "open-cursor"
   | "gather-cwd"
   | "fit-cwd";
@@ -184,6 +187,7 @@ export type BoardPaneHandlers = {
   onClaudeHandoff?: (sourceCardId: string, target: HandoffTarget) => void;
   /** "+ 서브" button — open the sub-agent sheet for this Claude card. */
   onClaudeOpenSubagent?: (cardId: string) => void;
+  /** "작업 시작" card: open the PR sheet, or the PR once it exists. */
   /** Child sub-agent card: "결과 부모로 보내기". */
   onClaudeReturnToParent?: (cardId: string) => void;
   /** Local verify badge clicked. */
@@ -359,16 +363,23 @@ function isPtyExpanded(card: BoardCard): boolean {
   return false;
 }
 
+/** Terminal ⋯ menu top row: a new agent card in this folder, agents side by side. */
+const TERMINAL_AGENT_ITEMS: Array<{
+  id: TerminalOverflowAction;
+  name: string;
+  titleKey: string;
+  agent: MascotAgent;
+}> = [
+  { id: "open-claude", name: "Claude", titleKey: "board.menu.openClaude", agent: "claude" },
+  { id: "open-codex", name: "Codex", titleKey: "board.menu.openCodex", agent: "codex" },
+  { id: "open-gemini", name: "Gemini", titleKey: "board.menu.openGemini", agent: "gemini" },
+];
+
 const TERMINAL_OVERFLOW_ITEMS: Array<{
   id: TerminalOverflowAction;
   labelKey: string;
   icon: (size?: number) => string;
 }> = [
-  {
-    id: "open-claude",
-    labelKey: "board.menu.openClaude",
-    icon: icons.bot,
-  },
   {
     id: "fit-cwd",
     labelKey: "board.menu.fitCwd",
@@ -458,6 +469,7 @@ export type BoardPane = {
     meta?: Partial<
       Pick<
         ClaudeCard,
+        | "agent"
         | "sourceCardId"
         | "parentCardId"
         | "childCardIds"
@@ -1193,13 +1205,25 @@ export function createBoardPane(
     const menu = document.createElement("div");
     menu.className = "board-overflow-menu";
     menu.setAttribute("role", "menu");
-    menu.innerHTML = TERMINAL_OVERFLOW_ITEMS.map(
-      (item) => `
+    menu.innerHTML = `
+      <div class="board-overflow-caption">${t("board.menu.newSession")}</div>
+      <div class="agent-pick" role="group" aria-label="${t("board.menu.newSession")}">
+        ${TERMINAL_AGENT_ITEMS.map(
+          (a) => `
+        <button type="button" class="agent-pick-item" role="menuitem" data-action="${a.id}" data-agent="${a.id.replace("open-", "")}" title="${t(a.titleKey)}">
+          <span class="agent-pick-ico crew-ch" data-s="calm" aria-hidden="true">${mascotSvg(a.agent)}</span>
+          <span>${a.name}</span>
+        </button>`
+        ).join("")}
+      </div>
+      <div class="board-overflow-sep" role="separator"></div>
+      ${TERMINAL_OVERFLOW_ITEMS.map(
+        (item) => `
       <button type="button" class="board-overflow-item" role="menuitem" data-action="${item.id}">
         <span class="board-overflow-ico" aria-hidden="true">${item.icon(14)}</span>
         <span class="board-overflow-label">${t(item.labelKey)}</span>
       </button>`
-    ).join("");
+      ).join("")}`;
     document.body.append(menu);
     overflowMenuEl = menu;
 
@@ -1234,7 +1258,12 @@ export function createBoardPane(
         }
         return;
       }
-      if (action === "open-claude" || action === "open-cursor") {
+      if (
+        action === "open-claude" ||
+        action === "open-codex" ||
+        action === "open-gemini" ||
+        action === "open-cursor"
+      ) {
         handlers.onTerminalOverflowAction(tabId, action);
       }
     });
@@ -2325,6 +2354,7 @@ export function createBoardPane(
         focus?.cardId === card.id ? " is-focused" : ""
       }${chip ? " is-chip" : ""}`;
       node.dataset.cardId = card.id;
+      if (card.kind === "claude" && card.agent) node.dataset.agent = card.agent;
       const unseen = UNSEEN.find((c) => cardEls.get(card.id)?.classList.contains(c));
       if (unseen) node.classList.add(unseen);
       if (card.kind === "claude" && card.agentStatus === "running") {
@@ -4623,10 +4653,15 @@ export function createBoardPane(
     el.tabIndex = -1;
     el.dataset.cardId = card.id;
     el.dataset.tabId = card.tabId;
+    // Codex / Gemini: CSS hides the Claude-only chrome (mode, model, + 서브).
+    if (card.agent) el.dataset.agent = card.agent;
     el.innerHTML = `
       <header class="board-card-head">
-        <span class="board-card-ico board-card-ico-claude" aria-hidden="true">${icons.bot(13)}</span>
+        <span class="board-card-ico board-card-ico-claude" aria-hidden="true">${
+          card.agent === "codex" ? icons.terminal(13) : card.agent === "gemini" ? icons.sparkles(13) : icons.bot(13)
+        }</span>
         <span class="board-card-title"></span>
+        ${card.agent ? `<span class="claude-agent-tag">${card.agent === "codex" ? "Codex" : "Gemini"}</span>` : ""}
         <span class="claude-sub-role is-hidden" data-claude-sub-role></span>
         <span class="board-card-git" data-claude-git></span>
         <button type="button" class="claude-conflict-chip is-hidden" data-claude-conflict aria-haspopup="menu">${icons.alert(11)}<span data-claude-conflict-count></span></button>

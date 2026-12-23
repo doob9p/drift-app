@@ -14,7 +14,8 @@ export function mapHookToStatus(eventName: string): ClaudeAgentStatus {
   if (e.includes("notification") || e.includes("permission") || e.includes("elicitation") || e.includes("needs_input")) {
     return "waiting";
   }
-  if (e === "stop" || e === "sessionend") return "done";
+  // AfterAgent: Gemini CLI's end of turn.
+  if (e === "stop" || e === "sessionend" || e === "afteragent") return "done";
   if (e === "subagentstart" || e === "userpromptsubmit" || e === "sessionstart" || e === "pretooluse") {
     return "running";
   }
@@ -63,6 +64,18 @@ export function isStrayHookAfterStop(
     (prev === "done" || prev === "error") &&
     next === "running" &&
     e !== "userpromptsubmit" &&
-    e !== "pretooluse"
+    e !== "pretooluse" &&
+    // Gemini CLI's turn / tool start.
+    e !== "beforeagent" &&
+    e !== "beforetool"
   );
+}
+
+/**
+ * Codex / Gemini cards: SessionStart fires as the CLI opens, before any prompt,
+ * so it means "ready", not "working".
+ */
+export function mapAgentHookToStatus(eventName: string): ClaudeAgentStatus {
+  if (eventName.toLowerCase() === "sessionstart") return "idle";
+  return mapHookToStatus(eventName);
 }
