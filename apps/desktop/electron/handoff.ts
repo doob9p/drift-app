@@ -103,7 +103,12 @@ export function condenseTranscriptTail(jsonl: string, maxChars = 4000): string {
   let chars = 0;
   for (let i = parts.length - 1; i >= 0; i--) {
     const block = parts[i]!;
-    const clipped = block.length > maxChars ? `${block.slice(0, maxChars - 1)}…` : block;
+    // An oversized message keeps its role label and its end: replies put the conclusion last.
+    const label = block.slice(0, block.indexOf("\n") + 1);
+    const clipped =
+      block.length > maxChars
+        ? `${label}…${block.slice(-(maxChars - label.length - 1))}`
+        : block;
     if (picked.length && chars + clipped.length + 2 > maxChars) break;
     picked.unshift(clipped);
     chars += clipped.length + 2;

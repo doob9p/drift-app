@@ -1041,10 +1041,16 @@ export type VerifyBridge = {
   setConfig: (input: {
     cwd: string;
     commands?: string[] | null;
+    autoRun?: boolean;
     autoRetry?: boolean;
   }) => Promise<
     import("../src/shared/verify-core").VerifyConfigView | { error: string }
   >;
+  /** A Claude turn started: remember which files were already dirty. */
+  turnStart: (input: {
+    cardId: string;
+    cwd: string;
+  }) => Promise<{ ok: true } | { error: string }>;
   run: (input: {
     cardId?: string;
     cwd: string;
@@ -1601,6 +1607,7 @@ const api: DesktopApi = {
   verify: {
     getConfig: (input) => ipcRenderer.invoke("verify:get-config", input),
     setConfig: (input) => ipcRenderer.invoke("verify:set-config", input),
+    turnStart: (input) => ipcRenderer.invoke("verify:turn-start", input),
     run: (input) => ipcRenderer.invoke("verify:run", input),
   },
   permissions: {

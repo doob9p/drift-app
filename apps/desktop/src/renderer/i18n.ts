@@ -1131,6 +1131,7 @@ const en: Dict = {
   "verify.save": "Save",
   "verify.saved": "Verify settings saved",
   "verify.resetAuto": "Reset to auto-detect",
+  "verify.autoRun": "Verify automatically when Claude finishes",
   "verify.autoRetry": "On failure, send errors automatically once (max 1)",
   "verify.detected": "Auto-detected: {commands}",
   "verify.noneDetected": "No commands auto-detected",
@@ -1142,6 +1143,7 @@ const en: Dict = {
   "verify.skip.not_repo": "Skipped: not a git repository",
   "verify.skip.no_code_changes": "Skipped: no code files changed",
   "verify.skip.no_commands": "No verify commands. Add commands in the verify window.",
+  "verify.skip.auto_off": "Auto verify is off for this project",
 };
 
 const ko: Dict = {
@@ -2270,6 +2272,7 @@ const ko: Dict = {
   "verify.save": "저장",
   "verify.saved": "검증 설정을 저장했어요",
   "verify.resetAuto": "자동 감지로 되돌리기",
+  "verify.autoRun": "Claude 작업이 끝나면 자동으로 검증",
   "verify.autoRetry": "실패하면 오류를 자동으로 한 번 넘기기 (최대 1회)",
   "verify.detected": "자동 감지: {commands}",
   "verify.noneDetected": "자동 감지된 명령 없음",
@@ -2281,6 +2284,7 @@ const ko: Dict = {
   "verify.skip.not_repo": "git 저장소가 아니어서 검증을 건너뛰었어요",
   "verify.skip.no_code_changes": "변경된 코드 파일이 없어 검증을 건너뛰었어요",
   "verify.skip.no_commands": "검증 명령이 없어요. 검증 창에서 명령을 추가해 주세요.",
+  "verify.skip.auto_off": "이 프로젝트는 자동 검증이 꺼져 있어요",
 };
 
 const tables: Record<AppLocale, Dict> = { en, ko };

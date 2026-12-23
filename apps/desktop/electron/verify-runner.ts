@@ -4,18 +4,22 @@
  * result the renderer shows as a header badge / log modal.
  *
  * Config lives in userData/verify-config.json keyed by git root:
- *   { version: 1, projects: { [root]: { commands?: string[], autoRetry?: boolean } } }
- * `commands` omitted/null = auto-detect. `autoRetry` is OFF by default and the
+ *   { version: 1, projects: { [root]: { commands?: string[], autoRun?: boolean, autoRetry?: boolean } } }
+ * `commands` omitted/null = auto-detect. Configured commands run from the git
+ * root (the config is per repo); auto-detected ones run in the folder whose
+ * package.json they came from. `autoRun` (verify when a turn ends) is ON unless
+ * set to false. `autoRetry` is OFF by default and the
  * runner never loops: it only reports the result; the renderer caps any
  * manual/auto send-back at 1.
  */
 import type { IpcMain } from "electron";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   buildVerifySummary,
+  changedSinceSnapshot,
   detectVerifyCommands,
   extractErrorSummary,
   filterCodeFiles,
@@ -26,16 +30,22 @@ import {
   type VerifyTrigger,
 } from "../src/shared/verify-core";
 import { resolveGitRoot } from "./claude-projects";
-import { readChanges } from "./git-changes";
+import { parsePorcelain } from "./git-changes";
 
 type VerifyRunnerDeps = { dataDir: () => string };
 
-type StoredProjectConfig = { commands?: string[] | null; autoRetry?: boolean };
+type StoredProjectConfig = {
+  commands?: string[] | null;
+  autoRun?: boolean;
+  autoRetry?: boolean;
+};
 type StoredFile = { version: 1; projects: Record<string, StoredProjectConfig> };
 
 const MAX_OUTPUT_CHARS = 160_000;
 const MAX_LOG_TAIL_CHARS = 60_000;
 const VERIFY_TIMEOUT_MS = 240_000;
+/** Fingerprinting stops here; larger dirty sets fall back to "all dirty files". */
+const MAX_SNAPSHOT_FILES = 5_000;
 
 function capText(text: string, max: number): string {
   if (text.length <= max) return text;
@@ -59,19 +69,58 @@ async function readPackageJson(dir: string): Promise<{ pkg: unknown; exists: boo
   }
 }
 
-/** Package.json commands for a card's cwd (falls back to the repo root). */
+/**
+ * Package.json commands for a card's cwd (falls back to the repo root), with
+ * the folder they must run in: npm resolves scripts from the cwd's package.json.
+ */
 async function detectedCommandsFor(
   cwd: string,
   root: string | null
-): Promise<string[]> {
+): Promise<{ commands: string[]; dir: string }> {
   const local = await readPackageJson(cwd);
   const localCmds = local.exists ? detectVerifyCommands(local.pkg) : [];
-  if (localCmds.length) return localCmds;
+  if (localCmds.length) return { commands: localCmds, dir: cwd };
   if (root && keyFor(root) !== keyFor(cwd)) {
     const atRoot = await readPackageJson(root);
-    if (atRoot.exists) return detectVerifyCommands(atRoot.pkg);
+    if (atRoot.exists) return { commands: detectVerifyCommands(atRoot.pkg), dir: root };
   }
-  return localCmds;
+  return { commands: localCmds, dir: cwd };
+}
+
+/** Dirty paths (untracked files listed one by one, not as `dir/`). */
+function dirtyFiles(root: string): Promise<string[] | null> {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["-C", root, "status", "--porcelain=v1", "-z", "-uall"],
+      { windowsHide: true, maxBuffer: 32 * 1024 * 1024 },
+      (err, out) => {
+        if (err) return resolve(null);
+        const files = new Set<string>();
+        for (const r of parsePorcelain(String(out ?? ""))) {
+          files.add(r.path);
+          if (r.oldPath) files.add(r.oldPath);
+        }
+        resolve([...files].sort());
+      }
+    );
+  });
+}
+
+/** path → "mtime:size" ("gone" when deleted) for the dirty files. */
+async function fingerprint(root: string, files: string[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  await Promise.all(
+    files.map(async (f) => {
+      try {
+        const st = await stat(path.join(root, f));
+        out[f] = `${st.mtimeMs}:${st.size}`;
+      } catch {
+        out[f] = "gone";
+      }
+    })
+  );
+  return out;
 }
 
 function killTree(child: ChildProcess): void {
@@ -200,7 +249,7 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
     const root = (await resolveGitRoot(cwd)) || null;
     const key = keyFor(root || cwd);
     const stored = (await loadConfig()).projects[key] ?? {};
-    const detected = await detectedCommandsFor(cwd, root);
+    const detected = (await detectedCommandsFor(cwd, root)).commands;
     const configured = Array.isArray(stored.commands)
       ? normalizeVerifyCommands(stored.commands)
       : null;
@@ -213,6 +262,7 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
       configured,
       effective,
       source,
+      autoRun: stored.autoRun !== false,
       autoRetry: stored.autoRetry === true,
     };
   }
@@ -230,7 +280,12 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
     "verify:set-config",
     async (
       _e,
-      payload: { cwd?: string; commands?: string[] | null; autoRetry?: boolean }
+      payload: {
+        cwd?: string;
+        commands?: string[] | null;
+        autoRun?: boolean;
+        autoRetry?: boolean;
+      }
     ): Promise<VerifyConfigView | { error: string }> => {
       const cwd = typeof payload?.cwd === "string" ? payload.cwd.trim() : "";
       if (!cwd || !existsSync(cwd)) return { error: "not_found" };
@@ -242,6 +297,9 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
         const normalized = normalizeVerifyCommands(payload.commands);
         if (normalized === null) delete next.commands;
         else next.commands = normalized;
+      }
+      if (payload && typeof payload.autoRun === "boolean") {
+        next.autoRun = payload.autoRun;
       }
       if (payload && typeof payload.autoRetry === "boolean") {
         next.autoRetry = payload.autoRetry;
@@ -266,6 +324,26 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
     return run;
   };
 
+  /** cardId → dirty-file fingerprints taken when that card's turn started. */
+  const turnSnapshots = new Map<string, { root: string; files: Record<string, string> }>();
+
+  ipc.handle(
+    "verify:turn-start",
+    async (_e, payload: { cardId?: string; cwd?: string }): Promise<{ ok: true } | { error: string }> => {
+      const cardId = typeof payload?.cardId === "string" ? payload.cardId : "";
+      const cwd = typeof payload?.cwd === "string" ? payload.cwd.trim() : "";
+      if (!cardId) return { error: "missing" };
+      turnSnapshots.delete(cardId);
+      if (!cwd || !existsSync(cwd)) return { error: "not_found" };
+      const root = (await resolveGitRoot(cwd)) || null;
+      if (!root) return { error: "not_repo" };
+      const files = await dirtyFiles(root);
+      if (!files || files.length > MAX_SNAPSHOT_FILES) return { error: "too_many" };
+      turnSnapshots.set(cardId, { root: keyFor(root), files: await fingerprint(root, files) });
+      return { ok: true };
+    }
+  );
+
   ipc.handle(
     "verify:run",
     async (
@@ -273,7 +351,11 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
       payload: { cardId?: string; cwd?: string; trigger?: VerifyTrigger }
     ): Promise<VerifyRunResult> => {
       const cwd = typeof payload?.cwd === "string" ? payload.cwd.trim() : "";
+      const cardId = typeof payload?.cardId === "string" ? payload.cardId : "";
       const trigger: VerifyTrigger = payload?.trigger === "manual" ? "manual" : "auto";
+      // A turn snapshot is consumed by the run that ends that turn.
+      const snapshot = cardId ? turnSnapshots.get(cardId) : undefined;
+      if (cardId && trigger === "auto") turnSnapshots.delete(cardId);
       const at0 = Date.now();
       const base = { at: at0, trigger, cwd, commands: [] as VerifyCommandResult[], changedFiles: [] as string[], summary: "", logTail: "" };
       if (!cwd || !existsSync(cwd)) {
@@ -286,20 +368,29 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
       return enqueue(keyFor(root), async (): Promise<VerifyRunResult> => {
         const at = Date.now();
         try {
-          const changes = await readChanges(root);
-          const allChanged = changes.repo ? changes.files.map((f) => f.path) : [];
+          const stored =
+            (await loadConfig()).projects[keyFor(root)] ?? {};
+          if (trigger === "auto" && stored.autoRun === false) {
+            return { ...base, at, status: "skipped", reason: "auto_off", root };
+          }
+          const dirty = (await dirtyFiles(root)) ?? [];
+          // With a turn-start snapshot, only what this turn touched counts;
+          // older uncommitted edits do not re-trigger verify on every turn.
+          const allChanged =
+            snapshot && snapshot.root === keyFor(root)
+              ? changedSinceSnapshot(snapshot.files, await fingerprint(root, dirty))
+              : dirty;
           const codeChanged = filterCodeFiles(allChanged);
           // Auto runs only when code files changed (skip pure Q&A / docs-only turns).
           if (trigger === "auto" && codeChanged.length === 0) {
             return { ...base, at, status: "skipped", reason: "no_code_changes", root, changedFiles: allChanged };
           }
-          const stored =
-            (await loadConfig()).projects[keyFor(root)] ?? {};
           const detected = await detectedCommandsFor(cwd, root);
           const configured = Array.isArray(stored.commands)
             ? normalizeVerifyCommands(stored.commands)
             : null;
-          const commands = configured !== null ? configured : detected;
+          const commands = configured !== null ? configured : detected.commands;
+          const runDir = configured !== null ? root : detected.dir;
           if (!commands.length) {
             return {
               ...base,
@@ -313,7 +404,7 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
           const results: VerifyCommandResult[] = [];
           let failed: VerifyCommandResult | undefined;
           for (const command of commands) {
-            const r = await runShellCommand(command, cwd, VERIFY_TIMEOUT_MS);
+            const r = await runShellCommand(command, runDir, VERIFY_TIMEOUT_MS);
             results.push(r);
             if (r.exitCode !== 0 || r.timedOut) {
               failed = r;

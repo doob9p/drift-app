@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -147,4 +147,91 @@ describe("verify-runner IPC", () => {
     expect(notRepo.status).toBe("skipped");
     expect(notRepo.reason).toBe("not_repo");
   }, 15_000);
+});
+
+describe("verify-runner: review fixes", () => {
+  const git = (dir: string, ...args: string[]) =>
+    execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
+
+  it("runs root-detected scripts in the repo root when the card works in a subfolder", async () => {
+    const dir = tempDir();
+    const dataDir = tempDir();
+    initRepo(dir);
+    // check.js exists only at the root: running the script from the subfolder fails.
+    writeFileSync(path.join(dir, "check.js"), "process.exit(0);\n");
+    writeFileSync(
+      path.join(dir, "package.json"),
+      JSON.stringify({ scripts: { typecheck: "node check.js" } })
+    );
+    const sub = path.join(dir, "apps", "web");
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(path.join(sub, "package.json"), JSON.stringify({ scripts: { dev: "vite" } }));
+    writeFileSync(path.join(sub, "a.ts"), "export {};\n");
+    const { call } = setup(dataDir);
+    const r = await call("verify:run", { cwd: sub, trigger: "manual" });
+    expect(r.commands.map((c: any) => c.command)).toEqual(["npm run typecheck"]);
+    expect(r.status).toBe("passed");
+
+    // Configured commands are stored per repo, so they run from the repo root too.
+    await call("verify:set-config", { cwd: sub, commands: ["node check.js"] });
+    const configured = await call("verify:run", { cwd: sub, trigger: "manual" });
+    expect(configured.status).toBe("passed");
+  }, 30_000);
+
+  it("lets a project turn auto verify off while manual runs still work", async () => {
+    const dir = tempDir();
+    const dataDir = tempDir();
+    initRepo(dir);
+    writeFileSync(path.join(dir, "a.ts"), "export {};\n");
+    const node = JSON.stringify(process.execPath);
+    const { call } = setup(dataDir);
+    const view = await call("verify:get-config", { cwd: dir });
+    expect(view.autoRun).toBe(true);
+    const saved = await call("verify:set-config", {
+      cwd: dir,
+      commands: [`${node} -e "process.exit(0)"`],
+      autoRun: false,
+    });
+    expect(saved.autoRun).toBe(false);
+    const auto = await call("verify:run", { cwd: dir, trigger: "auto" });
+    expect(auto.status).toBe("skipped");
+    expect(auto.reason).toBe("auto_off");
+    const manual = await call("verify:run", { cwd: dir, trigger: "manual" });
+    expect(manual.status).toBe("passed");
+  }, 15_000);
+
+  it("auto verify only looks at files changed since the turn started", async () => {
+    const dir = tempDir();
+    const dataDir = tempDir();
+    initRepo(dir);
+    writeFileSync(path.join(dir, "old.ts"), "export const old = 1;\n");
+    git(dir, "add", "old.ts");
+    git(dir, "commit", "-q", "-m", "old");
+    // Left-over uncommitted code edit from before this turn.
+    writeFileSync(path.join(dir, "old.ts"), "export const old = 2;\n");
+    const node = JSON.stringify(process.execPath);
+    const { call } = setup(dataDir);
+    await call("verify:set-config", { cwd: dir, commands: [`${node} -e "process.exit(0)"`] });
+
+    // Q&A turn: nothing touched → skipped even though old.ts is dirty.
+    await call("verify:turn-start", { cardId: "c1", cwd: dir });
+    const qa = await call("verify:run", { cardId: "c1", cwd: dir, trigger: "auto" });
+    expect(qa.status).toBe("skipped");
+    expect(qa.reason).toBe("no_code_changes");
+
+    // Turn that creates a file inside a new folder → runs, lists that file only.
+    await call("verify:turn-start", { cardId: "c1", cwd: dir });
+    mkdirSync(path.join(dir, "src", "newfeature"), { recursive: true });
+    writeFileSync(path.join(dir, "src", "newfeature", "x.ts"), "export {};\n");
+    const created = await call("verify:run", { cardId: "c1", cwd: dir, trigger: "auto" });
+    expect(created.status).toBe("passed");
+    expect(created.changedFiles).toEqual(["src/newfeature/x.ts"]);
+
+    // Turn that edits the already-dirty file again → runs.
+    await call("verify:turn-start", { cardId: "c1", cwd: dir });
+    writeFileSync(path.join(dir, "old.ts"), "export const old = 3333;\n");
+    const edited = await call("verify:run", { cardId: "c1", cwd: dir, trigger: "auto" });
+    expect(edited.status).toBe("passed");
+    expect(edited.changedFiles).toEqual(["old.ts"]);
+  }, 30_000);
 });

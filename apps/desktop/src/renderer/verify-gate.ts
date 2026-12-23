@@ -17,6 +17,7 @@ export type VerifyGateDeps = {
   setVerifyConfig: (input: {
     cwd: string;
     commands: string[] | null;
+    autoRun: boolean;
     autoRetry: boolean;
   }) => Promise<VerifyConfigView | { error: string }>;
   runVerify: (input: {
@@ -125,6 +126,12 @@ export function createVerifyGate(deps: VerifyGateDeps): VerifyGate {
     const card = deps.findCard(cardId);
     if (!card || card.kind !== "claude") return null;
     if (running.has(cardId)) return null;
+    if (trigger === "auto") {
+      // Auto verify turned off for this project: no badge flash, keep the last result.
+      const cfg = await deps.getVerifyConfig(card.cwd);
+      if (!("error" in cfg) && !cfg.autoRun) return null;
+      if (running.has(cardId)) return null;
+    }
     running.add(cardId);
     deps.setVerify(cardId, { status: "verifying", at: Date.now(), trigger });
     refreshModal(cardId);

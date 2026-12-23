@@ -5,7 +5,7 @@
 
 export type VerifyTrigger = "auto" | "manual";
 export type VerifyStatus = "passed" | "failed" | "error" | "skipped";
-export type VerifySkipReason = "not_repo" | "no_code_changes" | "no_commands";
+export type VerifySkipReason = "not_repo" | "no_code_changes" | "no_commands" | "auto_off";
 export type VerifyConfigSource = "config" | "auto" | "none";
 
 export type VerifyCommandResult = {
@@ -40,6 +40,8 @@ export type VerifyConfigView = {
   configured: string[] | null;
   effective: string[];
   source: VerifyConfigSource;
+  /** Verify automatically when a Claude turn ends (default on). */
+  autoRun: boolean;
   autoRetry: boolean;
 };
 
@@ -139,6 +141,24 @@ export function isCodeFile(filePath: string): boolean {
 
 export function filterCodeFiles(files: string[]): string[] {
   return files.filter(isCodeFile);
+}
+
+/**
+ * Dirty files whose fingerprint (mtime/size or "gone") differs between the
+ * turn-start snapshot and now: new, edited again, or no longer dirty.
+ */
+export function changedSinceSnapshot(
+  before: Record<string, string>,
+  after: Record<string, string>
+): string[] {
+  const out = new Set<string>();
+  for (const [file, fp] of Object.entries(after)) {
+    if (before[file] !== fp) out.add(file);
+  }
+  for (const file of Object.keys(before)) {
+    if (!(file in after)) out.add(file);
+  }
+  return [...out].sort();
 }
 
 export function hasCodeChanges(files: string[]): boolean {

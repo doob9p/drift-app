@@ -21,6 +21,7 @@ export type VerifyModalOpts = {
   loadConfig: () => Promise<VerifyConfigView | { error: string }>;
   saveConfig: (input: {
     commands: string[] | null;
+    autoRun: boolean;
     autoRetry: boolean;
   }) => Promise<VerifyConfigView | { error: string }>;
   onRerun: () => void;
@@ -86,6 +87,10 @@ export function openVerifyModal(opts: VerifyModalOpts): VerifyModalHandle {
         )}"></textarea>
         <div class="verify-detected" data-detected></div>
         <label class="verify-autoretry">
+          <input type="checkbox" data-autorun />
+          <span>${escapeHtml(t("verify.autoRun"))}</span>
+        </label>
+        <label class="verify-autoretry">
           <input type="checkbox" data-autoretry />
           <span>${escapeHtml(t("verify.autoRetry"))}</span>
         </label>
@@ -116,6 +121,7 @@ export function openVerifyModal(opts: VerifyModalOpts): VerifyModalHandle {
   const closeBtn = q<HTMLButtonElement>("[data-close]");
   const commandsEl = q<HTMLTextAreaElement>(".verify-commands");
   const detectedEl = q<HTMLElement>("[data-detected]");
+  const autoRunEl = q<HTMLInputElement>("[data-autorun]");
   const autoRetryEl = q<HTMLInputElement>("[data-autoretry]");
   const configStatusEl = q<HTMLElement>("[data-config-status]");
   const saveBtn = q<HTMLButtonElement>("[data-save]");
@@ -139,6 +145,7 @@ export function openVerifyModal(opts: VerifyModalOpts): VerifyModalHandle {
     detectedEl.textContent = config.detected.length
       ? t("verify.detected", { commands: config.detected.join(" · ") })
       : t("verify.noneDetected");
+    autoRunEl.checked = config.autoRun;
     autoRetryEl.checked = config.autoRetry;
   };
 
@@ -238,6 +245,7 @@ export function openVerifyModal(opts: VerifyModalOpts): VerifyModalHandle {
         .filter(Boolean);
       const saved = await opts.saveConfig({
         commands: lines.length ? lines : null,
+        autoRun: autoRunEl.checked,
         autoRetry: autoRetryEl.checked,
       });
       configBusy = false;
@@ -259,6 +267,7 @@ export function openVerifyModal(opts: VerifyModalOpts): VerifyModalHandle {
       saveBtn.disabled = true;
       const saved = await opts.saveConfig({
         commands: null,
+        autoRun: autoRunEl.checked,
         autoRetry: autoRetryEl.checked,
       });
       configBusy = false;

@@ -7350,6 +7350,16 @@ api.onClaudeHook((payload) => {
   const prevCard = board.findCard(payload.cardId);
   const prevStatus = prevCard?.kind === "claude" ? prevCard.agentStatus : undefined;
   board.setClaudeAgentStatus(payload.cardId, payload.status);
+  // A new turn starts: remember which files were already dirty so the verify
+  // gate only reacts to what this turn changes.
+  if (
+    payload.status === "running" &&
+    prevStatus !== "running" &&
+    prevStatus !== "waiting" &&
+    prevCard?.kind === "claude"
+  ) {
+    void api.verify.turnStart({ cardId: payload.cardId, cwd: prevCard.cwd });
+  }
   // Local verify gate: only after a real working turn finishes (done).
   if (
     payload.status === "done" &&

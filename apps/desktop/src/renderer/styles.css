@@ -14223,7 +14223,7 @@ button.git-session:hover {
   color: var(--text);
   cursor: pointer;
 }
-.subagent-check input { margin-top: 0.15rem; }
+.subagent-check input { width: auto; flex: none; padding: 0; margin: 0.15rem 0 0; }
 .subagent-check-text {
   display: grid;
   gap: 0.15rem;
@@ -14344,6 +14344,7 @@ button.git-session:hover {
   color: var(--text-2);
   cursor: pointer;
 }
+.verify-autoretry input { width: auto; flex: none; padding: 0; margin: 0; }
 .verify-config-actions {
   display: flex;
   align-items: center;
