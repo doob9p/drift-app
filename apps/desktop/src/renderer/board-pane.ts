@@ -46,6 +46,7 @@ import type {
   ClaudeEffortLevel,
   ClaudePermissionMode,
   ClaudeUsageSnapshot,
+  ClaudeVerifyInfo,
   FlowCard,
   FlowCardRunStatus,
   FlowCardStepState,
@@ -76,6 +77,7 @@ import {
   type PdfViewer,
 } from "./pdf-view.js";
 import { diffPdfs } from "./pdf-diff.js";
+import { SUBAGENT_ROLE_PRESETS } from "../shared/subagent-core.js";
 
 /** Extensible overflow actions on each terminal card (⋯ menu). */
 export type TerminalOverflowAction =
@@ -85,7 +87,7 @@ export type TerminalOverflowAction =
   | "fit-cwd";
 
 /** Overflow actions on Claude cards. */
-export type ClaudeOverflowAction = "worktree";
+export type ClaudeOverflowAction = "worktree" | "verify";
 
 /** 수신함 지시서 끌어 놓기용 dataTransfer 형식 (값 = 지시서 id) */
 export const INBOX_DND_TYPE = "application/x-drift-inbox";
@@ -180,6 +182,12 @@ export type BoardPaneHandlers = {
   onClaudeInsertText?: (cardId: string, text: string) => void;
   /** 넘기기 아이콘을 다른 Claude 카드(cardId)나 빈 보드(world x/y)에 놓음 */
   onClaudeHandoff?: (sourceCardId: string, target: HandoffTarget) => void;
+  /** "+ 서브" button — open the sub-agent sheet for this Claude card. */
+  onClaudeOpenSubagent?: (cardId: string) => void;
+  /** Child sub-agent card: "결과 부모로 보내기". */
+  onClaudeReturnToParent?: (cardId: string) => void;
+  /** Local verify badge clicked. */
+  onClaudeVerifyAction?: (cardId: string, action: "open") => void;
   /** PDF bytes for a PDF card (main process reads the file). */
   readPdf?: (path: string) => Promise<{ data: Uint8Array } | { error: string }>;
   /** Absolute path of a dropped file (Electron webUtils). */
@@ -446,12 +454,52 @@ export type BoardPane = {
     h?: number;
     minimized?: boolean;
     z?: number;
+    /** Restored / spawned sub-agent fields and last verify result. */
+    meta?: Partial<
+      Pick<
+        ClaudeCard,
+        | "sourceCardId"
+        | "parentCardId"
+        | "childCardIds"
+        | "subagentRole"
+        | "subagentRoleLabel"
+        | "subagentTask"
+        | "subagentReturnedAt"
+        | "subagentWorktree"
+        | "subagentBranch"
+        | "verify"
+      >
+    >;
   }) => ClaudeCard;
   updateClaude: (
     cardId: string,
     patch: Partial<
-      Pick<ClaudeCard, "tabId" | "title" | "cwd" | "sessionId" | "agentStatus">
+      Pick<
+        ClaudeCard,
+        | "tabId"
+        | "title"
+        | "cwd"
+        | "sessionId"
+        | "agentStatus"
+        | "parentCardId"
+        | "childCardIds"
+        | "subagentRole"
+        | "subagentRoleLabel"
+        | "subagentTask"
+        | "subagentReturnedAt"
+        | "subagentWorktree"
+        | "subagentBranch"
+        | "verify"
+      >
     >
+  ) => void;
+  /** Local verify gate badge / last result (null clears). */
+  setClaudeVerify: (cardId: string, verify: ClaudeVerifyInfo | null) => void;
+  /** Link a "+ 서브" child to its parent (badge, connecting line, strip). */
+  linkSubagent: (
+    childCardId: string,
+    parentCardId: string,
+    opts?: { spawn?: boolean }
   ) => void;
   setClaudeAgentStatus: (cardId: string, status: ClaudeAgentStatus) => void;
   /** Next-step suggestions under a Claude card (empty hides the strip). */
@@ -996,6 +1044,7 @@ export function createBoardPane(
   let cards: BoardCard[] = [];
   let focus: BoardFocus = null;
   let zCounter = 1;
+  let boardSelf: BoardPane | null = null;
   const cardEls = new Map<string, HTMLElement>();
   /** Web card id → Claude web control hooks (permission, overlay, cursor). */
   const webAiHooks = new Map<
@@ -3967,6 +4016,8 @@ export function createBoardPane(
   function syncClaudeChromeUi(card: ClaudeCard): void {
     const el = cardEls.get(card.id);
     if (!el) return;
+    syncClaudeSubagentChrome(card);
+    syncClaudeVerifyUi(card);
     const modeLabel = el.querySelector(
       "[data-claude-mode-label]"
     ) as HTMLElement | null;
@@ -4234,6 +4285,10 @@ export function createBoardPane(
       <button type="button" class="board-overflow-item" role="menuitem" data-action="worktree">
         <span class="board-overflow-ico" aria-hidden="true">${icons.gitBranch(14)}</span>
         <span class="board-overflow-label">${t("claude.worktree")}</span>
+      </button>
+      <button type="button" class="board-overflow-item" role="menuitem" data-action="verify">
+        <span class="board-overflow-ico" aria-hidden="true">${icons.checkCircle(14)}</span>
+        <span class="board-overflow-label">${t("verify.menuRun")}</span>
       </button>`;
     document.body.append(menu);
     overflowMenuEl = menu;
@@ -4360,6 +4415,208 @@ export function createBoardPane(
     host.append(x);
   }
 
+  function claudeSubagentChildren(parentId: string): ClaudeCard[] {
+    return cards.filter(
+      (c): c is ClaudeCard => c.kind === "claude" && c.parentCardId === parentId
+    );
+  }
+
+  function registerChildCardId(parentId: string, childId: string): void {
+    const parent = cards.find(
+      (c): c is ClaudeCard => c.kind === "claude" && c.id === parentId
+    );
+    if (!parent) return;
+    const set = new Set(parent.childCardIds ?? []);
+    set.add(childId);
+    parent.childCardIds = [...set];
+  }
+
+  function unregisterChildCardId(parentId: string, childId: string): void {
+    const parent = cards.find(
+      (c): c is ClaudeCard => c.kind === "claude" && c.id === parentId
+    );
+    if (!parent?.childCardIds) return;
+    const next = parent.childCardIds.filter((id) => id !== childId);
+    if (next.length) parent.childCardIds = next;
+    else delete parent.childCardIds;
+  }
+
+  /** Closing a sub-agent (or its parent) drops the stale link on the other side. */
+  function pruneSubagentLinksAfterRemoval(removeIds: string[]): void {
+    const gone = new Set(removeIds);
+    let touched = false;
+    for (const c of cards) {
+      if (c.kind !== "claude") continue;
+      if (c.parentCardId && gone.has(c.parentCardId)) {
+        delete c.parentCardId;
+        if (c.sourceCardId && gone.has(c.sourceCardId)) delete c.sourceCardId;
+        syncClaudeSubagentChrome(c);
+        touched = true;
+      }
+      if (c.childCardIds?.some((id) => gone.has(id))) {
+        const next = c.childCardIds.filter((id) => !gone.has(id));
+        if (next.length) c.childCardIds = next;
+        else delete c.childCardIds;
+        touched = true;
+      }
+    }
+    if (touched) {
+      syncAllSubagentStrips();
+      updateLinks();
+    }
+  }
+
+  function claudeSubagentRoleText(card: ClaudeCard): string {
+    const custom = card.subagentRoleLabel?.trim();
+    if (card.subagentRole && card.subagentRole !== "custom") {
+      const preset = SUBAGENT_ROLE_PRESETS.find((p) => p.id === card.subagentRole);
+      if (preset) {
+        const translated = t(preset.labelKey);
+        return translated === preset.labelKey ? preset.label : translated;
+      }
+    }
+    return custom || t("subagent.role.custom");
+  }
+
+  function claudeSubagentStatusKey(card: ClaudeCard): string {
+    if (card.subagentReturnedAt) return "returned";
+    const s = card.agentStatus || "idle";
+    return s === "running" || s === "waiting" || s === "done" || s === "error"
+      ? s
+      : "idle";
+  }
+
+  function syncClaudeSubagentStrip(parent: ClaudeCard): void {
+    const el = cardEls.get(parent.id);
+    const strip = el?.querySelector(
+      "[data-claude-subagents]"
+    ) as HTMLElement | null;
+    if (!strip) return;
+    const kids = claudeSubagentChildren(parent.id);
+    if (!kids.length) {
+      strip.classList.add("is-hidden");
+      strip.replaceChildren();
+      return;
+    }
+    strip.classList.remove("is-hidden");
+    strip.replaceChildren();
+    let cost = 0;
+    for (const k of kids) {
+      const c = k.usage?.costUsd;
+      if (typeof c === "number" && Number.isFinite(c)) cost += c;
+    }
+    const label = document.createElement("span");
+    label.className = "claude-subagents-label";
+    const base = t("subagent.stripLabel", { n: String(kids.length) });
+    label.textContent = cost > 0 ? `${base} · ${formatUsd(cost)}` : base;
+    strip.append(label);
+    const list = document.createElement("span");
+    list.className = "claude-subagents-list";
+    for (const child of kids) {
+      const statusKey = claudeSubagentStatusKey(child);
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className =
+        "claude-subagent-chip" + (child.minimized ? " is-minimized" : "");
+      chip.dataset.subId = child.id;
+      chip.dataset.status = statusKey;
+      chip.title = `${claudeSubagentRoleText(child)} · ${child.title}${
+        child.subagentWorktree ? `\n${child.subagentWorktree}` : ""
+      }`;
+      const role = document.createElement("span");
+      role.className = "claude-subagent-role";
+      role.textContent = claudeSubagentRoleText(child);
+      const name = document.createElement("span");
+      name.className = "claude-subagent-title";
+      name.textContent = child.title;
+      const state = document.createElement("span");
+      state.className = "claude-subagent-state";
+      state.textContent = t(`subagent.status.${statusKey}`);
+      chip.append(role, name, state);
+      list.append(chip);
+    }
+    strip.append(list);
+    const allMin = kids.every((k) => k.minimized);
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "claude-subagents-toggle";
+    toggle.dataset.subCollapse = "1";
+    toggle.textContent = allMin ? t("subagent.expand") : t("subagent.collapse");
+    toggle.title = toggle.textContent;
+    strip.append(toggle);
+  }
+
+  function syncAllSubagentStrips(): void {
+    for (const c of cards) {
+      if (c.kind === "claude") syncClaudeSubagentStrip(c);
+    }
+  }
+
+  function syncClaudeSubagentChrome(card: ClaudeCard): void {
+    const el = cardEls.get(card.id);
+    if (!el) return;
+    const roleBadge = el.querySelector(
+      "[data-claude-sub-role]"
+    ) as HTMLElement | null;
+    if (roleBadge) {
+      const isChild = Boolean(card.parentCardId);
+      roleBadge.classList.toggle("is-hidden", !isChild);
+      roleBadge.textContent = isChild
+        ? t("subagent.badge", { role: claudeSubagentRoleText(card) })
+        : "";
+      roleBadge.title = isChild ? card.title : "";
+    }
+    const ret = el.querySelector(
+      "[data-claude-return]"
+    ) as HTMLButtonElement | null;
+    if (ret) {
+      const isChild = Boolean(card.parentCardId);
+      ret.classList.toggle("is-hidden", !isChild);
+      ret.textContent = card.subagentReturnedAt
+        ? t("subagent.returnLabelAgain")
+        : t("subagent.returnLabel");
+      ret.title = ret.textContent;
+    }
+  }
+
+  function syncClaudeVerifyUi(card: ClaudeCard): void {
+    const el = cardEls.get(card.id);
+    if (!el) return;
+    const badge = el.querySelector(
+      "[data-claude-verify]"
+    ) as HTMLButtonElement | null;
+    if (!badge) return;
+    const v = card.verify;
+    if (!v) {
+      badge.classList.add("is-hidden");
+      badge.dataset.status = "";
+      badge.replaceChildren();
+      badge.removeAttribute("title");
+      return;
+    }
+    badge.classList.remove("is-hidden");
+    badge.dataset.status = v.status;
+    const label =
+      v.status === "verifying"
+        ? t("verify.status.verifying")
+        : v.status === "passed"
+          ? t("verify.status.passed")
+          : v.status === "failed"
+            ? t("verify.status.failed")
+            : v.status === "error"
+              ? t("verify.status.error")
+              : "";
+    badge.innerHTML =
+      v.status === "verifying"
+        ? `<span class="claude-verify-spin" aria-hidden="true">${icons.loading(11)}</span><span>${label}</span>`
+        : `<span class="claude-verify-dot" aria-hidden="true"></span><span>${label}</span>`;
+    const tip = [v.summary || v.message || "", t("verify.badgeTip")]
+      .filter(Boolean)
+      .join(" · ");
+    badge.title = tip;
+    badge.setAttribute("aria-label", `${label} · ${t("verify.badgeTip")}`);
+  }
+
   function buildClaudeCard(card: ClaudeCard): HTMLElement {
     const el = document.createElement("article");
     el.className = "board-card board-card-claude";
@@ -4370,9 +4627,11 @@ export function createBoardPane(
       <header class="board-card-head">
         <span class="board-card-ico board-card-ico-claude" aria-hidden="true">${icons.bot(13)}</span>
         <span class="board-card-title"></span>
+        <span class="claude-sub-role is-hidden" data-claude-sub-role></span>
         <span class="board-card-git" data-claude-git></span>
         <button type="button" class="claude-conflict-chip is-hidden" data-claude-conflict aria-haspopup="menu">${icons.alert(11)}<span data-claude-conflict-count></span></button>
         <span class="claude-usage" data-claude-usage role="button" aria-haspopup="dialog" aria-live="polite"></span>
+        <button type="button" class="claude-verify-badge is-hidden" data-claude-verify data-status=""></button>
         <span class="board-card-status is-hidden" data-claude-status data-status="idle"></span>
         <div class="board-card-actions">
           <button type="button" class="icon ghost board-card-more" data-i18n-title="board.menu.more" title="${t("board.menu.more")}" aria-label="${t("board.menu.more")}" aria-haspopup="menu">${icons.more(13)}</button>
@@ -4380,6 +4639,7 @@ export function createBoardPane(
           <button type="button" class="icon ghost board-card-close" data-i18n-title="board.close" title="Close">×</button>
         </div>
       </header>
+      <div class="claude-subagents is-hidden" data-claude-subagents></div>
       <div class="board-card-body">
         <div class="board-term-host" data-term-host></div>
         <div class="claude-chrome" data-claude-chrome>
@@ -4394,6 +4654,8 @@ export function createBoardPane(
             <span class="mode-caret" aria-hidden="true">${icons.chevronDown(12)}</span>
           </button>
           <div class="claude-next" data-claude-next></div>
+          <button type="button" class="claude-chrome-chip claude-subagent-btn" data-claude-subagent title="${t("subagent.addTitle")}">${t("subagent.add")}</button>
+          <button type="button" class="claude-chrome-chip claude-return-btn is-hidden" data-claude-return>${t("subagent.returnLabel")}</button>
           <input type="file" class="claude-file-input" data-claude-file-input multiple hidden />
           <button type="button" class="icon ghost claude-attach-btn" data-claude-attach data-i18n-title="claude.attach" title="${t("claude.attach")}" aria-label="${t("claude.attach")}">${icons.attach(15)}</button>
           <button type="button" class="icon ghost claude-attach-btn board-card-handoff" data-claude-handoff draggable="true" data-i18n-title="board.handoff" title="${t("board.handoff")}" aria-label="${t("board.handoff")}">${icons.paperPlane(15)}</button>
@@ -4449,6 +4711,68 @@ export function createBoardPane(
     const handoffBtn = el.querySelector(
       "[data-claude-handoff]"
     ) as HTMLButtonElement;
+    // "+ 서브" sub-agent sheet trigger.
+    const subagentBtn = el.querySelector(
+      "[data-claude-subagent]"
+    ) as HTMLButtonElement;
+    subagentBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    subagentBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
+      handlers.onClaudeOpenSubagent?.(card.id);
+    });
+
+    // Child sub-agent: "결과 부모로 보내기".
+    const returnBtn = el.querySelector(
+      "[data-claude-return]"
+    ) as HTMLButtonElement;
+    returnBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    returnBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      handlers.onClaudeReturnToParent?.(card.id);
+    });
+
+    // Local verify badge → log viewer.
+    const verifyBadge = el.querySelector(
+      "[data-claude-verify]"
+    ) as HTMLButtonElement;
+    verifyBadge.addEventListener("pointerdown", (e) => e.stopPropagation());
+    verifyBadge.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      handlers.onClaudeVerifyAction?.(card.id, "open");
+    });
+
+    // Parent card's compact child strip: chip focuses the child, toggle collapses/expands all.
+    const stripEl = el.querySelector(
+      "[data-claude-subagents]"
+    ) as HTMLElement;
+    stripEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    stripEl.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const target = e.target as HTMLElement;
+      if (target.closest("[data-sub-collapse]")) {
+        const kids = claudeSubagentChildren(card.id);
+        if (!kids.length) return;
+        const allMin = kids.every((k) => k.minimized);
+        for (const k of kids) boardSelf?.setMinimized(k.id, !allMin);
+        syncAllSubagentStrips();
+        return;
+      }
+      const chip = target.closest("[data-sub-id]") as HTMLElement | null;
+      const id = chip?.dataset.subId;
+      if (!id) return;
+      const child = cards.find(
+        (c): c is ClaudeCard => c.kind === "claude" && c.id === id
+      );
+      if (!child) return;
+      if (child.minimized) boardSelf?.setMinimized(child.id, false);
+      focusCard(child.id);
+    });
+
     handoffBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     handoffBtn.addEventListener("click", (e) => {
       e.preventDefault();
@@ -7236,6 +7560,7 @@ export function createBoardPane(
       syncClaudeStatusBadge(card);
       syncClaudeUsageUi(card);
       syncClaudeChromeUi(card);
+      syncClaudeSubagentStrip(card);
     }
     if (card.kind === "flow") syncFlowCardUi(card);
     if (card.kind === "flowInspect") syncFlowInspectUi(card);
@@ -8196,6 +8521,7 @@ export function createBoardPane(
       h,
       minimized,
       z,
+      meta,
     }) {
       let card = cards.find(
         (c): c is ClaudeCard =>
@@ -8205,6 +8531,7 @@ export function createBoardPane(
       if (!card) {
         const origin = cascadeOrigin(TERM_W, TERM_H);
         card = {
+          ...(meta ?? {}),
           id: cardId || uid("claude"),
           kind: "claude",
           tabId,
@@ -8220,15 +8547,25 @@ export function createBoardPane(
           h: h ?? TERM_H,
           z: z ?? nextZ(),
         };
+        if (meta?.childCardIds?.length) {
+          card.childCardIds = [...new Set(meta.childCardIds)];
+        }
         clampCardInWorld(card);
         cards = [...cards, card];
+        if (card.parentCardId) registerChildCardId(card.parentCardId, card.id);
         mountCard(card);
+        if (card.parentCardId || card.childCardIds?.length) {
+          syncAllSubagentStrips();
+          updateLinks();
+        }
       } else {
         card.tabId = tabId;
         card.title = title;
         card.cwd = cwd;
         card.sessionId = sessionId;
         if (agentStatus) card.agentStatus = agentStatus;
+        if (meta) Object.assign(card, meta);
+        if (meta?.parentCardId) registerChildCardId(meta.parentCardId, card.id);
         const el = cardEls.get(card.id);
         if (el) {
           el.dataset.tabId = tabId;
@@ -8236,6 +8573,8 @@ export function createBoardPane(
           if (titleEl) titleEl.textContent = title;
           if (titleEl) (titleEl as HTMLElement).title = cwd;
           syncClaudeStatusBadge(card);
+          syncClaudeChromeUi(card);
+          syncClaudeSubagentStrip(card);
         }
         markMinimapDirty();
       }
@@ -8255,7 +8594,14 @@ export function createBoardPane(
         (c): c is ClaudeCard => c.kind === "claude" && c.id === cardId
       );
       if (!card) return;
+      const prevParent = card.parentCardId;
       Object.assign(card, patch);
+      if (patch.parentCardId !== undefined && patch.parentCardId !== prevParent) {
+        if (prevParent) unregisterChildCardId(prevParent, card.id);
+        if (patch.parentCardId) registerChildCardId(patch.parentCardId, card.id);
+        syncAllSubagentStrips();
+        updateLinks();
+      }
       const el = cardEls.get(card.id);
       if (el) {
         if (patch.tabId) el.dataset.tabId = patch.tabId;
@@ -8268,8 +8614,35 @@ export function createBoardPane(
           if (titleEl) titleEl.title = patch.cwd;
         }
         if (patch.agentStatus) syncClaudeStatusBadge(card);
+        if (
+          "verify" in patch ||
+          "subagentRoleLabel" in patch ||
+          "subagentRole" in patch ||
+          "subagentReturnedAt" in patch ||
+          "subagentWorktree" in patch ||
+          "parentCardId" in patch
+        ) {
+          syncClaudeChromeUi(card);
+        }
+      }
+      if (
+        "subagentReturnedAt" in patch ||
+        "subagentTask" in patch ||
+        "parentCardId" in patch
+      ) {
+        syncAllSubagentStrips();
       }
       markMinimapDirty();
+      schedulePersist();
+    },
+    setClaudeVerify(cardId, verify) {
+      const card = cards.find(
+        (c): c is ClaudeCard => c.kind === "claude" && c.id === cardId
+      );
+      if (!card) return;
+      if (verify) card.verify = verify;
+      else delete card.verify;
+      syncClaudeVerifyUi(card);
       schedulePersist();
     },
     setClaudeGit(cardId, marks) {
@@ -8301,6 +8674,7 @@ export function createBoardPane(
       const prev = card.agentStatus;
       card.agentStatus = status;
       syncClaudeStatusBadge(card);
+      syncAllSubagentStrips();
       cardEls.get(card.id)?.classList.toggle("is-working", status === "running");
       // Needs the user (finished / failed / asking) while they were elsewhere
       // → glow until the card is focused. A focused card counts as unseen too
@@ -8343,6 +8717,7 @@ export function createBoardPane(
       }
       syncClaudeUsageUi(card);
       syncClaudeChromeUi(card);
+      syncAllSubagentStrips();
       if (usage.fiveHour || usage.sevenDay) schedulePersist();
     },
     setClaudePermissionMode(cardId, mode) {
@@ -8440,6 +8815,7 @@ export function createBoardPane(
           )
       );
       for (const id of removeIds) removeCardEl(id);
+      pruneSubagentLinksAfterRemoval(removeIds);
       // Closing the focused terminal clears selection — do not auto-pick
       // another card (that would keep the Files "This computer" pane open).
       if (focus && focus.tabId === tabId) {
@@ -8577,6 +8953,23 @@ export function createBoardPane(
       layoutCard(child);
       if (opts?.spawn) playSpawn(child);
       updateLinks();
+      schedulePersist();
+    },
+    linkSubagent(childCardId, parentCardId, opts) {
+      const child = cards.find(
+        (c): c is ClaudeCard => c.kind === "claude" && c.id === childCardId
+      );
+      const parent = cards.find(
+        (c): c is ClaudeCard => c.kind === "claude" && c.id === parentCardId
+      );
+      if (!child || !parent || child.id === parent.id) return;
+      child.sourceCardId = parentCardId;
+      child.parentCardId = parentCardId;
+      registerChildCardId(parentCardId, childCardId);
+      layoutCard(child);
+      if (opts?.spawn) playSpawn(child);
+      updateLinks();
+      syncAllSubagentStrips();
       schedulePersist();
     },
     freeSpotBeside(cardId, w = TERM_W, h = TERM_H) {
@@ -9248,11 +9641,14 @@ export function createBoardPane(
         cards: cards.map((c) => {
           if (c.kind === "claude") {
             const status = c.agentStatus || "idle";
-            return {
+            const copy: ClaudeCard = {
               ...c,
               agentStatus:
                 status === "running" || status === "waiting" ? "idle" : status,
             };
+            // A verify spinner is session-only; don't restore "verifying" forever.
+            if (copy.verify?.status === "verifying") delete copy.verify;
+            return copy;
           }
           return { ...c };
         }),
@@ -9342,6 +9738,7 @@ export function createBoardPane(
       }
       layoutCard(card);
       markMinimapDirty();
+      syncAllSubagentStrips();
       schedulePersist();
     },
     findCard(cardId) {
@@ -9435,6 +9832,7 @@ export function createBoardPane(
       }
       cards = cards.filter((c) => !removeIds.includes(c.id));
       for (const id of removeIds) removeCardEl(id);
+      pruneSubagentLinksAfterRemoval(removeIds);
       if (removeIds.some((id) => selectedIds.has(id))) {
         setSelection(new Set([...selectedIds].filter((id) => !removeIds.includes(id))));
       }
@@ -9486,5 +9884,6 @@ export function createBoardPane(
   syncEmpty();
   syncViewLockUi();
   applyCamera();
+  boardSelf = api;
   return api;
 }

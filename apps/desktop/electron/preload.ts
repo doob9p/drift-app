@@ -1004,6 +1004,8 @@ export type DesktopApi = {
   potomon: PotomonBridge;
   inbox: InboxBridge;
   handoff: HandoffBridge;
+  subagent: SubagentBridge;
+  verify: VerifyBridge;
   permissions: {
     status: () => Promise<PermissionStatus>;
     request: (kind: "screen" | "accessibility") => Promise<PermissionStatus>;
@@ -1017,6 +1019,43 @@ export type HandoffBridge = {
   save: (input: { sourceCardId: string; brief: string }) => Promise<{ ok: true; path: string; dir: string } | { error: string }>;
   /** 기존 카드 입력칸에 붙여넣고 Enter */
   deliver: (input: { targetCardId: string; text: string }) => Promise<{ ok: true } | { error: string }>;
+};
+
+// "+ 서브" (electron/subagent-ipc.ts 와 짝)
+export type SubagentBridge = {
+  /** 부모 세션 대화 기록의 꼬리 (토큰 없이 로컬로 정리) */
+  parentContext: (
+    cardId: string
+  ) => Promise<{ ok: true; brief: string } | { error: string }>;
+  /** 자식 세션 요약 + git diff --stat */
+  childSummary: (input: { cardId: string; includeDiff?: boolean }) => Promise<
+    { ok: true; summary: string; diffStat: string } | { error: string }
+  >;
+};
+
+// 로컬 검증 게이트 (electron/verify-runner.ts 와 짝)
+export type VerifyBridge = {
+  getConfig: (input: { cwd: string }) => Promise<
+    import("../src/shared/verify-core").VerifyConfigView | { error: string }
+  >;
+  setConfig: (input: {
+    cwd: string;
+    commands?: string[] | null;
+    autoRun?: boolean;
+    autoRetry?: boolean;
+  }) => Promise<
+    import("../src/shared/verify-core").VerifyConfigView | { error: string }
+  >;
+  /** A Claude turn started: remember which files were already dirty. */
+  turnStart: (input: {
+    cardId: string;
+    cwd: string;
+  }) => Promise<{ ok: true } | { error: string }>;
+  run: (input: {
+    cardId?: string;
+    cwd: string;
+    trigger?: "auto" | "manual";
+  }) => Promise<import("../src/shared/verify-core").VerifyRunResult>;
 };
 
 // 수신함 (electron/inbox/service.ts 와 짝). 상태는 onEvent("state") 로 통째로 온다.
@@ -1558,6 +1597,18 @@ const api: DesktopApi = {
     draft: (sourceCardId) => ipcRenderer.invoke("handoff:draft", sourceCardId),
     save: (input) => ipcRenderer.invoke("handoff:save", input),
     deliver: (input) => ipcRenderer.invoke("handoff:deliver", input),
+  },
+  subagent: {
+    parentContext: (cardId) =>
+      ipcRenderer.invoke("subagent:parent-context", cardId),
+    childSummary: (input) =>
+      ipcRenderer.invoke("subagent:child-summary", input),
+  },
+  verify: {
+    getConfig: (input) => ipcRenderer.invoke("verify:get-config", input),
+    setConfig: (input) => ipcRenderer.invoke("verify:set-config", input),
+    turnStart: (input) => ipcRenderer.invoke("verify:turn-start", input),
+    run: (input) => ipcRenderer.invoke("verify:run", input),
   },
   permissions: {
     status: () => ipcRenderer.invoke("permissions:status"),
