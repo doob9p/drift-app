@@ -28,10 +28,32 @@ export type FlowStep = {
   timeoutMs?: number;
 };
 
+/** Colors a flow tag can take; the renderer maps each to a chip style. */
+export const FLOW_TAG_COLORS = [
+  "gray",
+  "blue",
+  "green",
+  "teal",
+  "orange",
+  "red",
+  "purple",
+  "pink",
+] as const;
+export type FlowTagColor = (typeof FLOW_TAG_COLORS)[number];
+
+/** A label the user makes once and puts on any number of flows. */
+export type FlowTag = {
+  id: string;
+  name: string;
+  color: FlowTagColor;
+};
+
 export type FlowDef = {
   id: string;
   name: string;
   steps: FlowStep[];
+  /** Ids of the FlowTags on this flow, in the order they were added. */
+  tags?: string[];
   /** Optional sidebar folder name (same idea as SSH host folders). */
   folder?: string;
   /**

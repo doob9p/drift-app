@@ -91,7 +91,8 @@ import { createFlowEditor } from "./flow-editor.js";
 import { createMcpPane } from "./claude-mcp-pane.js";
 import { createPipelinePanel } from "./pipeline-panel.js";
 import { installXtermImeFixes } from "./xterm-ime.js";
-import type { FlowDef, FlowEvent } from "@drift/core";
+import type { FlowDef, FlowEvent, FlowTag } from "@drift/core";
+import { openTagManager, openTagPicker, tagChipsHtml, type FlowTagApi } from "./flow-tags.js";
 
 declare global {
   interface Window {
@@ -535,6 +536,14 @@ app.innerHTML = `
               <button
                 type="button"
                 class="icon ghost section-label-btn"
+                id="btn-manage-flow-tags"
+                data-i18n-title="flowTag.manage"
+                title="Manage tags"
+                aria-label="Manage tags"
+              >${icons.tag(14)}</button>
+              <button
+                type="button"
+                class="icon ghost section-label-btn"
                 id="btn-add-flow-folder"
                 data-i18n-title="sidebar.addFolder"
                 title="New folder"
@@ -550,7 +559,9 @@ app.innerHTML = `
               >${icons.foldVertical(14)}</button>
             </div>
           </div>
+          <div class="flow-tag-filter hidden" id="flow-tag-filter" role="group" data-i18n-aria-label="flowTag.filter" aria-label="Filter by tag"></div>
           <div class="flow-list-empty" id="flow-list-empty" data-i18n="sidebar.flowsEmpty">No saved flows yet</div>
+          <div class="flow-list-empty hidden" id="flow-list-nomatch"></div>
           <ul class="flow-list" id="flow-list"></ul>
         </section>
 
@@ -1118,6 +1129,8 @@ const els = {
   journalListEmpty: document.getElementById("journal-list-empty")!,
   flowList: document.getElementById("flow-list")!,
   flowListEmpty: document.getElementById("flow-list-empty")!,
+  flowListNoMatch: document.getElementById("flow-list-nomatch")!,
+  flowTagFilter: document.getElementById("flow-tag-filter")!,
   stripCrew: document.getElementById("strip-crew") as HTMLElement,
   stripCpu: document.getElementById("strip-cpu")!,
   stripCpuLabel: document.getElementById("strip-cpu-label")!,
@@ -3256,6 +3269,12 @@ function flowStepsToCardStates(flow: FlowDef): FlowCardStepState[] {
   }));
 }
 
+const flowTagApi: FlowTagApi = {
+  list: () => api.listFlowTags(),
+  save: (input) => api.saveFlowTag(input),
+  remove: (id) => api.deleteFlowTag(id),
+};
+
 const flowEditor = createFlowEditor(document.body, {
   listFlows: () => api.listFlows(),
   upsertFlow: (input) => api.upsertFlow(input),
@@ -3282,6 +3301,8 @@ const flowEditor = createFlowEditor(document.body, {
   },
   listSessions: () => api.getSessions(),
   pickDirectory: () => api.pickDirectory({}),
+  tagApi: flowTagApi,
+  onManageTags: openFlowTagManager,
 });
 
 function openFlowEditorAndPlace(flowId?: string): void {
@@ -3314,6 +3335,71 @@ function openFlowEditorAndPlace(flowId?: string): void {
 }
 
 let sidebarFlows: FlowDef[] = [];
+let sidebarFlowTags: FlowTag[] = [];
+const FLOW_TAG_FILTER_KEY = "drift.flowTagFilter";
+/** Tag id the flow list is narrowed to, or null for every flow. */
+let flowTagFilter: string | null = (() => {
+  try {
+    return localStorage.getItem(FLOW_TAG_FILTER_KEY) || null;
+  } catch {
+    return null;
+  }
+})();
+
+function setFlowTagFilter(id: string | null): void {
+  flowTagFilter = id;
+  try {
+    if (id) localStorage.setItem(FLOW_TAG_FILTER_KEY, id);
+    else localStorage.removeItem(FLOW_TAG_FILTER_KEY);
+  } catch {
+    /* 저장소 없음 */
+  }
+  renderFlowList();
+}
+
+function flowTagsById(): Map<string, FlowTag> {
+  return new Map(sidebarFlowTags.map((tag) => [tag.id, tag]));
+}
+
+function openFlowTagManager(): void {
+  openTagManager({
+    api: flowTagApi,
+    usage: (id) => sidebarFlows.filter((f) => f.tags?.includes(id)).length,
+    onChanged: () => void refreshFlowList(),
+  });
+}
+
+function openFlowTagPicker(flowId: string, anchor: HTMLElement): void {
+  const flow = sidebarFlows.find((f) => f.id === flowId);
+  if (!flow) return;
+  openTagPicker({
+    anchor,
+    api: flowTagApi,
+    selected: flow.tags ?? [],
+    onChange: async (ids) => {
+      const saved = await api.setFlowTags({ flowId, tags: ids });
+      if (saved) sidebarFlows = sidebarFlows.map((f) => (f.id === flowId ? saved : f));
+      sidebarFlowTags = await api.listFlowTags();
+      renderFlowList();
+    },
+    onManage: openFlowTagManager,
+  });
+}
+
+function renderFlowTagFilter(): void {
+  const bar = els.flowTagFilter;
+  if (flowTagFilter && !sidebarFlowTags.some((tag) => tag.id === flowTagFilter)) flowTagFilter = null;
+  bar.classList.toggle("hidden", sidebarFlowTags.length === 0);
+  if (!sidebarFlowTags.length) {
+    bar.innerHTML = "";
+    return;
+  }
+  const chip = (id: string, label: string, color?: string) => {
+    const on = (flowTagFilter ?? "") === id;
+    return `<button type="button" class="flow-tag-filter-chip${on ? " is-on" : ""}" data-tag-filter="${escapeHtml(id)}" aria-pressed="${on}"${color ? ` data-tag-color="${escapeHtml(color)}"` : ""}>${escapeHtml(label)}</button>`;
+  };
+  bar.innerHTML = [chip("", t("flowTag.all")), ...sidebarFlowTags.map((tag) => chip(tag.id, tag.name, tag.color))].join("");
+}
 
 const FLOW_FOLDERS_KEY = "drift.flowFolders";
 const FLOW_FOLDERS_COLLAPSED_KEY = "drift.flowFoldersCollapsed";
@@ -3457,10 +3543,15 @@ function createFlowListItem(flow: FlowDef): HTMLLIElement {
   li.className = `flow-list-item${onBoard ? " is-on-board" : ""}`;
   li.draggable = true;
   li.dataset.flowId = flow.id;
+  const chips = tagChipsHtml(flow.tags, flowTagsById());
   li.innerHTML = `
     <button type="button" class="flow-list-main" data-flow-open="${escapeHtml(flow.id)}">
-      <span class="flow-list-title">${escapeHtml(flow.name || t("flow.untitled"))}</span>
+      <span class="flow-list-line">
+        <span class="flow-list-title">${escapeHtml(flow.name || t("flow.untitled"))}</span>
+        ${chips ? `<span class="flow-list-tags">${chips}</span>` : ""}
+      </span>
     </button>
+    <button type="button" class="flow-list-edit icon" data-flow-tags="${escapeHtml(flow.id)}" title="${escapeHtml(t("flowTag.pick"))}" aria-label="${escapeHtml(t("flowTag.pick"))}">${icons.tag(13)}</button>
     <button type="button" class="flow-list-edit icon" data-flow-edit="${escapeHtml(flow.id)}" title="${escapeHtml(t("flow.edit"))}" aria-label="${escapeHtml(t("flow.edit"))}">${icons.pencil(13)}</button>
     <button type="button" class="flow-list-del icon" data-flow-del="${escapeHtml(flow.id)}" title="${escapeHtml(t("flow.delete"))}" aria-label="${escapeHtml(t("flow.delete"))}">${icons.trash(13)}</button>
   `;
@@ -3774,14 +3865,25 @@ async function deleteFlowFolder(name: string): Promise<void> {
 
 function renderFlowList(): void {
   els.flowList.innerHTML = "";
-  const folders = mergedFlowFolderNames(sidebarFlows);
-  const empty = sidebarFlows.length === 0 && folders.length === 0;
+  renderFlowTagFilter();
+  const allFolders = mergedFlowFolderNames(sidebarFlows);
+  const empty = sidebarFlows.length === 0 && allFolders.length === 0;
   els.flowListEmpty.classList.toggle("hidden", !empty);
+
+  const filter = flowTagFilter;
+  const shown = filter ? sidebarFlows.filter((f) => f.tags?.includes(filter)) : sidebarFlows;
+  // While filtering, folders with no matching flow are left out.
+  const folders = filter
+    ? allFolders.filter((name) => shown.some((f) => folderKey(f.folder ?? "") === folderKey(name)))
+    : allFolders;
+  const noMatch = Boolean(filter) && shown.length === 0 && sidebarFlows.length > 0;
+  els.flowListNoMatch.textContent = noMatch ? t("flowTag.noMatch") : "";
+  els.flowListNoMatch.classList.toggle("hidden", !noMatch);
 
   const byFolder = new Map<string, FlowDef[]>();
   for (const name of folders) byFolder.set(folderKey(name), []);
   const ungrouped: FlowDef[] = [];
-  for (const flow of sidebarFlows) {
+  for (const flow of shown) {
     const name = normalizeFolderName(flow.folder ?? "");
     if (!name) {
       ungrouped.push(flow);
@@ -3818,9 +3920,10 @@ function renderFlowList(): void {
 
 async function refreshFlowList(): Promise<void> {
   try {
-    sidebarFlows = await api.listFlows();
+    [sidebarFlows, sidebarFlowTags] = await Promise.all([api.listFlows(), api.listFlowTags()]);
   } catch {
     sidebarFlows = [];
+    sidebarFlowTags = [];
   }
   renderFlowList();
 }
@@ -7725,6 +7828,12 @@ document.getElementById("btn-new-flow")!.onclick = () => {
   openFlowEditorAndPlace();
 };
 els.flowList.addEventListener("click", (e) => {
+  const tagBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-flow-tags]");
+  if (tagBtn?.dataset.flowTags) {
+    e.preventDefault();
+    openFlowTagPicker(tagBtn.dataset.flowTags, tagBtn);
+    return;
+  }
   const del = (e.target as HTMLElement).closest(
     "[data-flow-del]"
   ) as HTMLElement | null;
@@ -7772,6 +7881,13 @@ document.getElementById("btn-add-folder")!.onclick = () => {
 document.getElementById("btn-add-flow-folder")!.onclick = () => {
   void createFlowFolder();
 };
+document.getElementById("btn-manage-flow-tags")!.onclick = () => openFlowTagManager();
+els.flowTagFilter.addEventListener("click", (e) => {
+  const chip = (e.target as HTMLElement).closest<HTMLElement>("[data-tag-filter]");
+  if (!chip) return;
+  const id = chip.dataset.tagFilter || null;
+  setFlowTagFilter(id === flowTagFilter ? null : id);
+});
 document.getElementById("btn-refresh-sessions")!.onclick = () => {
   void importSshHostsFromConfig();
 };

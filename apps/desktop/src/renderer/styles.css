@@ -6787,7 +6787,7 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 
 .flow-list-item {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 28px 28px;
+  grid-template-columns: minmax(0, 1fr) 28px 28px 28px;
   align-items: stretch;
   border-radius: 9px;
 }
@@ -6861,7 +6861,270 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 }
 
 .session-folder-list .flow-list-item {
-  grid-template-columns: minmax(0, 1fr) 28px 28px;
+  grid-template-columns: minmax(0, 1fr) 28px 28px 28px;
+}
+
+/* ── Flow tags ─────────────────────────────────────────── */
+.ftag {
+  --tag-fg: #aeb4bf;
+  --tag-bg: rgba(174, 180, 191, 0.14);
+  display: inline-flex;
+  align-items: center;
+  max-width: 7.5rem;
+  padding: 0 0.36rem;
+  border-radius: 5px;
+  background: var(--tag-bg);
+  color: var(--tag-fg);
+  font-size: 0.64rem;
+  font-weight: 600;
+  line-height: 1.05rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: none;
+}
+[data-tag-color="blue"] { --tag-fg: #8fbcf0; --tag-bg: rgba(79, 143, 202, 0.2); }
+[data-tag-color="green"] { --tag-fg: #7fd3a0; --tag-bg: rgba(61, 191, 122, 0.16); }
+[data-tag-color="teal"] { --tag-fg: #6fd0cf; --tag-bg: rgba(56, 178, 172, 0.16); }
+[data-tag-color="orange"] { --tag-fg: #f0b070; --tag-bg: rgba(230, 140, 60, 0.17); }
+[data-tag-color="red"] { --tag-fg: #f09aa3; --tag-bg: rgba(217, 120, 132, 0.17); }
+[data-tag-color="purple"] { --tag-fg: #c3a6f2; --tag-bg: rgba(150, 110, 230, 0.2); }
+[data-tag-color="pink"] { --tag-fg: #f2a2d0; --tag-bg: rgba(220, 100, 170, 0.17); }
+[data-tag-color="gray"] { --tag-fg: #aeb4bf; --tag-bg: rgba(174, 180, 191, 0.14); }
+
+.flow-list-line {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.flow-list-line .flow-list-title {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.flow-list-tags {
+  display: inline-flex;
+  gap: 0.22rem;
+  min-width: 0;
+  overflow: hidden;
+  flex: 0 1 auto;
+}
+
+.flow-tag-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.28rem;
+  padding: 0 0.6rem 0.5rem;
+}
+.flow-tag-filter.hidden {
+  display: none;
+}
+.flow-tag-filter-chip {
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--text-2);
+  border-radius: 999px;
+  padding: 0.12rem 0.55rem;
+  font-size: 0.7rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.flow-tag-filter-chip:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.flow-tag-filter-chip.is-on {
+  color: var(--tag-fg, var(--text));
+  background: var(--tag-bg, var(--accent-soft));
+  border-color: transparent;
+}
+
+.ftag-pop {
+  position: fixed;
+  z-index: 96;
+  width: 220px;
+  padding: 0.4rem;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--elevated);
+  box-shadow: var(--shadow);
+  display: grid;
+  gap: 0.3rem;
+}
+.ftag-pop-q {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 0.78rem;
+}
+.ftag-pop-q:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.ftag-pop-list {
+  display: grid;
+  gap: 1px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.ftag-pop-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  padding: 0.3rem 0.4rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 0.76rem;
+  text-align: left;
+  cursor: pointer;
+}
+.ftag-pop-row:hover,
+.ftag-pop-row:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+}
+.ftag-pop-row .ftag {
+  max-width: 100%;
+  font-size: 0.7rem;
+}
+.ftag-pop-check {
+  width: 14px;
+  display: inline-flex;
+  justify-content: center;
+  color: var(--accent);
+  flex: none;
+}
+.ftag-pop-create .ftag-pop-check {
+  color: var(--text-2);
+}
+.ftag-pop-empty {
+  margin: 0;
+  padding: 0.4rem;
+  color: var(--text-2);
+  font-size: 0.74rem;
+}
+.ftag-pop-manage {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.4rem;
+  border: 0;
+  border-top: 1px solid var(--line-strong);
+  border-radius: 0 0 7px 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+.ftag-pop-manage:hover {
+  color: var(--text);
+}
+
+.ftag-mgr {
+  width: min(380px, calc(100vw - 2rem));
+}
+.ftag-mgr-list {
+  display: grid;
+  gap: 0.2rem;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.ftag-mgr-line {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.ftag-mgr-name {
+  flex: 1;
+  min-width: 0;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.82rem;
+}
+.ftag-mgr-name:hover {
+  border-color: var(--line-strong);
+}
+.ftag-mgr-name:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--panel);
+}
+.ftag-mgr-uses {
+  min-width: 1rem;
+  color: var(--text-2);
+  font-size: 0.72rem;
+  text-align: right;
+}
+.ftag-mgr-del:hover {
+  color: var(--danger);
+}
+.ftag-swatch {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  background: var(--tag-fg);
+  cursor: pointer;
+}
+.ftag-swatch.is-on {
+  border-color: var(--text);
+}
+.ftag-mgr-palette {
+  display: flex;
+  gap: 0.35rem;
+  padding: 0.3rem 0 0.4rem 1.6rem;
+}
+.ftag-mgr-add {
+  display: flex;
+  gap: 0.35rem;
+}
+.ftag-mgr-add .fs-dialog-input {
+  flex: 1;
+  min-width: 0;
+}
+.ftag-mgr-add button {
+  padding: 0.42rem 0.75rem;
+  border-radius: 8px;
+  font-size: 0.78rem;
+}
+
+.flow-editor-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.flow-editor-tags-label {
+  color: var(--text-2);
+  font-size: 0.78rem;
+  margin-right: 0.25rem;
+}
+.flow-editor-tag-list {
+  display: contents;
+}
+.flow-editor-tag-list .ftag {
+  font-size: 0.72rem;
+  line-height: 1.25rem;
+}
+.flow-editor-tag-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 6px;
+  font-size: 0.74rem;
 }
 
 .meeting-list {

@@ -17,6 +17,7 @@ type Api = Pick<
   DesktopApi,
   | "readGitChanges"
   | "stageGitPaths"
+  | "discardGitPaths"
   | "commitGitStaged"
   | "suggestGitMessage"
   | "searchFiles"
@@ -206,12 +207,18 @@ export function mountGitChanges(deps: {
     const tip = escapeHtml(t(side === "staged" ? "gc.unstage" : "gc.stage"));
     const openTip = escapeHtml(t("git.detail.open"));
     const dir = showDir ? dirName(f.path) : "";
+    const discardTip = escapeHtml(t("gc.discard"));
+    const discard =
+      side === "unstaged"
+        ? `<button type="button" class="icon ghost" data-act="discard" title="${discardTip}" aria-label="${discardTip}">${icons.undo(13)}</button>`
+        : "";
     return `
       <div class="gc-file gc-s-${escapeHtml(sd.status)}${isOpen ? " is-open" : ""}" style="--gc-depth:${depth}" data-path="${escapeHtml(f.path)}" data-side="${side}" title="${escapeHtml(f.oldPath ? `${f.oldPath} → ${f.path}` : f.path)}">
         <span class="gc-ico">${fileIconSvg(baseName(f.path), 14)}</span>
         <span class="gc-nm"><span class="gc-base">${escapeHtml(baseName(f.path))}</span>${dir ? `<span class="gc-dir">${escapeHtml(dir)}</span>` : ""}</span>
         <span class="gc-acts">
           ${sd.status === "D" ? "" : `<button type="button" class="icon ghost" data-act="open-file" title="${openTip}" aria-label="${openTip}">${icons.externalLink(12)}</button>`}
+          ${discard}
           <button type="button" class="icon ghost" data-act="${act}" title="${tip}" aria-label="${tip}">${icon}</button>
         </span>
         <span class="gc-st gc-${escapeHtml(sd.status)}">${escapeHtml(sd.status)}</span>
@@ -253,12 +260,17 @@ export function mountGitChanges(deps: {
       const key = `${side}:${d.path}`;
       const off = collapsed.has(key);
       const tip = escapeHtml(t(side === "staged" ? "gc.unstage" : "gc.stage"));
+      const discardTip = escapeHtml(t("gc.discard"));
+      const discard =
+        side === "unstaged"
+          ? `<button type="button" class="icon ghost" data-act="discard-dir" title="${discardTip}" aria-label="${discardTip}">${icons.undo(13)}</button>`
+          : "";
       rows.push(`
         <div class="gc-dirrow" style="--gc-depth:${depth}" data-dir="${escapeHtml(d.path)}" data-side="${side}">
           <span class="gc-chev${off ? " is-off" : ""}">${icons.chevronDown(11)}</span>
           <span class="gc-ico">${folderIconSvg(baseName(d.path), !off, 14)}</span>
           <span class="gc-nm"><span class="gc-base">${escapeHtml(d.name)}</span></span>
-          <span class="gc-acts"><button type="button" class="icon ghost" data-act="${side === "staged" ? "unstage-dir" : "stage-dir"}" title="${tip}" aria-label="${tip}">${side === "staged" ? icons.minus(13) : icons.plus(13)}</button></span>
+          <span class="gc-acts">${discard}<button type="button" class="icon ghost" data-act="${side === "staged" ? "unstage-dir" : "stage-dir"}" title="${tip}" aria-label="${tip}">${side === "staged" ? icons.minus(13) : icons.plus(13)}</button></span>
         </div>`);
       if (!off) rows.push(treeRows(d, side, depth + 1));
     }
@@ -272,6 +284,11 @@ export function mountGitChanges(deps: {
     const bulkIcon = side === "staged" ? icons.minus(13) : icons.plus(13);
     const tip = escapeHtml(t(side === "staged" ? "gc.unstageAll" : "gc.stageAll"));
     const off = collapsed.has(side);
+    const discardTip = escapeHtml(t("gc.discardAll"));
+    const discard =
+      side === "unstaged"
+        ? `<button type="button" class="icon ghost" data-act="discard-all" title="${discardTip}" aria-label="${discardTip}">${icons.undo(13)}</button>`
+        : "";
     const body = off
       ? ""
       : view$ === "tree"
@@ -281,7 +298,7 @@ export function mountGitChanges(deps: {
       <div class="gc-grp" data-group="${side}">
         <span class="gc-chev${off ? " is-off" : ""}">${icons.chevronDown(11)}</span>
         <span class="gc-gt">${escapeHtml(t(side === "staged" ? "gc.staged" : "gc.unstaged"))}</span>
-        <span class="gc-acts"><button type="button" class="icon ghost" data-act="${bulk}" title="${tip}" aria-label="${tip}">${bulkIcon}</button></span>
+        <span class="gc-acts">${discard}<button type="button" class="icon ghost" data-act="${bulk}" title="${tip}" aria-label="${tip}">${bulkIcon}</button></span>
         <span class="gc-badge">${list.length}</span>
       </div>${body}`;
   }
@@ -475,6 +492,24 @@ export function mountGitChanges(deps: {
         const prefix = dirRow.dataset.dir + "/";
         const paths = files().filter((f) => f[side] && f.path.startsWith(prefix)).map((f) => f.path);
         if (paths.length) void run(() => api.stageGitPaths({ repo: root, paths, unstage: act === "unstage-dir" }));
+      }
+      else if (act === "discard-dir" && dirRow) {
+        const prefix = dirRow.dataset.dir + "/";
+        const paths = unstaged().filter((f) => f.path.startsWith(prefix)).map((f) => f.path);
+        const name = baseName(dirRow.dataset.dir ?? "");
+        if (paths.length && window.confirm(t("gc.discardDirAsk", { n: String(paths.length), name })))
+          void run(() => api.discardGitPaths({ repo: root, paths }));
+      }
+      else if (act === "discard" && path) {
+        const f = files().find((x) => x.path === path);
+        const name = baseName(path.replace(/\/$/, ""));
+        const ask = f?.unstaged?.status === "U" ? "gc.discardDeleteAsk" : "gc.discardAsk";
+        if (window.confirm(t(ask, { name }))) void run(() => api.discardGitPaths({ repo: root, paths: [path] }));
+      }
+      else if (act === "discard-all") {
+        const paths = unstaged().map((f) => f.path);
+        if (paths.length && window.confirm(t("gc.discardAllAsk", { n: String(paths.length) })))
+          void run(() => api.discardGitPaths({ repo: root, paths }));
       }
       else if (act === "commit") void commit();
       else if (act === "cf-current" && path) void run(() => api.resolveGitConflictFile({ repo: root, path, side: "current" }));

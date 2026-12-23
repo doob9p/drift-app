@@ -1,6 +1,48 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { newId, type FlowDef, type FlowStep } from "@drift/core";
+import {
+  FLOW_TAG_COLORS,
+  newId,
+  type FlowDef,
+  type FlowStep,
+  type FlowTag,
+  type FlowTagColor,
+} from "@drift/core";
+
+const TAG_NAME_MAX = 32;
+
+function tagNameKey(name: string): string {
+  return name.trim().toLocaleLowerCase();
+}
+
+export function normalizeTagName(raw: unknown): string {
+  return typeof raw === "string" ? raw.trim().replace(/\s+/g, " ").slice(0, TAG_NAME_MAX) : "";
+}
+
+function normalizeTagColor(raw: unknown): FlowTagColor {
+  return (FLOW_TAG_COLORS as readonly string[]).includes(raw as string)
+    ? (raw as FlowTagColor)
+    : "gray";
+}
+
+function normalizeTag(raw: unknown): FlowTag | null {
+  if (!raw || typeof raw !== "object") return null;
+  const t = raw as Record<string, unknown>;
+  const name = normalizeTagName(t.name);
+  if (!name) return null;
+  const id = typeof t.id === "string" && t.id ? t.id : newId();
+  return { id, name, color: normalizeTagColor(t.color) };
+}
+
+/** Unique tag ids, in order; drops anything that is not a non-empty string. */
+function normalizeTagIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const v of raw) {
+    if (typeof v === "string" && v && !out.includes(v)) out.push(v);
+  }
+  return out;
+}
 
 function normalizeStep(raw: unknown): FlowStep | null {
   if (!raw || typeof raw !== "object") return null;
@@ -74,10 +116,12 @@ function normalizeFlow(raw: unknown): FlowDef | null {
     typeof f.projectDir === "string" && f.projectDir.trim()
       ? f.projectDir.trim()
       : undefined;
+  const tags = normalizeTagIds(f.tags);
   return {
     id,
     name,
     steps,
+    ...(tags.length ? { tags } : {}),
     ...(folder ? { folder } : {}),
     ...(projectDir ? { projectDir } : {}),
     createdAt: typeof f.createdAt === "string" ? f.createdAt : now,
@@ -88,32 +132,57 @@ function normalizeFlow(raw: unknown): FlowDef | null {
 export function createFlowsStore(getDir: () => string) {
   const filePath = () => path.join(getDir(), "flows.json");
 
-  async function loadAll(): Promise<FlowDef[]> {
+  type FileData = { flows: FlowDef[]; tags: FlowTag[] };
+
+  async function loadFile(): Promise<FileData> {
     try {
       const raw = await readFile(filePath(), "utf8");
       const parsed = JSON.parse(raw) as unknown;
+      const obj =
+        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as { flows?: unknown; tags?: unknown })
+          : null;
       const list = Array.isArray(parsed)
         ? parsed
-        : parsed &&
-            typeof parsed === "object" &&
-            Array.isArray((parsed as { flows?: unknown }).flows)
-          ? (parsed as { flows: unknown[] }).flows
+        : Array.isArray(obj?.flows)
+          ? (obj!.flows as unknown[])
           : [];
-      return list
-        .map(normalizeFlow)
-        .filter((f): f is FlowDef => Boolean(f));
+      const seen = new Set<string>();
+      const tags: FlowTag[] = [];
+      for (const t of Array.isArray(obj?.tags) ? (obj!.tags as unknown[]) : []) {
+        const tag = normalizeTag(t);
+        if (!tag || seen.has(tag.id)) continue;
+        seen.add(tag.id);
+        tags.push(tag);
+      }
+      return {
+        flows: list
+          .map(normalizeFlow)
+          .filter((f): f is FlowDef => Boolean(f)),
+        tags,
+      };
     } catch {
-      return [];
+      return { flows: [], tags: [] };
     }
   }
 
-  async function saveAll(flows: FlowDef[]): Promise<void> {
+  async function saveFile(data: FileData): Promise<void> {
     await mkdir(getDir(), { recursive: true });
     await writeFile(
       filePath(),
-      JSON.stringify({ flows }, null, 2),
+      JSON.stringify({ flows: data.flows, tags: data.tags }, null, 2),
       "utf8"
     );
+  }
+
+  async function loadAll(): Promise<FlowDef[]> {
+    return (await loadFile()).flows;
+  }
+
+  /** Replace the flows and keep the saved tags as they are. */
+  async function saveAll(flows: FlowDef[]): Promise<void> {
+    const { tags } = await loadFile();
+    await saveFile({ flows, tags });
   }
 
   return {
@@ -130,6 +199,8 @@ export function createFlowsStore(getDir: () => string) {
       folder?: string | null;
       /** Pass to set/clear; omit to keep the existing project dir. */
       projectDir?: string | null;
+      /** Pass to replace the flow's tag ids; omit to keep them. */
+      tags?: string[] | null;
     }): Promise<FlowDef> {
       const all = await loadAll();
       const now = new Date().toISOString();
@@ -150,12 +221,14 @@ export function createFlowsStore(getDir: () => string) {
             ? input.projectDir.trim()
             : undefined;
       }
+      const tags = "tags" in input ? normalizeTagIds(input.tags) : (existing?.tags ?? []);
       const flow: FlowDef = {
         id: existing?.id ?? input.id ?? newId(),
         name: input.name.trim() || "Untitled flow",
         steps: input.steps
           .map(normalizeStep)
           .filter((s): s is FlowStep => Boolean(s)),
+        ...(tags.length ? { tags } : {}),
         ...(folder ? { folder } : {}),
         ...(projectDir ? { projectDir } : {}),
         createdAt: existing?.createdAt ?? now,
@@ -166,6 +239,62 @@ export function createFlowsStore(getDir: () => string) {
         : [...all, flow];
       await saveAll(next);
       return flow;
+    },
+    async listTags(): Promise<FlowTag[]> {
+      return (await loadFile()).tags;
+    },
+    /** Create (no id) or rename / recolor a tag. Names are unique, ignoring case. */
+    async saveTag(input: {
+      id?: string;
+      name: string;
+      color?: string;
+    }): Promise<FlowTag | { error: "name_required" | "name_taken" | "not_found" }> {
+      const data = await loadFile();
+      const name = normalizeTagName(input.name);
+      if (!name) return { error: "name_required" };
+      const existing = input.id ? data.tags.find((t) => t.id === input.id) : undefined;
+      if (input.id && !existing) return { error: "not_found" };
+      const clash = data.tags.find(
+        (t) => t.id !== existing?.id && tagNameKey(t.name) === tagNameKey(name)
+      );
+      if (clash) return { error: "name_taken" };
+      const tag: FlowTag = {
+        id: existing?.id ?? newId(),
+        name,
+        color: input.color === undefined && existing ? existing.color : normalizeTagColor(input.color),
+      };
+      data.tags = existing
+        ? data.tags.map((t) => (t.id === tag.id ? tag : t))
+        : [...data.tags, tag];
+      await saveFile(data);
+      return tag;
+    },
+    /** Delete a tag and take it off every flow that had it. */
+    async deleteTag(id: string): Promise<boolean> {
+      const data = await loadFile();
+      if (!data.tags.some((t) => t.id === id)) return false;
+      data.tags = data.tags.filter((t) => t.id !== id);
+      data.flows = data.flows.map((f) => {
+        if (!f.tags?.includes(id)) return f;
+        const { tags, ...rest } = f;
+        const left = tags!.filter((x) => x !== id);
+        return left.length ? { ...rest, tags: left } : rest;
+      });
+      await saveFile(data);
+      return true;
+    },
+    /** Set one flow's tags without touching its name or steps. Unknown tag ids are dropped. */
+    async setFlowTags(flowId: string, tagIds: unknown): Promise<FlowDef | null> {
+      const data = await loadFile();
+      const flow = data.flows.find((f) => f.id === flowId);
+      if (!flow) return null;
+      const known = new Set(data.tags.map((t) => t.id));
+      const tags = normalizeTagIds(tagIds).filter((id) => known.has(id));
+      const { tags: _old, ...rest } = flow;
+      const next: FlowDef = { ...rest, ...(tags.length ? { tags } : {}) };
+      data.flows = data.flows.map((f) => (f.id === flowId ? next : f));
+      await saveFile(data);
+      return next;
     },
     async remove(id: string): Promise<boolean> {
       const all = await loadAll();

@@ -150,6 +150,7 @@ import {
   resolveConflictWithAI,
   safePaths,
   stagePaths,
+  discardPaths,
   unstagePaths,
 } from "./git-changes";
 import { findCommitSession, readCommit, readFileDiff } from "./git-commit";
@@ -2619,6 +2620,11 @@ function registerIpc(): void {
     if (!str(p?.repo) || !paths) return { error: "Missing file" };
     return p?.unstage === true ? unstagePaths(str(p?.repo), paths) : stagePaths(str(p?.repo), paths);
   });
+  ipcMain.handle("git:discard", async (_e, p?: { repo?: unknown; paths?: unknown }) => {
+    const paths = safePaths(p?.paths);
+    if (!str(p?.repo) || !paths) return { error: "Missing file" };
+    return discardPaths(str(p?.repo), paths);
+  });
   ipcMain.handle("git:commit-staged", async (_e, p?: { repo?: unknown; message?: unknown }) => {
     if (!str(p?.repo) || !commitMessageOk(p?.message)) return { error: "Message is required" };
     return commitStaged(str(p?.repo), p.message);
@@ -2916,8 +2922,29 @@ function registerIpc(): void {
         name: string;
         steps: FlowStep[];
         folder?: string | null;
+        tags?: string[] | null;
       }
     ) => flowsStore.upsert(input)
+  );
+  ipcMain.handle("flows:tags", async () => flowsStore.listTags());
+  ipcMain.handle(
+    "flows:tag-save",
+    async (_e, p?: { id?: unknown; name?: unknown; color?: unknown }) =>
+      flowsStore.saveTag({
+        id: typeof p?.id === "string" && p.id ? p.id : undefined,
+        name: typeof p?.name === "string" ? p.name : "",
+        color: typeof p?.color === "string" ? p.color : undefined,
+      })
+  );
+  ipcMain.handle("flows:tag-delete", async (_e, id: unknown) => ({
+    ok: typeof id === "string" && id ? await flowsStore.deleteTag(id) : false,
+  }));
+  ipcMain.handle(
+    "flows:set-tags",
+    async (_e, p?: { flowId?: unknown; tags?: unknown }) =>
+      typeof p?.flowId === "string" && p.flowId
+        ? flowsStore.setFlowTags(p.flowId, p.tags)
+        : null
   );
   ipcMain.handle(
     "flows:export-text",

@@ -141,6 +141,10 @@ export type DesktopApi = {
     paths: string[];
     unstage?: boolean;
   }) => Promise<{ ok: true } | { error: string }>;
+  discardGitPaths: (input: {
+    repo: string;
+    paths: string[];
+  }) => Promise<{ ok: true } | { error: string }>;
   commitGitStaged: (input: {
     repo: string;
     message: string;
@@ -404,8 +408,17 @@ export type DesktopApi = {
     name: string;
     steps: FlowStep[];
     folder?: string | null;
+    tags?: string[] | null;
   }) => Promise<FlowDef>;
   deleteFlow: (id: string) => Promise<{ ok: boolean }>;
+  listFlowTags: () => Promise<import("@drift/core").FlowTag[]>;
+  saveFlowTag: (input: {
+    id?: string;
+    name: string;
+    color?: string;
+  }) => Promise<import("@drift/core").FlowTag | { error: "name_required" | "name_taken" | "not_found" }>;
+  deleteFlowTag: (id: string) => Promise<{ ok: boolean }>;
+  setFlowTags: (input: { flowId: string; tags: string[] }) => Promise<FlowDef | null>;
   exportFlowText: (
     ref: string | { name: string; steps: FlowStep[] }
   ) => Promise<string | null>;
@@ -1120,6 +1133,7 @@ const api: DesktopApi = {
   findGitCommitSession: (input) => ipcRenderer.invoke("git:commit-session", input),
   readGitChanges: (input) => ipcRenderer.invoke("git:changes", input),
   stageGitPaths: (input) => ipcRenderer.invoke("git:stage", input),
+  discardGitPaths: (input) => ipcRenderer.invoke("git:discard", input),
   commitGitStaged: (input) => ipcRenderer.invoke("git:commit-staged", input),
   readGitChangeDiff: (input) => ipcRenderer.invoke("git:change-diff", input),
   suggestGitMessage: (input) => ipcRenderer.invoke("git:suggest-message", input),
@@ -1294,6 +1308,10 @@ const api: DesktopApi = {
   getFlow: (id) => ipcRenderer.invoke("flows:get", id),
   upsertFlow: (input) => ipcRenderer.invoke("flows:upsert", input),
   deleteFlow: (id) => ipcRenderer.invoke("flows:delete", id),
+  listFlowTags: () => ipcRenderer.invoke("flows:tags"),
+  saveFlowTag: (input) => ipcRenderer.invoke("flows:tag-save", input),
+  deleteFlowTag: (id) => ipcRenderer.invoke("flows:tag-delete", id),
+  setFlowTags: (input) => ipcRenderer.invoke("flows:set-tags", input),
   exportFlowText: (ref) => ipcRenderer.invoke("flows:export-text", ref),
   importFlowText: (text) => ipcRenderer.invoke("flows:import-text", text),
   readClipboardText: () => ipcRenderer.invoke("clipboard:read-text"),

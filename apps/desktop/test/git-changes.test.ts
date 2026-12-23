@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,6 +8,7 @@ import {
   cleanMessage,
   commitMessageOk,
   commitStaged,
+  discardPaths,
   parseNumstat,
   parsePorcelain,
   readChangeDiff,
@@ -133,6 +134,40 @@ describe("working tree flow (real git repo)", () => {
     ch = await readChanges(dir);
     if (!ch.repo) throw new Error("not a repo");
     expect(ch.files.map((f) => f.path)).toEqual(["b.txt"]);
+  });
+
+  it("discards working-tree changes but keeps staged ones", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "drift-gc-"));
+    dirs.push(dir);
+    sh(dir, "init", "-q", "-b", "main");
+    sh(dir, "config", "user.email", "t@example.com");
+    sh(dir, "config", "user.name", "t");
+    sh(dir, "config", "commit.gpgsign", "false");
+    writeFileSync(path.join(dir, "a.txt"), "one\n");
+    writeFileSync(path.join(dir, "b.txt"), "keep\n");
+    writeFileSync(path.join(dir, "c.txt"), "gone\n");
+    sh(dir, "add", "-A");
+    sh(dir, "commit", "-q", "-m", "init");
+
+    writeFileSync(path.join(dir, "a.txt"), "one\nstaged\n");
+    sh(dir, "add", "a.txt");
+    writeFileSync(path.join(dir, "a.txt"), "one\nstaged\nwork\n");
+    writeFileSync(path.join(dir, "b.txt"), "changed\n");
+    rmSync(path.join(dir, "c.txt"));
+    writeFileSync(path.join(dir, "new.txt"), "x\n");
+    mkdirSync(path.join(dir, "newdir"));
+    writeFileSync(path.join(dir, "newdir", "y.txt"), "y\n");
+
+    const sub = path.join(dir, "newdir");
+    expect(await discardPaths(sub, ["a.txt", "b.txt", "c.txt", "new.txt", "newdir/"])).toEqual({ ok: true });
+    expect(readFileSync(path.join(dir, "a.txt"), "utf8")).toBe("one\nstaged\n");
+    expect(readFileSync(path.join(dir, "b.txt"), "utf8")).toBe("keep\n");
+    expect(readFileSync(path.join(dir, "c.txt"), "utf8")).toBe("gone\n");
+    expect(existsSync(path.join(dir, "new.txt"))).toBe(false);
+    expect(existsSync(path.join(dir, "newdir"))).toBe(false);
+    const ch = await readChanges(dir);
+    if (!ch.repo) throw new Error("not a repo");
+    expect(ch.files.map((f) => [f.path, f.staged?.status, f.unstaged?.status])).toEqual([["a.txt", "M", undefined]]);
   });
 
   it("reports a non-repo folder", async () => {

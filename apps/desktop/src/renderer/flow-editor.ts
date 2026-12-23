@@ -1,6 +1,8 @@
-import type { FlowDef, FlowStep, FlowStepKind, SavedSession } from "@drift/core";
+import type { FlowDef, FlowStep, FlowStepKind, FlowTag, SavedSession } from "@drift/core";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
+import { escapeHtml } from "./html.js";
+import { openTagPicker, tagChipsHtml, type FlowTagApi } from "./flow-tags.js";
 
 function uid(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
@@ -26,6 +28,7 @@ export type FlowEditorHandlers = {
     name: string;
     steps: FlowStep[];
     folder?: string | null;
+    tags?: string[] | null;
   }) => Promise<FlowDef>;
   deleteFlow: (id: string) => Promise<{ ok: boolean }>;
   /** Copy the flow as currently drafted (unsaved edits included). */
@@ -33,6 +36,9 @@ export type FlowEditorHandlers = {
   listSessions: () => Promise<SavedSession[]>;
   /** Optional folder picker for local cwd. */
   pickDirectory?: () => Promise<string | null>;
+  /** Tags: list / create for the picker under the name field. */
+  tagApi?: FlowTagApi;
+  onManageTags?: () => void;
 };
 
 /**
@@ -65,6 +71,11 @@ export function createFlowEditor(
           <span>${t("flow.name")}</span>
           <input type="text" data-flow-name maxlength="80" />
         </label>
+        ${handlers.tagApi ? `<div class="flow-editor-tags">
+          <span class="flow-editor-tags-label">${escapeHtml(t("flowTag.tags"))}</span>
+          <div class="flow-editor-tag-list" data-flow-tag-list></div>
+          <button type="button" class="ghost flow-editor-tag-add" data-flow-tag-add>${icons.plus(12)}<span>${escapeHtml(t("flowTag.add"))}</span></button>
+        </div>` : ""}
         <div class="flow-editor-steps-block">
           <div class="flow-editor-steps-head">
             <div class="flow-editor-steps-title">
@@ -99,6 +110,8 @@ export function createFlowEditor(
   let sessions: SavedSession[] = [];
   let editingId: string | null = null;
   let draftSteps: FlowStep[] = [];
+  let draftTags: string[] = [];
+  let tagsById = new Map<string, FlowTag>();
   let onSaved: ((flow: FlowDef) => void) | undefined;
 
   const nameInput = backdrop.querySelector(
@@ -113,6 +126,35 @@ export function createFlowEditor(
   const deleteBtn = backdrop.querySelector(
     "[data-flow-delete]"
   ) as HTMLButtonElement;
+
+  const tagListEl = backdrop.querySelector("[data-flow-tag-list]") as HTMLElement | null;
+  const tagAddBtn = backdrop.querySelector("[data-flow-tag-add]") as HTMLButtonElement | null;
+
+  function renderTags(): void {
+    if (!tagListEl) return;
+    draftTags = draftTags.filter((id) => tagsById.has(id));
+    tagListEl.innerHTML = tagChipsHtml(draftTags, tagsById);
+  }
+
+  async function loadTags(): Promise<void> {
+    if (!handlers.tagApi) return;
+    tagsById = new Map((await handlers.tagApi.list()).map((tag) => [tag.id, tag]));
+  }
+
+  tagAddBtn?.addEventListener("click", () => {
+    if (!handlers.tagApi) return;
+    openTagPicker({
+      anchor: tagAddBtn,
+      api: handlers.tagApi,
+      selected: draftTags,
+      onChange: async (ids) => {
+        draftTags = ids;
+        await loadTags();
+        renderTags();
+      },
+      onManage: handlers.onManageTags,
+    });
+  });
 
   function close(): void {
     backdrop.classList.add("hidden");
@@ -362,6 +404,8 @@ export function createFlowEditor(
 
   function startBlank(): void {
     editingId = null;
+    draftTags = [];
+    renderTags();
     nameInput.value = t("flow.untitled");
     draftSteps = [
       {
@@ -379,6 +423,8 @@ export function createFlowEditor(
     const flow = flows.find((f) => f.id === id);
     if (!flow) return;
     editingId = flow.id;
+    draftTags = [...(flow.tags ?? [])];
+    renderTags();
     nameInput.value = flow.name;
     draftSteps = flow.steps.map((s) => ({ ...s }));
     syncDeleteVisibility();
@@ -388,6 +434,7 @@ export function createFlowEditor(
   async function refresh(): Promise<void> {
     flows = await handlers.listFlows();
     sessions = await handlers.listSessions();
+    await loadTags();
   }
 
   backdrop.querySelectorAll("[data-flow-close]").forEach((btn) => {
@@ -434,6 +481,7 @@ export function createFlowEditor(
         id: editingId || undefined,
         name: nameInput.value.trim() || t("flow.untitled"),
         steps: draftSteps,
+        ...(handlers.tagApi ? { tags: draftTags } : {}),
         // Keep sidebar folder assignment across edits.
         ...(editingId ? { folder: existing?.folder ?? null } : {}),
       });

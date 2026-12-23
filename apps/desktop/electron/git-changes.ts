@@ -215,6 +215,30 @@ export async function unstagePaths(repo: string, paths: string[]): Promise<Resul
   return out == null ? { error: "Could not unstage" } : { ok: true };
 }
 
+/**
+ * Throw away working-tree changes for `paths`, like Cursor's "Discard Changes":
+ * tracked files go back to their staged (or committed) version, untracked files
+ * and folders are deleted. Staged changes are left alone.
+ */
+export async function discardPaths(repo: string, paths: string[]): Promise<Result> {
+  const root = (await git(repo, ["rev-parse", "--show-toplevel"]))?.trim();
+  if (!root) return { error: "Could not discard" };
+  const status = await git(root, ["status", "--porcelain=v1", "-z", "-unormal", "--", ...paths]);
+  if (status == null) return { error: "Could not discard" };
+  const untracked: string[] = [];
+  const tracked: string[] = [];
+  for (const r of parsePorcelain(status)) {
+    if (CONFLICT_CODES.has(r.x + r.y)) continue;
+    if (r.x === "?" && r.y === "?") untracked.push(r.path);
+    else if (r.y !== " " && r.y !== "!") tracked.push(r.path);
+  }
+  if (tracked.length && (await git(root, ["checkout", "-q", "--", ...tracked])) == null)
+    return { error: "Could not discard" };
+  if (untracked.length && (await git(root, ["clean", "-f", "-d", "-q", "--", ...untracked])) == null)
+    return { error: "Could not discard" };
+  return { ok: true };
+}
+
 export function commitMessageOk(message: unknown): message is string {
   return typeof message === "string" && message.trim().length > 0 && message.length <= 20_000;
 }

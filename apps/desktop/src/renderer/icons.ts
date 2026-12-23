@@ -45,6 +45,7 @@ import {
   Search,
   Server,
   Settings,
+  Tag,
   Sparkles,
   Square,
   Terminal,
@@ -211,6 +212,7 @@ export const icons = {
   /** Deploy / build flow card. */
   schedule: (size = 14) => lucideSvg(CalendarClock, { size }),
   flow: (size = 14) => lucideSvg(Workflow, { size }),
+  tag: (size = 14) => lucideSvg(Tag, { size }),
   gamepad: (size = 14) => lucideSvg(Gamepad2, { size }),
   shield: (size = 14) => lucideSvg(ShieldCheck, { size }),
   key: (size = 14) => lucideSvg(KeyRound, { size }),
