@@ -83,6 +83,8 @@ export default defineConfig({
                 __dirname,
                 "../../packages/host-ssh/src"
               ),
+              // ndarray-pixels(Node)는 sharp 네이티브를 최상위 import → 패키지 앱이 시작 시 죽는다. 스텁으로 대체
+              "ndarray-pixels": path.resolve(__dirname, "electron/stubs/ndarray-pixels.ts"),
             },
           },
         },
