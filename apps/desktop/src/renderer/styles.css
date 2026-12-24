@@ -14899,7 +14899,6 @@ button.git-session:hover {
   background: color-mix(in srgb, var(--claude) 14%, var(--panel));
 }
 .board-card-claude[data-agent] [data-claude-mode],
-.board-card-claude[data-agent="codex"] [data-claude-model],
 .board-card-claude[data-agent] [data-claude-subagent],
 .board-card-claude[data-agent] [data-claude-return],
 .board-card-claude[data-agent] [data-claude-next],

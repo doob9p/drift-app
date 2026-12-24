@@ -12,7 +12,9 @@ import {
   refreshClaudeModelCatalog,
   type ClaudeModelOption,
 } from "./claude-model-catalog.js";
-import { GEMINI_MODELS, geminiModelLabel } from "../shared/gemini-models.js";
+import { codexModels, refreshCodexModels } from "./codex-model.js";
+import { geminiModels, refreshGeminiModels } from "./gemini-model.js";
+import { geminiModelLabel } from "../shared/gemini-models.js";
 import { isBoardChordEvent, labelWithChord } from "./shortcuts.js";
 import {
   createBoardSnow,
@@ -178,6 +180,8 @@ export type BoardPaneHandlers = {
   /** Gemini card: switch the CLI to this model. */
   onGeminiSetModel: (cardId: string, model: string) => void;
   onClaudeSetEffort: (cardId: string, effort: ClaudeEffortLevel) => void;
+  /** Codex card: switch model and / or reasoning effort. */
+  onCodexSetModel: (cardId: string, model: string, effort?: string) => void;
   /** Drop / file-picker → insert absolute paths into the Claude prompt. */
   onClaudeInsertFiles?: (cardId: string, files: File[]) => void;
   /** Usage popover: run `/compact` in the card. */
@@ -4278,16 +4282,64 @@ export function createBoardPane(
     document.addEventListener("keydown", onOverflowKeydown, true);
   }
 
+  /** Codex card: its models, then the effort levels of the current one. */
+  async function openCodexModelMenu(anchor: HTMLElement, card: ClaudeCard): Promise<void> {
+    closeTerminalOverflowMenu();
+    const models = codexModels().length ? codexModels() : await refreshCodexModels();
+    // Closed, or another menu opened, while the list loaded.
+    if (!anchor.isConnected || overflowMenuEl) return;
+    void refreshCodexModels();
+    const current = models.find((m) => m.id === card.usage?.modelId);
+    const effortNow = card.usage?.effortLevel;
+    const row = (attr: string, id: string, label: string, on: boolean) => `
+      <button type="button" class="board-overflow-item${on ? " is-active" : ""}" role="menuitemradio" aria-checked="${on}" ${attr}="${escapeHtml(id)}">
+        <span class="board-overflow-label">${escapeHtml(label)}</span>
+        ${on ? `<span class="board-overflow-ico" aria-hidden="true">${icons.check(13)}</span>` : ""}
+      </button>`;
+    const menu = document.createElement("div");
+    menu.className = "board-overflow-menu claude-chrome-menu claude-model-picker";
+    menu.setAttribute("role", "menu");
+    menu.innerHTML = models.length
+      ? `<div class="claude-picker-head">${t("claude.model.pickerTitle")}</div>
+      ${models
+        .filter((m) => !m.hidden || m === current)
+        .map((m) => row("data-model", m.id, m.label, m === current))
+        .join("")}
+      ${
+        current?.efforts.length
+          ? `<div class="claude-picker-head">${t("claude.effort.label")}</div>
+      ${current.efforts
+        .map((e) => row("data-effort", e, claudeEffortLabel(e) ?? e, e === effortNow))
+        .join("")}`
+          : ""
+      }`
+      : `<div class="claude-picker-head">${t("codex.model.none")}</div>`;
+    document.body.append(menu);
+    overflowMenuEl = menu;
+    placeClaudeChromeMenu(anchor, menu);
+    menu.addEventListener("click", (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-model], [data-effort]");
+      if (!btn) return;
+      closeTerminalOverflowMenu();
+      const model = btn.dataset.model ?? current?.id;
+      if (model) handlers.onCodexSetModel(card.id, model, btn.dataset.effort ?? effortNow);
+    });
+    document.addEventListener("pointerdown", onOverflowOutside, true);
+    document.addEventListener("keydown", onOverflowKeydown, true);
+  }
+
   function openGeminiModelMenu(anchor: HTMLElement, card: ClaudeCard): void {
     closeTerminalOverflowMenu();
     const menu = document.createElement("div");
     menu.className = "board-overflow-menu claude-chrome-menu claude-model-picker";
     menu.setAttribute("role", "menu");
-    menu.innerHTML = GEMINI_MODELS.map((m) => {
+    // Picks up a CLI update for the next time the menu opens.
+    void refreshGeminiModels();
+    menu.innerHTML = geminiModels().map((m) => {
       const on = m.id === card.agentModel;
       return `
       <button type="button" class="board-overflow-item${on ? " is-active" : ""}" role="menuitemradio" aria-checked="${on}" data-model="${m.id}">
-        <span class="board-overflow-label">${m.label}</span>
+        <span class="board-overflow-label">${escapeHtml(m.label)}</span>
         ${on ? `<span class="board-overflow-ico" aria-hidden="true">${icons.check(13)}</span>` : ""}
       </button>`;
     }).join("");
@@ -4305,6 +4357,10 @@ export function createBoardPane(
   }
 
   function openClaudeModelMenu(anchor: HTMLElement, card: ClaudeCard): void {
+    if (card.agent === "codex") {
+      void openCodexModelMenu(anchor, card);
+      return;
+    }
     if (card.agent === "gemini") {
       openGeminiModelMenu(anchor, card);
       return;

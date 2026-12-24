@@ -48,6 +48,9 @@ import { createClaudePromptsUi, type ClaudePromptsUi } from "./claude-prompts-ui
 import { isPromptAnswerKey } from "../shared/claude-prompts-core.js";
 import { mountGitChanges } from "./git-changes.js";
 import { createActivityTracker } from "./agent-activity.js";
+import { codexModels, refreshCodexModels } from "./codex-model.js";
+import { codexModelCommand, detectCodexModel, type CodexLiveModel } from "../shared/codex-models.js";
+import { refreshGeminiModels } from "./gemini-model.js";
 import { createGeminiWatch } from "./gemini-watch.js";
 import { isGeminiModel } from "../shared/gemini-models.js";
 import { createTerminalOutput } from "./terminal-output.js";
@@ -2889,6 +2892,9 @@ board = createBoardPane(els.boardStage, {
   },
   onClaudeSetEffort(cardId, effort) {
     void setClaudeEffort(cardId, effort);
+  },
+  onCodexSetModel(cardId, model, effort) {
+    void setCodexModel(cardId, model, effort);
   },
   onClaudeInsertFiles(cardId, files) {
     void insertPathsIntoClaude(cardId, files);
@@ -6226,7 +6232,12 @@ async function openClaudeSession(input: {
     if (input.agent) {
       agentActivity.watch(card.id);
       agentCardByTab.set(opened.tabId, card.id);
-      if (input.agent === "codex") void loadCodexUsage();
+      if (input.agent === "codex") {
+        void loadCodexUsage();
+        void refreshCodexModels().then(() => syncCodexModel(card.id));
+      } else {
+        void refreshGeminiModels();
+      }
       // Not on restore at launch: only when the user opens one.
       if (input.activate !== false) showAgentIntroOnce(input.agent);
     }
@@ -6500,6 +6511,18 @@ async function writeClaudeShiftTabs(tabId: string, count: number): Promise<void>
   }
 }
 
+/** What the card's terminal shows now (bottom screen, not the scroll position). */
+function readTabScreen(tabId: string): string {
+  const tab = state.tabs.get(tabId);
+  if (!tab) return "";
+  const buf = tab.term.buffer.active;
+  let screen = "";
+  for (let i = 0; i < tab.term.rows; i++) {
+    screen += (buf.getLine(buf.baseY + i)?.translateToString(true) ?? "") + "\n";
+  }
+  return screen;
+}
+
 /** Live Shift+Tab mode read from the Claude card's footer; null = can't tell. */
 function readClaudeScreenMode(tabId: string): ClaudePermissionMode | "other" | null {
   const tab = state.tabs.get(tabId);
@@ -6580,6 +6603,59 @@ async function setClaudeModel(cardId: string, model: string): Promise<void> {
     modelLabel: claudeModelLabel(model),
     updatedAt: Date.now(),
   });
+}
+
+/** Keep a Codex card's model chip in step with the footer; null = no prompt on screen. */
+function syncCodexModel(cardId: string): CodexLiveModel | null {
+  const card = board.findCard(cardId);
+  if (card?.kind !== "claude" || card.agent !== "codex") return null;
+  const live = detectCodexModel(readTabScreen(card.tabId), codexModels());
+  if (live && (live.id !== card.usage?.modelId || live.effort !== card.usage?.effortLevel)) {
+    board.setClaudeUsage(cardId, {
+      modelId: live.id,
+      modelLabel: live.label,
+      effortLevel: live.effort,
+      updatedAt: Date.now(),
+    });
+  }
+  return live;
+}
+
+const codexModelTimers = new Set<string>();
+/** Codex redraws many times a second while working: read the footer at most twice a second. */
+function scheduleCodexModelSync(cardId: string): void {
+  if (codexModelTimers.has(cardId)) return;
+  codexModelTimers.add(cardId);
+  window.setTimeout(() => {
+    codexModelTimers.delete(cardId);
+    syncCodexModel(cardId);
+  }, 500);
+}
+
+async function setCodexModel(cardId: string, modelId: string, effort?: string): Promise<void> {
+  const card = board.findCard(cardId);
+  const model = codexModels().find((m) => m.id === modelId);
+  if (card?.kind !== "claude" || card.agent !== "codex" || !model) return;
+  // Without the footer Codex is asking something (approval, sign-in, folder
+  // trust), and keys typed now would answer it.
+  const before = syncCodexModel(cardId);
+  if (!before) {
+    showToast(t("codex.model.busy"), "info");
+    return;
+  }
+  const want = effort && model.efforts.includes(effort) ? effort : model.defaultEffort;
+  if (before.id === model.id && before.effort === want) return;
+  await focusClaudeTab(card.tabId);
+  // Enter goes alone after the paste landed, or Codex takes it as pasted text.
+  await api.writeTerminal(card.tabId, `\x15\x1b[200~${codexModelCommand(model, effort)}\x1b[201~`);
+  await sleepMs(400);
+  await api.writeTerminal(card.tabId, "\r");
+  for (let i = 0; i < 25; i++) {
+    await sleepMs(200);
+    const live = syncCodexModel(cardId);
+    if (live?.id === model.id && (!want || live.effort === want)) return;
+  }
+  showToast(t("codex.model.failed"), "error");
 }
 
 const GEMINI_MODEL_KEY = "drift.geminiModel";
@@ -9025,6 +9101,7 @@ api.onTerminalData(({ tabId, data }) => {
     agentActivity.noteOutput(agentCard);
     const c = board.findCard(agentCard);
     if (c?.kind === "claude" && c.agent === "gemini") geminiWatch.noteOutput(agentCard, data);
+    else scheduleCodexModelSync(agentCard);
     if (agentStallTimers.has(agentCard)) armAgentStall(agentCard);
   }
 });

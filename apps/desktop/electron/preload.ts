@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { PipelineRun, PipelineStageKey } from "./pipelines";
 import type { ClaudeModelCatalog } from "./claude-models";
+import type { CodexModel } from "../src/shared/codex-models";
+import type { GeminiModelOption } from "../src/shared/gemini-models";
 import type {
   RecorderEvent,
   RecorderSnapshot,
@@ -60,6 +62,10 @@ export type DesktopApi = {
   >;
   /** Models the installed `claude` CLI offers in `/model`; null if unknown. */
   getClaudeModels: () => Promise<ClaudeModelCatalog | null>;
+  /** Models the installed `codex` CLI offers; empty if unknown. */
+  getCodexModels: () => Promise<CodexModel[]>;
+  /** Models the installed `gemini` CLI offers; empty if unknown. */
+  getGeminiModels: () => Promise<GeminiModelOption[]>;
   onClaudeModelsChanged: (cb: (catalog: ClaudeModelCatalog) => void) => () => void;
   openClaude: (input: {
     cwd: string;
@@ -1198,6 +1204,8 @@ const api: DesktopApi = {
     ipcRenderer.invoke("term:open-ssh", sessionId, size),
   detectClaude: () => ipcRenderer.invoke("claude:detect"),
   getClaudeModels: () => ipcRenderer.invoke("claude:models"),
+  getCodexModels: () => ipcRenderer.invoke("codex:models"),
+  getGeminiModels: () => ipcRenderer.invoke("gemini:models"),
   onClaudeModelsChanged: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, catalog: ClaudeModelCatalog) =>
       cb(catalog);

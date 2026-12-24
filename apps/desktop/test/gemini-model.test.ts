@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAgentCommand } from "../electron/agent-cli";
+import { GEMINI_MODELS, geminiModelLabel, parseGeminiModels } from "../src/shared/gemini-models";
 import { createGeminiWatch, plainTerminalText } from "../src/renderer/gemini-watch";
 
 const TITLE = "\x1b]2;\u2726  Working\u2026 (proj)   \x07";
@@ -15,6 +16,27 @@ describe("gemini --model", () => {
   });
   it("is ignored for codex", () => {
     expect(buildAgentCommand({ ...base, agent: "codex", model: "gemini-3-flash-preview" })).not.toContain("--model");
+  });
+});
+
+describe("gemini model list", () => {
+  it("reads `gemini models list -o json`, with the public id of internal variants", () => {
+    const out = `note\n${JSON.stringify([
+      { modelId: "auto", name: "Auto" },
+      { modelId: "gemini-3.1-pro-preview-customtools", name: "gemini-3.1-pro-preview" },
+      { modelId: "gemini-3.5-flash-lite", name: "gemini-3.5-flash-lite" },
+      { modelId: "x; rm", name: "bad" },
+      null,
+    ])}`;
+    expect(parseGeminiModels(out)).toEqual([
+      { id: "auto", label: "Auto" },
+      { id: "gemini-3.1-pro-preview", label: "3.1 Pro" },
+      { id: "gemini-3.5-flash-lite", label: "3.5 Flash-Lite" },
+    ]);
+    expect(parseGeminiModels("error")).toEqual([]);
+  });
+  it("names the built-in rows the same way", () => {
+    for (const m of GEMINI_MODELS) expect(geminiModelLabel(m.id)).toBe(m.label);
   });
 });
 
