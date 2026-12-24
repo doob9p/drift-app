@@ -1,3 +1,4 @@
+import { mountModel3dBody, type Model3dCardBody, type Model3dCardHandlers } from "./model3d-card.js";
 import { savePdfMarks, loadPdfMarks } from "./pdf-marks-store";
 import { mascotSvg, type MascotAgent } from "./agent-mascot";
 import type { BoardSizeId } from "@drift/core";
@@ -55,6 +56,7 @@ import type {
   FlowInspectCard,
   JournalCard,
   PdfCard,
+  Model3dCard,
   PdfCardNote,
   PdfCardRef,
   PdfCardInk,
@@ -195,6 +197,8 @@ export type BoardPaneHandlers = {
   onClaudeReturnToParent?: (cardId: string) => void;
   /** Local verify badge clicked. */
   onClaudeVerifyAction?: (cardId: string, action: "open") => void;
+  /** 3D cards: model bytes, revert, export, provider keys (main process). */
+  model3d?: Model3dCardHandlers;
   /** PDF bytes for a PDF card (main process reads the file). */
   readPdf?: (path: string) => Promise<{ data: Uint8Array } | { error: string }>;
   /** Absolute path of a dropped file (Electron webUtils). */
@@ -604,6 +608,8 @@ export type BoardPane = {
   freeSpotBeside: (cardId: string, w?: number, h?: number) => { x: number; y: number } | null;
   /** Claude cards linked to this PDF (newest first). */
   linkedClaudeForPdf: (pdfCardId: string) => ClaudeCard | undefined;
+  /** Claude model3d_* tools: the renderer half (open / attach / snapshot / busy…). */
+  model3dAi: (payload: unknown) => Promise<unknown>;
   /** Claude pdf_* tools: view / annotate / clear / goto / compare on a PDF card. */
   pdfAi: (
     op: string,
@@ -820,6 +826,8 @@ function stepWebZoom(current: number, dir: 1 | -1): number {
 }
 
 const PDF_W = 560;
+const MODEL3D_W = 560;
+const MODEL3D_H = 520;
 const PDF_H = 720;
 const WEB_W = 640;
 const WEB_H = 460;
@@ -1012,7 +1020,8 @@ function cardTitle(card: BoardCard): string {
     card.kind === "artifact" ||
     card.kind === "journal" ||
     card.kind === "web" ||
-    card.kind === "pdf"
+    card.kind === "pdf" ||
+    card.kind === "model3d"
   ) {
     return card.title;
   }
@@ -1026,7 +1035,8 @@ function cardSize(card: BoardCard): { w: number; h: number } {
     (card.kind === "artifact" && card.minimized) ||
     (card.kind === "journal" && card.minimized) ||
     (card.kind === "web" && card.minimized) ||
-    (card.kind === "pdf" && card.minimized)
+    (card.kind === "pdf" && card.minimized) ||
+    (card.kind === "model3d" && card.minimized)
   ) {
     return { w: CHIP_W, h: CHIP_H };
   }
@@ -1039,7 +1049,8 @@ function isMinimizedCard(card: BoardCard): boolean {
     (card.kind === "artifact" && Boolean(card.minimized)) ||
     (card.kind === "journal" && Boolean(card.minimized)) ||
     (card.kind === "web" && Boolean(card.minimized)) ||
-    (card.kind === "pdf" && Boolean(card.minimized))
+    (card.kind === "pdf" && Boolean(card.minimized)) ||
+    (card.kind === "model3d" && Boolean(card.minimized))
   );
 }
 
@@ -1090,6 +1101,7 @@ export function createBoardPane(
   >();
   const journalEditors = new Map<string, JournalEditorController>();
   /** PDF card id → live viewer (pdf.js) + last selection, for pdf_view. */
+  const model3dBodies = new Map<string, Model3dCardBody>();
   const pdfViewers = new Map<
     string,
     {
@@ -1709,9 +1721,15 @@ export function createBoardPane(
    */
   function pulseAiActivity(fromCardId: string, tool: string, hint?: string): void {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const kind = tool.startsWith("pdf_") ? "pdf" : tool.startsWith("web_") ? "web" : null;
+    const kind = tool.startsWith("pdf_")
+      ? "pdf"
+      : tool.startsWith("web_")
+        ? "web"
+        : tool.startsWith("model3d_")
+          ? "model3d"
+          : null;
     if (!kind) return;
-    const reverse = !/^(pdf_(annotate|goto|locate|clear|refs)|web_(open|click|type|key|scroll))$/.test(tool);
+    const reverse = !/^(pdf_(annotate|goto|locate|clear|refs)|web_(open|click|type|key|scroll)|model3d_(edit|versions))$/.test(tool);
     let targets = cards.filter(
       (c) => c.kind === kind && !c.minimized && "sourceCardId" in c && c.sourceCardId === fromCardId
     );
@@ -2228,7 +2246,7 @@ export function createBoardPane(
     }
     // PDF card linked to a Claude card.
     for (const pdf of cards) {
-      if (pdf.kind !== "pdf" || pdf.minimized || !pdf.sourceCardId) continue;
+      if ((pdf.kind !== "pdf" && pdf.kind !== "model3d") || pdf.minimized || !pdf.sourceCardId) continue;
       const source = cards.find((c) => c.id === pdf.sourceCardId);
       if (!source || source.id === pdf.id) continue;
       if (
@@ -2808,7 +2826,7 @@ export function createBoardPane(
       }
       for (const card of cards) {
         if (
-          (card.kind === "artifact" || card.kind === "web" || card.kind === "pdf") &&
+          (card.kind === "artifact" || card.kind === "web" || card.kind === "pdf" || card.kind === "model3d") &&
           card.sourceCardId &&
           ids.has(card.sourceCardId)
         ) {
@@ -2901,8 +2919,8 @@ export function createBoardPane(
         });
         const units = ptys.map((pty) => unitLayout(pty));
         const extras = cards.filter(
-          (c): c is ArtifactCard | WebCard | PdfCard =>
-            (c.kind === "artifact" || c.kind === "web" || c.kind === "pdf") &&
+          (c): c is ArtifactCard | WebCard | PdfCard | Model3dCard =>
+            (c.kind === "artifact" || c.kind === "web" || c.kind === "pdf" || c.kind === "model3d") &&
             !!c.sourceCardId &&
             find(c.id) === root
         );
@@ -2955,7 +2973,7 @@ export function createBoardPane(
         const anchorIdx = Math.max(
           0,
           group.findIndex(
-            (c) => c.kind !== "artifact" && c.kind !== "web" && c.kind !== "pdf"
+            (c) => c.kind !== "artifact" && c.kind !== "web" && c.kind !== "pdf" && c.kind !== "model3d"
           )
         );
         const anchor = group[anchorIdx]!;
@@ -3176,6 +3194,8 @@ export function createBoardPane(
       setFocus({ kind: "web", cardId: card.id });
     } else if (card.kind === "pdf") {
       setFocus({ kind: "pdf", cardId: card.id });
+    } else if (card.kind === "model3d") {
+      setFocus({ kind: "model3d", cardId: card.id });
     } else if (card.kind === "flowInspect") {
       setFocus({ kind: "flowInspect", cardId: card.id });
     } else {
@@ -3277,6 +3297,8 @@ export function createBoardPane(
       setFocus({ kind: "web", cardId: best.id });
     } else if (best.kind === "pdf") {
       setFocus({ kind: "pdf", cardId: best.id });
+    } else if (best.kind === "model3d") {
+      setFocus({ kind: "model3d", cardId: best.id });
     } else {
       setFocus({ kind: best.kind, cardId: best.id, tabId: best.tabId });
     }
@@ -3307,7 +3329,8 @@ export function createBoardPane(
       card.kind === "artifact" ||
       card.kind === "journal" ||
       card.kind === "web" ||
-      card.kind === "pdf"
+      card.kind === "pdf" ||
+      card.kind === "model3d"
     ) {
       const minBtn = el.querySelector(
         ".board-card-min"
@@ -3416,6 +3439,8 @@ export function createBoardPane(
         setFocus({ kind: "web", cardId: card.id });
       } else if (card.kind === "pdf") {
         setFocus({ kind: "pdf", cardId: card.id });
+      } else if (card.kind === "model3d") {
+        setFocus({ kind: "model3d", cardId: card.id });
       } else if (card.kind === "flowInspect") {
         setFocus({ kind: "flowInspect", cardId: card.id });
       } else {
@@ -3523,6 +3548,7 @@ export function createBoardPane(
     if (card.kind === "journal") return { minW: 300, minH: 260 };
     if (card.kind === "web") return { minW: 320, minH: 220 };
     if (card.kind === "pdf") return { minW: 300, minH: 260 };
+    if (card.kind === "model3d") return { minW: 300, minH: 260 };
     return { minW: 280, minH: 200 };
   }
 
@@ -6315,6 +6341,104 @@ export function createBoardPane(
     return card;
   }
 
+  function openModel3dCard(input: { title: string; sourceCardId?: string; modelId?: string }): Model3dCard {
+    // Beside the Claude card that asked for it, else beside the newest 3D card, so cards never stack.
+    const anchor =
+      cards.find((c) => c.id === input.sourceCardId) ??
+      cards.filter((c) => c.kind === "model3d").reduce<BoardCard | undefined>((a, b) => (!a || b.z > a.z ? b : a), undefined);
+    const spot = (anchor && freeSpotBeside(anchor, MODEL3D_W, MODEL3D_H)) || cascadeOrigin(MODEL3D_W, MODEL3D_H);
+    const card: Model3dCard = {
+      id: uid("m3d"),
+      kind: "model3d",
+      title: input.title || "3D",
+      modelId: input.modelId,
+      sourceCardId: input.sourceCardId,
+      x: spot.x,
+      y: spot.y,
+      w: MODEL3D_W,
+      h: MODEL3D_H,
+      z: nextZ(),
+    };
+    clampCardInWorld(card);
+    cards = [...cards, card];
+    mountCard(card);
+    playSpawn(card);
+    ensureCardVisible(card);
+    syncEmpty();
+    updateLinks();
+    schedulePersist();
+    return card;
+  }
+
+  function buildModel3dCard(card: Model3dCard): HTMLElement {
+    const el = document.createElement("article");
+    el.className = "board-card board-card-model3d";
+    el.tabIndex = -1;
+    el.dataset.cardId = card.id;
+    el.innerHTML = `
+      <header class="board-card-head">
+        <span class="board-card-ico" aria-hidden="true">${icons.box(13)}</span>
+        <span class="board-card-title"></span>
+        <div class="board-card-actions">
+          <button type="button" class="icon ghost board-card-min" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
+          <button type="button" class="icon ghost board-card-close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
+        </div>
+      </header>
+      <div class="board-card-body model3d-body"></div>
+      ${CARD_RESIZE_EDGES_HTML}
+    `;
+    const titleEl = el.querySelector(".board-card-title") as HTMLElement;
+    titleEl.textContent = card.title;
+    const body = el.querySelector(".model3d-body") as HTMLElement;
+    if (handlers.model3d) {
+      const ctl = mountModel3dBody(body, {
+        modelId: card.modelId,
+        handlers: handlers.model3d,
+        t: (key, vars) =>
+          t(key, vars && Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, String(v)]))),
+        onModel(modelId, title) {
+          const live = cards.find((c): c is Model3dCard => c.id === card.id && c.kind === "model3d");
+          if (!live) return;
+          if (live.modelId !== modelId || live.title !== title) {
+            live.modelId = modelId;
+            live.title = title;
+            titleEl.textContent = title;
+            schedulePersist();
+          }
+        },
+      });
+      model3dBodies.set(card.id, ctl);
+    }
+    el.querySelector(".board-card-min")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.onToggleMinimize(card.id);
+    });
+    el.querySelector(".board-card-close")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.onCloseCard(card.id);
+    });
+    wireDrag(el, card.id);
+    wireResize(el, card.id);
+    return el;
+  }
+
+  /** Which 3D card a model3d_* call means: id/title, else linked to the session, else the only one. */
+  function pickModel3dCard(claudeCardId: string, hint: string): Model3dCard | { error: string } {
+    const all = cards.filter((c): c is Model3dCard => c.kind === "model3d");
+    if (!all.length) return { error: "No 3D cards on the Drift board. Use model3d_build or model3d_import." };
+    const q = hint.trim().toLowerCase();
+    if (q) {
+      const hit =
+        all.find((c) => c.id.toLowerCase() === q) ?? all.find((c) => c.title.toLowerCase().includes(q));
+      if (hit) return hit;
+      return { error: `No 3D card matches "${hint}". Cards:\n${all.map((c) => `- ${c.id} "${c.title}"`).join("\n")}` };
+    }
+    const linked = all.filter((c) => c.sourceCardId === claudeCardId);
+    if (linked.length) return linked.reduce((a, b) => (b.z > a.z ? b : a));
+    if (all.length === 1) return all[0]!;
+    return { error: `Several 3D cards; pass card. Cards:\n${all.map((c) => `- ${c.id} "${c.title}"`).join("\n")}` };
+  }
+
   function buildPdfCard(card: PdfCard): HTMLElement {
     const el = document.createElement("article");
     el.className = "board-card board-card-pdf";
@@ -7697,7 +7821,9 @@ export function createBoardPane(
                   ? buildWebCard(card)
                   : card.kind === "pdf"
                     ? buildPdfCard(card)
-                    : buildFlowCard(card);
+                    : card.kind === "model3d"
+                      ? buildModel3dCard(card)
+                      : buildFlowCard(card);
     cardEls.set(card.id, el);
     surface.append(el);
     layoutCard(card);
@@ -7733,6 +7859,8 @@ export function createBoardPane(
   }
 
   function removeCardEl(cardId: string): void {
+    model3dBodies.get(cardId)?.dispose();
+    model3dBodies.delete(cardId);
     pdfViewers.get(cardId)?.viewer.destroy();
     pdfViewers.delete(cardId);
     pdfZoomHooks.delete(cardId);
@@ -9127,6 +9255,55 @@ export function createBoardPane(
       const claude = cards.find((c) => c.id === pdf.sourceCardId);
       return claude?.kind === "claude" ? claude : undefined;
     },
+    async model3dAi(raw) {
+      const p = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+      const op = String(p.op || "");
+      const cardId = typeof p.cardId === "string" ? p.cardId : "";
+      const ctl = cardId ? model3dBodies.get(cardId) : undefined;
+      if (op === "resolve") {
+        const r = pickModel3dCard(String(p.claudeCardId || ""), String(p.card || ""));
+        return "error" in r ? r : { cardId: r.id, modelId: r.modelId };
+      }
+      if (op === "open") {
+        if (!handlers.model3d) return { error: "3D cards are not available in this Drift build." };
+        const source = cards.find((c) => c.id === p.claudeCardId);
+        const card = openModel3dCard({
+          title: String(p.title || "3D"),
+          sourceCardId: source ? source.id : undefined,
+          modelId: typeof p.modelId === "string" ? p.modelId : undefined,
+        });
+        if (!card.modelId) model3dBodies.get(card.id)?.busy("");
+        return { cardId: card.id };
+      }
+      if (!ctl) return { error: `3D card ${cardId} is not open.` };
+      if (op === "attach") {
+        await ctl.attach(String(p.modelId || ""));
+        return { ok: true };
+      }
+      if (op === "reload") {
+        await ctl.reload();
+        return { ok: true };
+      }
+      if (op === "snapshot") {
+        const view = String(p.view || "sheet");
+        const image =
+          view === "sheet"
+            ? await ctl.view.contactSheet()
+            : await ctl.view.snapshot(
+                view === "front" || view === "side" || view === "top" || view === "current" ? view : "iso"
+              );
+        return { image };
+      }
+      if (op === "busy") {
+        ctl.busy(p.text === null ? null : String(p.text ?? ""), typeof p.percent === "number" ? p.percent : undefined);
+        return { ok: true };
+      }
+      if (op === "error") {
+        ctl.error(typeof p.text === "string" ? p.text : null);
+        return { ok: true };
+      }
+      return { error: `unknown model3d op: ${op}` };
+    },
     async pdfAi(op, claudeCardId, rawArgs) {
       const args = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<string, unknown>;
       const pdfs = cards.filter((c): c is PdfCard => c.kind === "pdf");
@@ -9677,6 +9854,19 @@ export function createBoardPane(
           cards.push(card);
           continue;
         }
+        if (raw.kind === "model3d") {
+          const card: Model3dCard = {
+            ...raw,
+            kind: "model3d",
+            title: raw.title || "3D",
+            minimized: Boolean(raw.minimized),
+            z: nextZ(),
+          };
+          // A card whose first generation never finished has nothing to show.
+          if (!card.modelId) continue;
+          cards.push(card);
+          continue;
+        }
         if (raw.kind === "pdf") {
           if (!raw.path?.trim()) continue;
           const card: PdfCard = {
@@ -9737,7 +9927,7 @@ export function createBoardPane(
           mountCard(card);
         } else if (card.kind === "journal") {
           mountCard(card);
-        } else if (card.kind === "web" || card.kind === "pdf") {
+        } else if (card.kind === "web" || card.kind === "pdf" || card.kind === "model3d") {
           mountCard(card);
         }
       }
@@ -9875,7 +10065,8 @@ export function createBoardPane(
         card.kind === "artifact" ||
         card.kind === "journal" ||
         card.kind === "web" ||
-        card.kind === "pdf"
+        card.kind === "pdf" ||
+        card.kind === "model3d"
       ) {
         card.minimized = minimized;
       } else {
@@ -10008,6 +10199,8 @@ export function createBoardPane(
           setFocus({ kind: "web", cardId: next.id });
         } else if (next.kind === "pdf") {
           setFocus({ kind: "pdf", cardId: next.id });
+        } else if (next.kind === "model3d") {
+          setFocus({ kind: "model3d", cardId: next.id });
         } else {
           setFocus({ kind: next.kind, cardId: next.id, tabId: next.tabId });
         }
