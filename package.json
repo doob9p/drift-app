@@ -1,7 +1,7 @@
 {
   "name": "drift",
   "private": true,
-  "version": "0.41.2",
+  "version": "0.42.0",
   "productName": "Drift",
   "description": "Drift \u2014 board for terminals, SSH sessions, and Claude Code",
   "workspaces": [
