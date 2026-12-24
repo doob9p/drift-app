@@ -33,10 +33,9 @@ import {
   type StreamParser,
 } from "@codemirror/language";
 import { tags as t_ } from "@lezer/highlight";
-import { properties } from "@codemirror/legacy-modes/mode/properties";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
-import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { languages } from "@codemirror/language-data";
+import { fallbackParser } from "./editor-languages.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { t } from "./i18n.js";
@@ -83,31 +82,6 @@ function escapeHtml(s: string): string {
 }
 
 const languageCache = new Map<string, Extension>();
-
-// language-data가 파일명으로 못 찾는 설정 파일들을 직접 매핑한다.
-function fallbackParser(name: string): StreamParser<unknown> | null {
-  const n = name.toLowerCase();
-  if (n === ".env" || n.startsWith(".env.") || n.endsWith(".env")) return properties;
-  if (
-    n === ".editorconfig" ||
-    n === ".gitconfig" ||
-    n === ".npmrc" ||
-    n === ".prettierrc" ||
-    n === ".gitattributes"
-  )
-    return properties;
-  if (
-    /^\.(zsh|bash)(rc|_profile|_aliases)$/.test(n) ||
-    n === ".profile" ||
-    n === ".zshenv" ||
-    n === ".zprofile" ||
-    n.endsWith(".zsh")
-  )
-    return shell;
-  if (n === ".gitignore" || n === ".dockerignore" || n === ".npmignore") return shell;
-  if (n === "cargo.lock" || n === "poetry.lock") return toml;
-  return null;
-}
 
 function shebangParser(firstLine: string): StreamParser<unknown> | null {
   if (!firstLine.startsWith("#!")) return null;
