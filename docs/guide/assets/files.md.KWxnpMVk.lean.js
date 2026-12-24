@@ -1,0 +1,1 @@
+import{_ as a,o,c as t,a2 as i}from"./chunks/framework.BOaevqqA.js";const f=JSON.parse('{"title":"파일과 에디터","description":"","frontmatter":{},"headers":[],"relativePath":"files.md","filePath":"files.md"}'),r={name:"files.md"};function l(d,e,n,c,s,h){return o(),t("div",null,[...e[0]||(e[0]=[i("",13)])])}const p=a(r,[["render",l]]);export{f as __pageData,p as default};

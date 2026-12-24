@@ -1,0 +1,1 @@
+import{_ as a,o,c as t,a2 as i}from"./chunks/framework.BOaevqqA.js";const p=JSON.parse('{"title":"Codex와 Gemini 카드","description":"","frontmatter":{},"headers":[],"relativePath":"agents.md","filePath":"agents.md"}'),n={name:"agents.md"};function r(s,e,d,l,h,m){return o(),t("div",null,[...e[0]||(e[0]=[i("",12)])])}const g=a(n,[["render",r]]);export{p as __pageData,g as default};

@@ -1,0 +1,1 @@
+import{_ as e,o as t,c as r,a2 as o}from"./chunks/framework.BOaevqqA.js";const p=JSON.parse('{"title":"회의 기록","description":"","frontmatter":{},"headers":[],"relativePath":"meetings.md","filePath":"meetings.md"}'),n={name:"meetings.md"};function s(i,a,l,d,c,h){return t(),r("div",null,[...a[0]||(a[0]=[o("",8)])])}const m=e(n,[["render",s]]);export{p as __pageData,m as default};

@@ -1,0 +1,1 @@
+import{_ as a,o as t,c as o,a2 as l}from"./chunks/framework.BOaevqqA.js";const h=JSON.parse('{"title":"3D 카드","description":"","frontmatter":{},"headers":[],"relativePath":"model3d.md","filePath":"model3d.md"}'),d={name:"model3d.md"};function r(i,e,n,s,c,u){return t(),o("div",null,[...e[0]||(e[0]=[l("",7)])])}const p=a(d,[["render",r]]);export{h as __pageData,p as default};
