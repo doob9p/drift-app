@@ -43,6 +43,8 @@ export type VerifyConfigView = {
   /** Verify automatically when a Claude turn ends (default on). */
   autoRun: boolean;
   autoRetry: boolean;
+  /** Codex reviews the changes when a turn ends (default off). */
+  codexReview: boolean;
 };
 
 export const MAX_VERIFY_COMMANDS = 8;

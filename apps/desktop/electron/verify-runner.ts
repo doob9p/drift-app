@@ -38,6 +38,8 @@ type StoredProjectConfig = {
   commands?: string[] | null;
   autoRun?: boolean;
   autoRetry?: boolean;
+  /** Codex reviews the changes when a turn ends (off unless set). */
+  codexReview?: boolean;
 };
 type StoredFile = { version: 1; projects: Record<string, StoredProjectConfig> };
 
@@ -123,7 +125,7 @@ async function fingerprint(root: string, files: string[]): Promise<Record<string
   return out;
 }
 
-function killTree(child: ChildProcess): void {
+export function killTree(child: ChildProcess): void {
   if (!child.pid) return;
   if (process.platform === "win32") {
     try {
@@ -220,7 +222,7 @@ function runShellCommand(
   });
 }
 
-export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
+export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps) {
   const configFile = () => path.join(deps.dataDir(), "verify-config.json");
   const queues = new Map<string, Promise<unknown>>();
 
@@ -264,6 +266,7 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
       source,
       autoRun: stored.autoRun !== false,
       autoRetry: stored.autoRetry === true,
+      codexReview: stored.codexReview === true,
     };
   }
 
@@ -285,6 +288,7 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
         commands?: string[] | null;
         autoRun?: boolean;
         autoRetry?: boolean;
+        codexReview?: boolean;
       }
     ): Promise<VerifyConfigView | { error: string }> => {
       const cwd = typeof payload?.cwd === "string" ? payload.cwd.trim() : "";
@@ -303,6 +307,9 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
       }
       if (payload && typeof payload.autoRetry === "boolean") {
         next.autoRetry = payload.autoRetry;
+      }
+      if (payload && typeof payload.codexReview === "boolean") {
+        next.codexReview = payload.codexReview;
       }
       file.projects[key] = next;
       await saveConfig(file);
@@ -326,6 +333,8 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
 
   /** cardId → dirty-file fingerprints taken when that card's turn started. */
   const turnSnapshots = new Map<string, { root: string; files: Record<string, string> }>();
+  /** Same snapshot, consumed by the Codex review gate (verify consumes its own). */
+  const reviewSnapshots = new Map<string, { root: string; files: Record<string, string> }>();
 
   ipc.handle(
     "verify:turn-start",
@@ -334,12 +343,15 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
       const cwd = typeof payload?.cwd === "string" ? payload.cwd.trim() : "";
       if (!cardId) return { error: "missing" };
       turnSnapshots.delete(cardId);
+      reviewSnapshots.delete(cardId);
       if (!cwd || !existsSync(cwd)) return { error: "not_found" };
       const root = (await resolveGitRoot(cwd)) || null;
       if (!root) return { error: "not_repo" };
       const files = await dirtyFiles(root);
       if (!files || files.length > MAX_SNAPSHOT_FILES) return { error: "too_many" };
-      turnSnapshots.set(cardId, { root: keyFor(root), files: await fingerprint(root, files) });
+      const snap = { root: keyFor(root), files: await fingerprint(root, files) };
+      turnSnapshots.set(cardId, snap);
+      reviewSnapshots.set(cardId, snap);
       return { ok: true };
     }
   );
@@ -440,4 +452,37 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
       });
     }
   );
+  return {
+    /**
+     * Whether a Codex review should run for this card now. Auto: only when the
+     * project turned it on and the turn that just ended changed code files
+     * (consumes the turn snapshot). Manual: whenever there are uncommitted
+     * changes in a repo.
+     */
+    async reviewTarget(
+      cardId: string,
+      cwd: string,
+      trigger: "auto" | "manual"
+    ): Promise<{ root: string; changedFiles: string[] } | { skip: "auto_off" | "not_repo" | "no_code_changes" }> {
+      const snapshot = reviewSnapshots.get(cardId);
+      if (trigger === "auto") reviewSnapshots.delete(cardId);
+      if (!cwd || !existsSync(cwd)) return { skip: "not_repo" };
+      const root = (await resolveGitRoot(cwd)) || null;
+      if (!root) return { skip: "not_repo" };
+      if (trigger === "auto") {
+        const stored = (await loadConfig()).projects[keyFor(root)] ?? {};
+        if (stored.codexReview !== true) return { skip: "auto_off" };
+      }
+      const dirty = (await dirtyFiles(root)) ?? [];
+      const changed =
+        trigger === "auto" && snapshot && snapshot.root === keyFor(root)
+          ? changedSinceSnapshot(snapshot.files, await fingerprint(root, dirty))
+          : dirty;
+      // Manual: any uncommitted change is worth a look (docs too).
+      const files = trigger === "auto" ? filterCodeFiles(changed) : changed;
+      if (!files.length) return { skip: "no_code_changes" };
+      return { root, changedFiles: files };
+    },
+  };
+
 }

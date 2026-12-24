@@ -60,6 +60,7 @@ import type {
   PdfCardInk,
   TerminalCard,
 } from "./board-types.js";
+import type { ReviewInfo } from "../shared/codex-review-core.js";
 import type { WebCard, ClaudeNextPick } from "./board-types.js";
 import { basenamePath, highlightArtifactHtml, renderArtifactHtml } from "./artifact-preview.js";
 import { renderMarkdown } from "./markdown.js";
@@ -90,7 +91,7 @@ export type TerminalOverflowAction =
   | "fit-cwd";
 
 /** Overflow actions on Claude cards. */
-export type ClaudeOverflowAction = "worktree" | "verify";
+export type ClaudeOverflowAction = "worktree" | "verify" | "review" | "race" | "adopt";
 
 /** 수신함 지시서 끌어 놓기용 dataTransfer 형식 (값 = 지시서 id) */
 export const INBOX_DND_TYPE = "application/x-drift-inbox";
@@ -195,6 +196,8 @@ export type BoardPaneHandlers = {
   onClaudeReturnToParent?: (cardId: string) => void;
   /** Local verify badge clicked. */
   onClaudeVerifyAction?: (cardId: string, action: "open") => void;
+  /** Codex review badge clicked. */
+  onClaudeReviewOpen?: (cardId: string) => void;
   /** PDF bytes for a PDF card (main process reads the file). */
   readPdf?: (path: string) => Promise<{ data: Uint8Array } | { error: string }>;
   /** Absolute path of a dropped file (Electron webUtils). */
@@ -487,6 +490,8 @@ export type BoardPane = {
         | "subagentWorktree"
         | "subagentBranch"
         | "verify"
+        | "review"
+        | "race"
       >
     >;
   }) => ClaudeCard;
@@ -514,6 +519,8 @@ export type BoardPane = {
   ) => void;
   /** Local verify gate badge / last result (null clears). */
   setClaudeVerify: (cardId: string, verify: ClaudeVerifyInfo | null) => void;
+  /** Codex review badge / last result (null clears). */
+  setClaudeReview: (cardId: string, review: ReviewInfo | null) => void;
   /** Link a "+ 서브" child to its parent (badge, connecting line, strip). */
   linkSubagent: (
     childCardId: string,
@@ -4158,6 +4165,7 @@ export function createBoardPane(
     if (!el) return;
     syncClaudeSubagentChrome(card);
     syncClaudeVerifyUi(card);
+    syncClaudeReviewUi(card);
     const modeLabel = el.querySelector(
       "[data-claude-mode-label]"
     ) as HTMLElement | null;
@@ -4429,7 +4437,23 @@ export function createBoardPane(
       <button type="button" class="board-overflow-item" role="menuitem" data-action="verify">
         <span class="board-overflow-ico" aria-hidden="true">${icons.checkCircle(14)}</span>
         <span class="board-overflow-label">${t("verify.menuRun")}</span>
-      </button>`;
+      </button>
+      <button type="button" class="board-overflow-item" role="menuitem" data-action="review">
+        <span class="board-overflow-ico" aria-hidden="true">${icons.terminal(14)}</span>
+        <span class="board-overflow-label">${t("review.menuRun")}</span>
+      </button>
+      <button type="button" class="board-overflow-item" role="menuitem" data-action="race">
+        <span class="board-overflow-ico" aria-hidden="true">${icons.gitBranch(14)}</span>
+        <span class="board-overflow-label">${t("race.menuStart")}</span>
+      </button>${
+        cards.some((c) => c.kind === "claude" && c.id === cardId && c.race)
+          ? `
+      <button type="button" class="board-overflow-item" role="menuitem" data-action="adopt">
+        <span class="board-overflow-ico" aria-hidden="true">${icons.checkCircle(14)}</span>
+        <span class="board-overflow-label">${t("race.menuAdopt")}</span>
+      </button>`
+          : ""
+      }`;
     document.body.append(menu);
     overflowMenuEl = menu;
 
@@ -4757,6 +4781,40 @@ export function createBoardPane(
     badge.setAttribute("aria-label", `${label} · ${t("verify.badgeTip")}`);
   }
 
+  /** Codex review badge: reuses the verify badge look (spinner / green / red). */
+  function syncClaudeReviewUi(card: ClaudeCard): void {
+    const badge = cardEls.get(card.id)?.querySelector<HTMLButtonElement>("[data-claude-review]");
+    if (!badge) return;
+    const r = card.review;
+    if (!r) {
+      badge.classList.add("is-hidden");
+      badge.dataset.status = "";
+      badge.replaceChildren();
+      badge.removeAttribute("title");
+      return;
+    }
+    const n = r.findings?.length ?? 0;
+    const look =
+      r.status === "reviewing" ? "verifying" : r.status === "clean" ? "passed" : r.status === "findings" ? "failed" : "error";
+    const label =
+      r.status === "reviewing"
+        ? t("review.status.reviewing")
+        : r.status === "clean"
+          ? t("review.status.clean")
+          : r.status === "findings"
+            ? t("review.status.findings", { n: String(n) })
+            : t("review.status.error");
+    badge.classList.remove("is-hidden");
+    badge.dataset.status = look;
+    badge.innerHTML =
+      r.status === "reviewing"
+        ? `<span class="claude-verify-spin" aria-hidden="true">${icons.loading(11)}</span><span>${label}</span>`
+        : `<span class="claude-verify-dot" aria-hidden="true"></span><span>${label}</span>`;
+    const tip = [r.summary || r.message || "", t("review.badgeTip")].filter(Boolean).join(" · ");
+    badge.title = tip;
+    badge.setAttribute("aria-label", `${label} · ${t("review.badgeTip")}`);
+  }
+
   function buildClaudeCard(card: ClaudeCard): HTMLElement {
     const el = document.createElement("article");
     el.className = "board-card board-card-claude";
@@ -4773,10 +4831,12 @@ export function createBoardPane(
         <span class="board-card-title"></span>
         ${card.agent ? `<span class="claude-agent-tag">${card.agent === "codex" ? "Codex" : "Gemini"}</span>` : ""}
         <span class="claude-sub-role is-hidden" data-claude-sub-role></span>
+        <button type="button" class="claude-agents-chip is-hidden" data-claude-agents aria-expanded="false"></button>
         <span class="board-card-git" data-claude-git></span>
         <button type="button" class="claude-conflict-chip is-hidden" data-claude-conflict aria-haspopup="menu">${icons.alert(11)}<span data-claude-conflict-count></span></button>
         <span class="claude-usage" data-claude-usage role="button" aria-haspopup="dialog" aria-live="polite"></span>
         <button type="button" class="claude-verify-badge is-hidden" data-claude-verify data-status=""></button>
+        <button type="button" class="claude-verify-badge is-hidden" data-claude-review data-status=""></button>
         <span class="board-card-status is-hidden" data-claude-status data-status="idle"></span>
         <div class="board-card-actions">
           <button type="button" class="icon ghost board-card-more" data-i18n-title="board.menu.more" title="${t("board.menu.more")}" aria-label="${t("board.menu.more")}" aria-haspopup="menu">${icons.more(13)}</button>
@@ -4787,6 +4847,7 @@ export function createBoardPane(
       <div class="claude-subagents is-hidden" data-claude-subagents></div>
       <div class="board-card-body">
         <div class="board-term-host" data-term-host></div>
+        <div class="claude-agents-tray is-hidden" data-claude-agents-tray></div>
         <div class="claude-chrome" data-claude-chrome>
           <button type="button" class="mode-chip claude-chrome-chip" data-claude-mode aria-haspopup="menu" aria-expanded="false">
             <span class="mode-icon" aria-hidden="true">${icons.lockView(12)}</span>
@@ -4888,6 +4949,13 @@ export function createBoardPane(
       e.preventDefault();
       e.stopPropagation();
       handlers.onClaudeVerifyAction?.(card.id, "open");
+    });
+    const reviewBadge = el.querySelector("[data-claude-review]") as HTMLButtonElement;
+    reviewBadge.addEventListener("pointerdown", (e) => e.stopPropagation());
+    reviewBadge.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      handlers.onClaudeReviewOpen?.(card.id);
     });
 
     // Parent card's compact child strip: chip focuses the child, toggle collapses/expands all.
@@ -8790,6 +8858,16 @@ export function createBoardPane(
       syncClaudeVerifyUi(card);
       schedulePersist();
     },
+    setClaudeReview(cardId, review) {
+      const card = cards.find(
+        (c): c is ClaudeCard => c.kind === "claude" && c.id === cardId
+      );
+      if (!card) return;
+      if (review) card.review = review;
+      else delete card.review;
+      syncClaudeReviewUi(card);
+      schedulePersist();
+    },
     setClaudeGit(cardId, marks) {
       const box = cardEls.get(cardId)?.querySelector<HTMLElement>("[data-claude-git]");
       if (!box) return;
@@ -9793,6 +9871,7 @@ export function createBoardPane(
             };
             // A verify spinner is session-only; don't restore "verifying" forever.
             if (copy.verify?.status === "verifying") delete copy.verify;
+            if (copy.review?.status === "reviewing") delete copy.review;
             return copy;
           }
           return { ...c };

@@ -68,6 +68,11 @@ import {
   type MeetingStatus,
 } from "./meetings";
 import {
+  isRecordingActive,
+  registerMeetingRecorderIpc,
+  saveRecordingForQuit,
+} from "./meeting-recorder";
+import {
   resolveJournalMediaPath,
   watchJournal,
 } from "./journal";
@@ -163,6 +168,8 @@ import { createInboxService, registerInboxIpc, type InboxService } from "./inbox
 import { registerHandoffIpc } from "./handoff";
 import { registerSubagentIpc } from "./subagent-ipc";
 import { registerVerifyIpc } from "./verify-runner";
+import { registerCodexReviewIpc } from "./codex-review";
+import { registerRaceIpc } from "./race";
 
 type Backend = LocalPtyBackend | SshPtyBackend;
 
@@ -2468,6 +2475,7 @@ function registerIpc(): void {
         cwd: path.resolve(payload.cwd),
         sessionId: opened.sessionId,
         status: "idle",
+        ...(agent ? { agent } : {}),
       };
       claudeSessions.set(cardId, record);
       claudeTabToCard.set(opened.tabId, cardId);
@@ -3755,6 +3763,10 @@ function registerIpc(): void {
 
   ipcMain.handle("meeting:list", async () => listMeetings());
 
+  registerMeetingRecorderIpc({
+    language: () => (appSettings.locale === "en" ? "en" : "ko"),
+  });
+
   ipcMain.handle("meeting:create", async (_e, title?: string) =>
     createMeeting(title)
   );
@@ -3967,7 +3979,13 @@ app.whenReady().then(async () => {
   registerSubagentIpc(ipcMain, {
     listClaudeSessions: () => [...claudeSessions.values()],
   });
-  registerVerifyIpc(ipcMain, { dataDir });
+  const verifyIpc = registerVerifyIpc(ipcMain, { dataDir });
+  registerCodexReviewIpc(ipcMain, { reviewTarget: verifyIpc.reviewTarget });
+  registerRaceIpc(ipcMain, {
+    getWindow: () => mainWindow,
+    locale: () => (appSettings.locale === "ko" ? "ko" : "en"),
+    showMessageBox: (win, opts) => dialog.showMessageBox(win, opts),
+  });
   registerAutomations();
   registerPotomonIpc(
     ipcMain,
@@ -3996,6 +4014,25 @@ app.whenReady().then(async () => {
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+// A live meeting recording is written to audio.wav before the app exits.
+let meetingQuitSave: "idle" | "saving" | "done" = "idle";
+app.on("before-quit", (e) => {
+  if (meetingQuitSave === "done") return;
+  // Another quit hook (journal backup) may re-trigger quit mid-save — hold it.
+  if (meetingQuitSave === "saving") {
+    e.preventDefault();
+    return;
+  }
+  if (!isRecordingActive()) return;
+  e.preventDefault();
+  meetingQuitSave = "saving";
+  const timeout = new Promise<void>((resolve) => setTimeout(resolve, 8_000));
+  void Promise.race([saveRecordingForQuit(), timeout]).finally(() => {
+    meetingQuitSave = "done";
+    app.quit();
   });
 });
 

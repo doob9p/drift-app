@@ -16,6 +16,9 @@ asar: true
 asarUnpack:
   - "**/*.node"
   - "**/node-pty/**"
+  # 회의 녹음: whisper.cpp(pyannote-cpp-node)·네이티브 오디오 캡처. Windows는 옆의 DLL(MSVC 런타임 등)도 함께 풀어야 로드된다.
+  - "**/@pyannote-cpp-node/**"
+  - "**/@native-audio-node/**"
 mac:
   category: public.app-category.developer-tools
   icon: resources/brand/icon.icns
@@ -28,6 +31,10 @@ mac:
   gatekeeperAssess: false
   extendInfo:
     NSMicrophoneUsageDescription: "Drift records meeting audio from your microphone for local transcripts and summaries."
+    NSAudioCaptureUsageDescription: "Drift records system audio during meetings so the other people on a call are in the transcript."
+  files:
+    - "!**/@pyannote-cpp-node/win32-*/**"
+    - "!**/@native-audio-node/win32-*/**"
   # Prebuilt agent-desktop CLI (+ macos helper) for the arch being built.
   extraResources:
     - from: resources/agent-desktop/darwin-${arch}
@@ -42,6 +49,9 @@ win:
   # Embed icon/metadata into Drift.exe, but skip Authenticode signing for now.
   # (signAndEditExecutable:false leaves the Electron default icon on the exe.)
   signAndEditExecutable: true
+  files:
+    - "!**/@pyannote-cpp-node/darwin-*/**"
+    - "!**/@native-audio-node/darwin-*/**"
   signExecutable: false
   # Keep native modules unpackaged for node-pty on Windows.
   target:

@@ -60,6 +60,15 @@ function setPlistString(key, value) {
 setPlistString("CFBundleName", NAME);
 setPlistString("CFBundleDisplayName", NAME);
 setPlistString("CFBundleIdentifier", BUNDLE_ID);
+// Meeting recording (native mic + system audio capture) needs these in dev too.
+setPlistString(
+  "NSMicrophoneUsageDescription",
+  "Drift records meeting audio from your microphone for local transcripts and summaries."
+);
+setPlistString(
+  "NSAudioCaptureUsageDescription",
+  "Drift records system audio during meetings so the other people on a call are in the transcript."
+);
 
 const iconSrc = path.join(
   scriptDir,

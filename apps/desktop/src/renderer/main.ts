@@ -34,12 +34,16 @@ import {
 import { showToast } from "./toast.js";
 import { openHandoffSheet } from "./handoff-sheet.js";
 import { createVerifyGate, type VerifyGate } from "./verify-gate.js";
+import { createReviewGate, type ReviewGate } from "./review-gate.js";
+import { adoptRace, openRaceStarter, type RaceFlowDeps } from "./race-flow.js";
 import {
   openSubagentSpawner,
   returnSubagentToParent,
   type SubagentFlowDeps,
   type SubagentMetaPatch,
 } from "./subagent-flow.js";
+import { createClaudeSubagentsUi, type ClaudeSubagentsUi } from "./claude-subagents-ui.js";
+import { isSubagentHook } from "../shared/claude-subagents-core.js";
 import { mountGitChanges } from "./git-changes.js";
 import { createActivityTracker } from "./agent-activity.js";
 import { mountGitPane, type GitPaneController } from "./git-pane.js";
@@ -1244,6 +1248,7 @@ const journal = createJournalSidebar({
 let boardSaveTimer: number | undefined;
 let board!: BoardPane;
 let verifyGate: VerifyGate | null = null;
+let reviewGate: ReviewGate | null = null;
 let subagentDeps!: SubagentFlowDeps;
 
 function scheduleBoardSave(): void {
@@ -2955,6 +2960,9 @@ board = createBoardPane(els.boardStage, {
   onClaudeVerifyAction(cardId, action) {
     if (action === "open") verifyGate?.openLog(cardId);
   },
+  onClaudeReviewOpen(cardId) {
+    reviewGate?.open(cardId);
+  },
   onToggleBroadcast() {
     toggleBroadcastInput();
   },
@@ -3055,6 +3063,28 @@ verifyGate = createVerifyGate({
   runVerify: (input) => api.verify.run(input),
   deliverToCard: (cardId, text) =>
     api.handoff.deliver({ targetCardId: cardId, text }),
+  focusClaudeTab: (tabId) => focusClaudeTab(tabId),
+  showToast: (message, kind, opts) => showToast(message, kind ?? "info", opts),
+});
+
+const raceDeps: RaceFlowDeps = {
+  findCard: (id) => board.findCard(id),
+  base: (cwd) => api.race.base({ cwd }),
+  addWorktree: (input) => api.addWorktree(input),
+  openClaude: (input) => openClaudeSession(input),
+  linkClaude: (cardId, sourceCardId) => board.linkClaude(cardId, sourceCardId),
+  adopt: (input) => api.race.adopt(input),
+  showToast: (message, kind, opts) => showToast(message, kind ?? "info", opts),
+};
+
+reviewGate = createReviewGate({
+  findCard: (id) => board.findCard(id),
+  setReview: (cardId, info) => board.setClaudeReview(cardId, info),
+  prepare: (input) => api.review.prepare(input),
+  run: (input) => api.review.run(input),
+  getConfig: (cwd) => api.verify.getConfig({ cwd }),
+  setCodexReview: (cwd, on) => api.verify.setConfig({ cwd, codexReview: on }),
+  deliverToCard: (cardId, text) => api.handoff.deliver({ targetCardId: cardId, text }),
   focusClaudeTab: (tabId) => focusClaudeTab(tabId),
   showToast: (message, kind, opts) => showToast(message, kind ?? "info", opts),
 });
@@ -6343,6 +6373,10 @@ async function restoreSavedClaude(saved: BoardPersistedState): Promise<void> {
         ...(raw.verify && raw.verify.status !== "verifying"
           ? { verify: raw.verify }
           : {}),
+        ...(raw.review && raw.review.status !== "reviewing"
+          ? { review: raw.review }
+          : {}),
+        ...(raw.race ? { race: raw.race } : {}),
       },
     });
     if (card && raw.sourceCardId) board.linkClaude(card.id, raw.sourceCardId);
@@ -6505,6 +6539,11 @@ async function handleClaudeOverflowAction(
   if (action === "verify") {
     void verifyGate?.runManual(cardId);
   }
+  if (action === "review") {
+    reviewGate?.runManual(cardId);
+  }
+  if (action === "race") openRaceStarter(raceDeps, cardId);
+  if (action === "adopt") await adoptRace(raceDeps, cardId);
 }
 
 async function openSsh(
@@ -7668,10 +7707,28 @@ function clearAgentStall(cardId: string): void {
   agentStallTimers.delete(cardId);
 }
 
+/** Claude Code's own subagents (Agent tool) on Claude cards. */
+let claudeSubagents: ClaudeSubagentsUi | undefined;
+
 function handleClaudeHook(payload: ClaudeHookEvent): void {
   // Guessed from terminal output (no hook yet): update the badge only — no
   // alerts and no verify run, since a quiet CLI may just be asking for approval.
   const fromActivity = payload.event === "activity";
+  if (!payload.agent && !fromActivity) {
+    claudeSubagents ??= createClaudeSubagentsUi(board.root);
+    claudeSubagents.onHook(payload.cardId, payload.event, payload.raw);
+    // A background subagent's tool call that leaves the card's status as it
+    // was: only its edits matter here (conflict tracking below).
+    const card = board.findCard(payload.cardId);
+    if (
+      isSubagentHook(payload.event, payload.raw) &&
+      !payload.editedFile &&
+      card?.kind === "claude" &&
+      card.agentStatus === payload.status
+    ) {
+      return;
+    }
+  }
   if (payload.agent && !fromActivity) agentActivity.noteHook(payload.cardId);
   if (payload.agent) {
     if (payload.status === "running") armAgentStall(payload.cardId);
@@ -7706,6 +7763,7 @@ function handleClaudeHook(payload: ClaudeHookEvent): void {
     (prevStatus === "running" || prevStatus === "waiting")
   ) {
     verifyGate?.afterClaudeDone(payload.cardId);
+    reviewGate?.afterTurnDone(payload.cardId);
   }
   if (!payload.agent) syncClaudePermissionMode(payload.cardId);
   stripCrew.refresh();

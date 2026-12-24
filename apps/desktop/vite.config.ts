@@ -62,6 +62,9 @@ export default defineConfig({
                 "utf-8-validate",
                 "electron-updater",
                 "node-pty",
+                // 회의 녹음: 네이티브 애드온(.node)이라 번들하지 않고 런타임에 require 한다
+                "pyannote-cpp-node",
+                "native-audio-node",
                 /^node:/,
               ],
             },

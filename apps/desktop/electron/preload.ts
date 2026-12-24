@@ -2,6 +2,11 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { PipelineRun, PipelineStageKey } from "./pipelines";
 import type { ClaudeModelCatalog } from "./claude-models";
 import type {
+  RecorderEvent,
+  RecorderSnapshot,
+  StartResult as MeetingRecStartResult,
+} from "./meeting-recorder";
+import type {
   AppLocale,
   AppSettings,
   BoardSizeId,
@@ -835,6 +840,18 @@ export type DesktopApi = {
     audioPath: string | null;
   } | null>;
   deleteMeeting: (id: string) => Promise<{ ok: true }>;
+  /** Native recorder in main: mic (+ system audio) → audio.wav + live Whisper. */
+  startMeetingRecording: (
+    id: string,
+    opts?: { systemAudio?: boolean }
+  ) => Promise<MeetingRecStartResult>;
+  pauseMeetingRecording: (id: string) => Promise<boolean>;
+  resumeMeetingRecording: (id: string) => Promise<boolean>;
+  stopMeetingRecording: (
+    id: string
+  ) => Promise<{ ok: true; durationMs: number } | { ok: false }>;
+  getMeetingRecorderState: () => Promise<RecorderSnapshot[]>;
+  onMeetingRecorderEvent: (cb: (ev: RecorderEvent) => void) => () => void;
   exportMeeting: (
     id: string
   ) => Promise<
@@ -1014,6 +1031,8 @@ export type DesktopApi = {
   handoff: HandoffBridge;
   subagent: SubagentBridge;
   verify: VerifyBridge;
+  review: ReviewBridge;
+  race: RaceBridge;
   permissions: {
     status: () => Promise<PermissionStatus>;
     request: (kind: "screen" | "accessibility") => Promise<PermissionStatus>;
@@ -1042,6 +1061,34 @@ export type SubagentBridge = {
 };
 
 // 로컬 검증 게이트 (electron/verify-runner.ts 와 짝)
+// 여럿이 같이 풀기 (electron/race.ts 와 짝)
+export type RaceBridge = {
+  /** Repo root + HEAD commit the race worktrees start from. */
+  base: (input: { cwd: string }) => Promise<{ root: string; head: string } | { error: string }>;
+  /** Confirm (native dialog with diff stat), then apply a racer's result to target. */
+  adopt: (input: {
+    worktree: string;
+    target: string;
+    base: string;
+    label: string;
+  }) => Promise<{ ok: true } | { error: string }>;
+};
+
+// Codex 리뷰 (electron/codex-review.ts 와 짝)
+export type ReviewBridge = {
+  /** Decide whether a review runs now (config, changed files, Codex installed). */
+  prepare: (input: {
+    cardId: string;
+    cwd: string;
+    trigger: import("../src/shared/codex-review-core").ReviewTrigger;
+  }) => Promise<
+    | { ok: true; changedFiles: string[] }
+    | { skip: import("../src/shared/codex-review-core").ReviewSkipReason; message?: string }
+  >;
+  run: (input: { cardId: string }) => Promise<import("../src/shared/codex-review-core").ReviewResult>;
+  cancel: (input: { cardId: string }) => Promise<{ ok: true }>;
+};
+
 export type VerifyBridge = {
   getConfig: (input: { cwd: string }) => Promise<
     import("../src/shared/verify-core").VerifyConfigView | { error: string }
@@ -1051,6 +1098,7 @@ export type VerifyBridge = {
     commands?: string[] | null;
     autoRun?: boolean;
     autoRetry?: boolean;
+    codexReview?: boolean;
   }) => Promise<
     import("../src/shared/verify-core").VerifyConfigView | { error: string }
   >;
@@ -1536,6 +1584,17 @@ const api: DesktopApi = {
   saveMeetingAudio: (id, data) =>
     ipcRenderer.invoke("meeting:save-audio", { id, data }),
   deleteMeeting: (id) => ipcRenderer.invoke("meeting:delete", id),
+  startMeetingRecording: (id, opts) =>
+    ipcRenderer.invoke("meeting:rec-start", { id, ...opts }),
+  pauseMeetingRecording: (id) => ipcRenderer.invoke("meeting:rec-pause", id),
+  resumeMeetingRecording: (id) => ipcRenderer.invoke("meeting:rec-resume", id),
+  stopMeetingRecording: (id) => ipcRenderer.invoke("meeting:rec-stop", id),
+  getMeetingRecorderState: () => ipcRenderer.invoke("meeting:rec-state"),
+  onMeetingRecorderEvent: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, ev: RecorderEvent) => cb(ev);
+    ipcRenderer.on("meeting:rec-event", listener);
+    return () => ipcRenderer.removeListener("meeting:rec-event", listener);
+  },
   exportMeeting: (id) => ipcRenderer.invoke("meeting:export", id),
   summarizeMeeting: (id) => ipcRenderer.invoke("meeting:summarize", id),
   onJournalChanged: (cb) => {
@@ -1603,6 +1662,15 @@ const api: DesktopApi = {
     setConfig: (input) => ipcRenderer.invoke("verify:set-config", input),
     turnStart: (input) => ipcRenderer.invoke("verify:turn-start", input),
     run: (input) => ipcRenderer.invoke("verify:run", input),
+  },
+  race: {
+    base: (input) => ipcRenderer.invoke("race:base", input),
+    adopt: (input) => ipcRenderer.invoke("race:adopt", input),
+  },
+  review: {
+    prepare: (input) => ipcRenderer.invoke("review:prepare", input),
+    run: (input) => ipcRenderer.invoke("review:run", input),
+    cancel: (input) => ipcRenderer.invoke("review:cancel", input),
   },
   permissions: {
     status: () => ipcRenderer.invoke("permissions:status"),

@@ -1,32 +1,21 @@
 import type { DesktopApi } from "../../electron/preload";
 import { icons } from "./icons.js";
-import { getLocale, t } from "./i18n.js";
+import { t } from "./i18n.js";
 import { renderMarkdown } from "./markdown.js";
 import { showToast } from "./toast.js";
 
-type MeetingStatus = "idle" | "recording" | "paused" | "done";
+/**
+ * Meeting pane. Recording, transcription and saving all live in the main
+ * process (electron/meeting-recorder.ts); this pane only drives and mirrors
+ * it, so closing or switching panes never drops audio.
+ */
 
-type SpeechRecognitionLike = {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((ev: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-};
+type PaneStatus = "idle" | "recording" | "paused" | "finalizing" | "done";
 
-type SpeechRecognitionEventLike = {
-  resultIndex: number;
-  results: ArrayLike<{
-    isFinal: boolean;
-    0: { transcript: string };
-  }>;
-};
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+type RecorderEvent = Parameters<
+  Parameters<DesktopApi["onMeetingRecorderEvent"]>[0]
+>[0];
+type SttState = Extract<RecorderEvent, { type: "stt" }>["stt"];
 
 export type MeetingPaneController = {
   el: HTMLDivElement;
@@ -36,6 +25,24 @@ export type MeetingPaneController = {
   setTitle: (title: string) => void;
 };
 
+const SYSTEM_AUDIO_KEY = "drift.meeting.systemAudio";
+
+function loadSystemAudioPref(): boolean {
+  try {
+    return localStorage.getItem(SYSTEM_AUDIO_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function saveSystemAudioPref(on: boolean): void {
+  try {
+    localStorage.setItem(SYSTEM_AUDIO_KEY, on ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+}
+
 function formatDuration(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(total / 3600);
@@ -44,37 +51,6 @@ function formatDuration(ms: number): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   if (h > 0) return `${h}:${pad(m)}:${pad(s)}`;
   return `${pad(m)}:${pad(s)}`;
-}
-
-function pickMimeType(): string | undefined {
-  // Chromium on Windows often prefers webm/opus; fall back broadly.
-  const candidates = [
-    "audio/webm;codecs=opus",
-    "audio/webm",
-    "audio/mp4",
-    "audio/ogg;codecs=opus",
-  ];
-  for (const type of candidates) {
-    if (
-      typeof MediaRecorder !== "undefined" &&
-      MediaRecorder.isTypeSupported(type)
-    ) {
-      return type;
-    }
-  }
-  return undefined;
-}
-
-function speechLang(): string {
-  return getLocale() === "ko" ? "ko-KR" : "en-US";
-}
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  const w = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
 
 export function createMeetingPane(opts: {
@@ -91,28 +67,23 @@ export function createMeetingPane(opts: {
   el.className = "meeting-pane";
 
   let title = opts.title;
-  let transcriptFinal = opts.transcript ?? "";
-  let transcriptInterim = "";
+  let transcript = opts.transcript ?? "";
   let notes = opts.notes ?? "";
   let summary = opts.summary ?? "";
-  let status: MeetingStatus = "idle";
-  let durationMs = opts.durationMs ?? 0;
+  let status: PaneStatus = (opts.durationMs ?? 0) > 0 ? "done" : "idle";
+  let stt: SttState | null = null;
+  let sttPercent: number | null = null;
+  let finalPercent: number | null = null;
+  let speaking = false;
   let recordingStartedAt: number | null = null;
-  let accumulatedMs = durationMs;
+  let accumulatedMs = opts.durationMs ?? 0;
   let timerId: number | undefined;
   let saveTimer: number | undefined;
+  let savedTimer: number | undefined;
   let disposed = false;
-
-  let mediaStream: MediaStream | null = null;
-  let mediaRecorder: MediaRecorder | null = null;
-  const chunks: BlobPart[] = [];
-  let recognition: SpeechRecognitionLike | null = null;
-  let wantRecognition = false;
-  let recognitionRestartTimer: number | undefined;
   let summarizing = false;
-  let audioCtx: AudioContext | null = null;
-  let analyser: AnalyserNode | null = null;
-  let meterRaf = 0;
+  let starting = false;
+  let systemAudio = loadSystemAudioPref();
 
   el.innerHTML = `
     <div class="meeting-toolbar">
@@ -124,13 +95,14 @@ export function createMeetingPane(opts: {
       </div>
       <div class="meeting-status" data-role="status"></div>
       <div class="meeting-actions">
-        <button type="button" class="meeting-btn primary" data-action="record">${icons.mic(14)}<span data-i18n-label="record">${t("meeting.record")}</span></button>
+        <button type="button" class="meeting-btn meeting-btn-toggle" data-action="system-audio" title="${escapeHtml(t("meeting.systemAudio"))}" aria-label="${escapeHtml(t("meeting.systemAudio"))}">${icons.volume(14)}</button>
+        <button type="button" class="meeting-btn primary" data-action="record">${icons.mic(14)}<span>${t("meeting.record")}</span></button>
         <button type="button" class="meeting-btn" data-action="pause" disabled>${icons.pause(14)}<span>${t("meeting.pause")}</span></button>
         <button type="button" class="meeting-btn danger" data-action="stop" disabled>${icons.stopRec(14)}<span>${t("meeting.stop")}</span></button>
         <button type="button" class="meeting-btn" data-action="summarize">${icons.sparkles(14)}<span>${t("meeting.summarize")}</span></button>
         <button type="button" class="meeting-btn" data-action="export">${icons.export(14)}<span>${t("meeting.export")}</span></button>
       </div>
-      <div class="meeting-saved" data-role="saved">${t("meeting.saved")}</div>
+      <div class="meeting-saved hidden" data-role="saved">${t("meeting.saved")}</div>
     </div>
     <div class="meeting-body">
       <section class="meeting-col">
@@ -151,67 +123,93 @@ export function createMeetingPane(opts: {
     </div>
   `;
 
-  const titleInput = el.querySelector(".meeting-title") as HTMLInputElement;
-  const timerEl = el.querySelector('[data-role="timer"]') as HTMLElement;
-  const meterEl = el.querySelector('[data-role="meter"]') as HTMLElement;
-  const meterFillEl = el.querySelector(
-    '[data-role="meter-fill"]'
-  ) as HTMLElement;
-  const statusEl = el.querySelector('[data-role="status"]') as HTMLElement;
-  const savedEl = el.querySelector('[data-role="saved"]') as HTMLElement;
-  const transcriptEl = el.querySelector(
-    '[data-role="transcript"]'
-  ) as HTMLElement;
-  const notesEl = el.querySelector(
-    '[data-role="notes"]'
-  ) as HTMLTextAreaElement;
-  const summaryEl = el.querySelector('[data-role="summary"]') as HTMLElement;
-  const sttHintEl = el.querySelector('[data-role="stt-hint"]') as HTMLElement;
-  const btnRecord = el.querySelector(
-    '[data-action="record"]'
-  ) as HTMLButtonElement;
-  const btnPause = el.querySelector(
-    '[data-action="pause"]'
-  ) as HTMLButtonElement;
-  const btnStop = el.querySelector(
-    '[data-action="stop"]'
-  ) as HTMLButtonElement;
-  const btnSummarize = el.querySelector(
-    '[data-action="summarize"]'
-  ) as HTMLButtonElement;
-  const btnExport = el.querySelector(
-    '[data-action="export"]'
-  ) as HTMLButtonElement;
+  const q = <T extends HTMLElement>(sel: string) => el.querySelector(sel) as T;
+  const titleInput = q<HTMLInputElement>(".meeting-title");
+  const timerEl = q<HTMLElement>('[data-role="timer"]');
+  const meterEl = q<HTMLElement>('[data-role="meter"]');
+  const meterFillEl = q<HTMLElement>('[data-role="meter-fill"]');
+  const statusEl = q<HTMLElement>('[data-role="status"]');
+  const savedEl = q<HTMLElement>('[data-role="saved"]');
+  const transcriptEl = q<HTMLElement>('[data-role="transcript"]');
+  const notesEl = q<HTMLTextAreaElement>('[data-role="notes"]');
+  const summaryEl = q<HTMLElement>('[data-role="summary"]');
+  const sttHintEl = q<HTMLElement>('[data-role="stt-hint"]');
+  const btnSystemAudio = q<HTMLButtonElement>('[data-action="system-audio"]');
+  const btnRecord = q<HTMLButtonElement>('[data-action="record"]');
+  const btnPause = q<HTMLButtonElement>('[data-action="pause"]');
+  const btnStop = q<HTMLButtonElement>('[data-action="stop"]');
+  const btnSummarize = q<HTMLButtonElement>('[data-action="summarize"]');
+  const btnExport = q<HTMLButtonElement>('[data-action="export"]');
 
   titleInput.value = title;
   notesEl.value = notes;
-  savedEl.classList.add("hidden");
 
   function flashSaved(): void {
     savedEl.classList.remove("hidden");
-    window.clearTimeout((flashSaved as unknown as { t?: number }).t);
-    (flashSaved as unknown as { t?: number }).t = window.setTimeout(() => {
-      savedEl.classList.add("hidden");
-    }, 1400);
+    window.clearTimeout(savedTimer);
+    savedTimer = window.setTimeout(() => savedEl.classList.add("hidden"), 1400);
   }
 
+  const isLive = () => status === "recording" || status === "paused";
+
   function renderTranscript(): void {
-    const finalHtml = escapeHtml(transcriptFinal).replace(/\n/g, "<br>");
-    const interim = transcriptInterim
-      ? `<span class="meeting-interim">${escapeHtml(transcriptInterim)}</span>`
-      : "";
-    transcriptEl.innerHTML =
-      finalHtml || interim
-        ? `${finalHtml}${finalHtml && interim ? " " : ""}${interim}`
-        : `<span class="meeting-placeholder">${escapeHtml(t("meeting.transcriptEmpty"))}</span>`;
+    const atBottom =
+      transcriptEl.scrollHeight - transcriptEl.scrollTop - transcriptEl.clientHeight < 40;
+    const lines = transcript
+      .split("\n")
+      .filter((l) => l.trim())
+      .map((line) => {
+        const m = /^\((\d+(?::\d{2}){1,2})\)\s*(.*)$/.exec(line);
+        return m
+          ? `<div class="meeting-line"><span class="meeting-ts">${m[1]}</span>${escapeHtml(m[2]!)}</div>`
+          : `<div class="meeting-line">${escapeHtml(line)}</div>`;
+      });
+    // While someone is talking, a pulsing line shows the words are on their way.
+    if (status === "recording" && speaking && stt === "ready") {
+      lines.push(`<div class="meeting-line meeting-interim"><span class="meeting-dots"><i></i><i></i><i></i></span></div>`);
+    }
+    transcriptEl.innerHTML = lines.length
+      ? lines.join("")
+      : `<span class="meeting-placeholder">${escapeHtml(t("meeting.transcriptEmpty"))}</span>`;
+    if (atBottom || isLive()) transcriptEl.scrollTop = transcriptEl.scrollHeight;
   }
 
   function renderSummary(): void {
-    if (!summary.trim()) {
-      summaryEl.innerHTML = `<span class="meeting-placeholder">${escapeHtml(t("meeting.summaryEmpty"))}</span>`;
-      return;
+    summaryEl.innerHTML = summary.trim()
+      ? renderMarkdown(summary)
+      : `<span class="meeting-placeholder">${escapeHtml(t("meeting.summaryEmpty"))}</span>`;
+  }
+
+  function renderHint(): void {
+    let text = "";
+    if (status === "finalizing") {
+      text =
+        finalPercent != null && finalPercent > 0
+          ? t("meeting.finalizingPct", { pct: String(Math.round(finalPercent)) })
+          : t("meeting.finalizing");
+    } else if (isLive()) {
+      switch (stt) {
+        case "downloading":
+          text = t("meeting.sttDownloading", {
+            pct: sttPercent != null ? `${sttPercent}%` : "",
+          }).trim();
+          break;
+        case "loading":
+          text = t("meeting.sttLoading");
+          break;
+        case "ready":
+          text = status === "paused" ? "" : t("meeting.sttLive");
+          break;
+        case "unsupported":
+          text = t("meeting.sttUnsupported");
+          break;
+        case "error":
+          text = t("meeting.sttError");
+          break;
+      }
     }
-    summaryEl.innerHTML = renderMarkdown(summary);
+    sttHintEl.textContent = text;
+    sttHintEl.dataset.stt = status === "finalizing" ? "finalizing" : (stt ?? "");
   }
 
   function updateStatusUi(): void {
@@ -220,25 +218,34 @@ export function createMeetingPane(opts: {
         ? t("meeting.status.recording")
         : status === "paused"
           ? t("meeting.status.paused")
-          : status === "done"
-            ? t("meeting.status.done")
-            : t("meeting.status.idle");
+          : status === "finalizing"
+            ? t("meeting.status.finalizing")
+            : status === "done"
+              ? t("meeting.status.done")
+              : t("meeting.status.idle");
     statusEl.textContent = label;
     statusEl.dataset.status = status;
     el.dataset.status = status;
 
-    const live = status === "recording" || status === "paused";
-    btnRecord.disabled = live || summarizing;
-    btnPause.disabled = status !== "recording" && status !== "paused";
-    btnStop.disabled = !live;
-    btnSummarize.disabled = summarizing || live;
-    btnExport.disabled = summarizing;
-
-    if (status === "paused") {
-      btnPause.innerHTML = `${icons.play(14)}<span>${t("meeting.resume")}</span>`;
-    } else {
-      btnPause.innerHTML = `${icons.pause(14)}<span>${t("meeting.pause")}</span>`;
+    const busy = isLive() || status === "finalizing";
+    btnRecord.disabled = busy || summarizing || starting;
+    btnPause.disabled = !isLive();
+    btnStop.disabled = !isLive();
+    btnSummarize.disabled = summarizing || busy;
+    btnExport.disabled = summarizing || status === "finalizing";
+    btnSystemAudio.disabled = busy || starting;
+    btnSystemAudio.classList.toggle("is-on", systemAudio);
+    btnSystemAudio.setAttribute("aria-pressed", String(systemAudio));
+    btnPause.innerHTML =
+      status === "paused"
+        ? `${icons.play(14)}<span>${t("meeting.resume")}</span>`
+        : `${icons.pause(14)}<span>${t("meeting.pause")}</span>`;
+    meterEl.classList.toggle("hidden", !isLive());
+    if (!isLive()) {
+      meterFillEl.style.width = "0%";
+      meterEl.classList.remove("is-hot", "is-live");
     }
+    renderHint();
   }
 
   function tickTimer(): void {
@@ -246,32 +253,42 @@ export function createMeetingPane(opts: {
     if (status === "recording" && recordingStartedAt != null) {
       ms += Date.now() - recordingStartedAt;
     }
-    durationMs = ms;
     timerEl.textContent = formatDuration(ms);
   }
 
   function startTimer(): void {
-    stopTimer();
+    window.clearInterval(timerId);
     timerId = window.setInterval(tickTimer, 250);
     tickTimer();
   }
 
   function stopTimer(): void {
-    if (timerId != null) {
-      window.clearInterval(timerId);
-      timerId = undefined;
+    window.clearInterval(timerId);
+    timerId = undefined;
+  }
+
+  /** Move the pane to a recorder state, keeping the timer consistent. */
+  function setStatus(next: PaneStatus): void {
+    if (status === next) return;
+    if (status === "recording" && recordingStartedAt != null) {
+      accumulatedMs += Date.now() - recordingStartedAt;
+      recordingStartedAt = null;
     }
+    status = next;
+    if (next === "recording") {
+      recordingStartedAt = Date.now();
+      startTimer();
+    } else if (next !== "paused") {
+      stopTimer();
+    }
+    if (next !== "recording") speaking = false;
+    updateStatusUi();
+    tickTimer();
+    renderTranscript();
   }
 
   async function persist(
-    patch: {
-      title?: string;
-      durationMs?: number;
-      status?: MeetingStatus;
-      transcript?: string;
-      notes?: string;
-      summary?: string;
-    },
+    patch: { title?: string; notes?: string; summary?: string },
     saveOpts?: { quiet?: boolean }
   ): Promise<void> {
     if (disposed) return;
@@ -279,341 +296,134 @@ export function createMeetingPane(opts: {
       await opts.api.saveMeeting({ id: opts.meetingId, ...patch });
       if (!saveOpts?.quiet) flashSaved();
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : String(err),
-        "error"
-      );
+      showToast(err instanceof Error ? err.message : String(err), "error");
     }
   }
 
   function schedulePersistNotes(): void {
-    if (saveTimer != null) window.clearTimeout(saveTimer);
+    window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => {
       saveTimer = undefined;
-      void persist({ notes, durationMs }, { quiet: true }).then(flashSaved);
+      void persist({ notes }, { quiet: true }).then(flashSaved);
     }, 500);
   }
 
-  function stopMeter(): void {
-    if (meterRaf) {
-      cancelAnimationFrame(meterRaf);
-      meterRaf = 0;
-    }
-    try {
-      void audioCtx?.close();
-    } catch {
-      /* ignore */
-    }
-    audioCtx = null;
-    analyser = null;
-    meterFillEl.style.width = "0%";
-    meterEl.classList.add("hidden");
-    meterEl.classList.remove("is-hot", "is-live");
-  }
-
-  function startMeter(stream: MediaStream): void {
-    stopMeter();
-    try {
-      const Ctx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext })
-          .webkitAudioContext;
-      if (!Ctx) return;
-      audioCtx = new Ctx();
-      const source = audioCtx.createMediaStreamSource(stream);
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 512;
-      analyser.smoothingTimeConstant = 0.7;
-      source.connect(analyser);
-      meterEl.classList.remove("hidden");
-      const data = new Uint8Array(analyser.fftSize);
-      const tick = () => {
-        if (!analyser) return;
-        analyser.getByteTimeDomainData(data);
-        let sum = 0;
-        for (let i = 0; i < data.length; i++) {
-          const v = (data[i]! - 128) / 128;
-          sum += v * v;
+  function onRecorderEvent(ev: RecorderEvent): void {
+    if (disposed || ev.meetingId !== opts.meetingId) return;
+    switch (ev.type) {
+      case "state":
+        if (ev.state === "done") {
+          finalPercent = null;
+          setStatus("done");
+        } else {
+          setStatus(ev.state);
         }
-        const rms = Math.sqrt(sum / data.length);
-        // Boost quiet speech so the bar is readable without shouting.
-        const level = Math.min(1, rms * 4.2);
-        const pct = Math.round(level * 100);
+        break;
+      case "stt":
+        stt = ev.stt;
+        sttPercent = ev.percent ?? null;
+        renderHint();
+        renderTranscript();
+        break;
+      case "text":
+        transcript = ev.transcript;
+        renderTranscript();
+        break;
+      case "level": {
+        const pct = Math.round(Math.min(1, ev.level * 2.2) * 100);
         meterFillEl.style.width = `${pct}%`;
         meterEl.classList.toggle("is-live", pct >= 8);
         meterEl.classList.toggle("is-hot", pct >= 55);
-        meterRaf = requestAnimationFrame(tick);
-      };
-      meterRaf = requestAnimationFrame(tick);
-      void audioCtx.resume();
-    } catch {
-      stopMeter();
-    }
-  }
-
-  function stopRecognition(): void {
-    wantRecognition = false;
-    if (recognitionRestartTimer != null) {
-      window.clearTimeout(recognitionRestartTimer);
-      recognitionRestartTimer = undefined;
-    }
-    if (!recognition) return;
-    try {
-      recognition.onend = null;
-      recognition.onerror = null;
-      recognition.onresult = null;
-      recognition.stop();
-    } catch {
-      try {
-        recognition.abort();
-      } catch {
-        /* ignore */
-      }
-    }
-    recognition = null;
-  }
-
-  function startRecognition(): void {
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      sttHintEl.textContent = t("meeting.sttUnsupported");
-      return;
-    }
-    stopRecognition();
-    wantRecognition = true;
-    sttHintEl.textContent = t("meeting.sttLive");
-    const rec = new Ctor();
-    recognition = rec;
-    rec.lang = speechLang();
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.onresult = (ev) => {
-      let interim = "";
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const result = ev.results[i];
-        if (!result) continue;
-        const text = result[0]?.transcript ?? "";
-        if (result.isFinal) {
-          transcriptFinal = `${transcriptFinal}${transcriptFinal && !transcriptFinal.endsWith("\n") ? " " : ""}${text}`.trimStart();
-          if (!transcriptFinal.endsWith("\n")) transcriptFinal += "\n";
-          transcriptInterim = "";
-          void persist(
-            { transcript: transcriptFinal, durationMs },
-            { quiet: true }
-          );
-        } else {
-          interim += text;
+        if (speaking !== ev.speaking) {
+          speaking = ev.speaking;
+          renderTranscript();
         }
+        break;
       }
-      if (interim) transcriptInterim = interim;
-      renderTranscript();
-    };
-    rec.onerror = (ev) => {
-      const err = ev.error || "";
-      if (err === "aborted" || err === "no-speech") return;
-      if (err === "not-allowed" || err === "service-not-allowed") {
-        wantRecognition = false;
-        sttHintEl.textContent = t("meeting.sttDenied");
-        return;
+      case "warning": {
+        const mac = navigator.userAgent.includes("Mac");
+        const key =
+          ev.warning === "mic-unavailable"
+            ? "meeting.micDenied"
+            : ev.warning === "system-audio-silent"
+              ? mac
+                ? "meeting.sysAudioSilentMac"
+                : "meeting.sysAudioSilent"
+              : "meeting.sysAudioUnavailable";
+        showToast(t(key), "info");
+        break;
       }
-      if (err === "network") {
-        sttHintEl.textContent = t("meeting.sttNetwork");
-      } else {
-        sttHintEl.textContent = t("meeting.sttError");
-      }
-      // Windows Chromium often ends the session after errors — soft restart.
-      if (wantRecognition && status === "recording") {
-        if (recognitionRestartTimer != null) {
-          window.clearTimeout(recognitionRestartTimer);
+      case "final":
+        if (ev.percent != null && !ev.ok) {
+          finalPercent = ev.percent;
+          renderHint();
+          break;
         }
-        recognitionRestartTimer = window.setTimeout(() => {
-          recognitionRestartTimer = undefined;
-          if (wantRecognition && status === "recording") startRecognition();
-        }, 600);
-      }
-    };
-    rec.onend = () => {
-      if (!wantRecognition || status !== "recording") return;
-      // Avoid tight restart loops on Windows when the engine auto-stops.
-      if (recognitionRestartTimer != null) {
-        window.clearTimeout(recognitionRestartTimer);
-      }
-      recognitionRestartTimer = window.setTimeout(() => {
-        recognitionRestartTimer = undefined;
-        if (!wantRecognition || status !== "recording") return;
-        try {
-          rec.start();
-          sttHintEl.textContent = t("meeting.sttLive");
-        } catch {
-          try {
-            startRecognition();
-          } catch {
-            sttHintEl.textContent = t("meeting.sttError");
-          }
-        }
-      }, 250);
-    };
-    try {
-      rec.start();
-    } catch {
-      sttHintEl.textContent = t("meeting.sttError");
+        transcript = ev.transcript;
+        accumulatedMs = ev.durationMs;
+        recordingStartedAt = null;
+        finalPercent = null;
+        tickTimer();
+        renderTranscript();
+        showToast(ev.ok ? t("meeting.finalReady") : t("meeting.recSaved"), "ok");
+        break;
     }
   }
 
   async function startRecording(): Promise<void> {
-    if (status === "recording" || status === "paused") return;
-    try {
-      // Prefer pickup of quiet speech: AGC on, light noise suppression.
-      mediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          autoGainControl: true,
-          noiseSuppression: false,
-          ...({
-            googAutoGainControl: true,
-            googNoiseSuppression: false,
-            googHighpassFilter: false,
-          } as MediaTrackConstraints),
-        },
-        video: false,
-      });
-    } catch {
-      showToast(t("meeting.micDenied"), "error");
-      return;
-    }
-    chunks.length = 0;
-    const mimeType = pickMimeType();
-    try {
-      mediaRecorder = mimeType
-        ? new MediaRecorder(mediaStream, { mimeType })
-        : new MediaRecorder(mediaStream);
-    } catch {
-      mediaStream.getTracks().forEach((tr) => tr.stop());
-      mediaStream = null;
-      showToast(t("meeting.recUnsupported"), "error");
-      return;
-    }
-    mediaRecorder.ondataavailable = (ev) => {
-      if (ev.data.size > 0) chunks.push(ev.data);
-    };
-    mediaRecorder.start(1000);
-    status = "recording";
-    recordingStartedAt = Date.now();
-    startTimer();
-    startMeter(mediaStream);
-    // Let the mic stream settle before starting STT (helps quiet speech).
-    window.setTimeout(() => {
-      if (status === "recording") startRecognition();
-    }, 180);
+    if (isLive() || starting) return;
+    starting = true;
     updateStatusUi();
-    await persist({ status: "recording", durationMs });
+    try {
+      const res = await opts.api.startMeetingRecording(opts.meetingId, {
+        systemAudio,
+      });
+      if (!res.ok) {
+        const key =
+          res.error === "busy"
+            ? "meeting.busy"
+            : res.error === "finalizing"
+              ? "meeting.finalizingWait"
+              : res.error === "mic"
+                ? "meeting.micDenied"
+                : res.error === "not_found"
+                  ? "meeting.notFound"
+                  : "meeting.recUnsupported";
+        showToast(t(key), "error");
+        return;
+      }
+      stt = stt ?? "loading";
+      setStatus("recording");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      starting = false;
+      updateStatusUi();
+    }
   }
 
   async function pauseOrResume(): Promise<void> {
-    if (!mediaRecorder) return;
     if (status === "recording") {
-      try {
-        mediaRecorder.pause();
-      } catch {
-        /* ignore */
-      }
-      if (recordingStartedAt != null) {
-        accumulatedMs += Date.now() - recordingStartedAt;
-        recordingStartedAt = null;
-      }
-      durationMs = accumulatedMs;
-      status = "paused";
-      wantRecognition = false;
-      try {
-        recognition?.stop();
-      } catch {
-        /* ignore */
-      }
-      updateStatusUi();
-      tickTimer();
-      await persist({ status: "paused", durationMs, transcript: transcriptFinal });
-      return;
-    }
-    if (status === "paused") {
-      try {
-        mediaRecorder.resume();
-      } catch {
-        /* ignore */
-      }
-      status = "recording";
-      recordingStartedAt = Date.now();
-      startRecognition();
-      updateStatusUi();
-      await persist({ status: "recording", durationMs });
+      await opts.api.pauseMeetingRecording(opts.meetingId);
+    } else if (status === "paused") {
+      await opts.api.resumeMeetingRecording(opts.meetingId);
     }
   }
 
   async function stopRecording(): Promise<void> {
-    if (!mediaRecorder) return;
-    const recorder = mediaRecorder;
-    wantRecognition = false;
-    stopRecognition();
-    if (recordingStartedAt != null) {
-      accumulatedMs += Date.now() - recordingStartedAt;
-      recordingStartedAt = null;
-    }
-    durationMs = accumulatedMs;
-    stopTimer();
-    tickTimer();
-
-    const blob = await new Promise<Blob>((resolve) => {
-      recorder.onstop = () => {
-        resolve(
-          new Blob(chunks, {
-            type: recorder.mimeType || "audio/webm",
-          })
-        );
-      };
-      try {
-        if (recorder.state !== "inactive") recorder.stop();
-        else resolve(new Blob(chunks, { type: "audio/webm" }));
-      } catch {
-        resolve(new Blob(chunks, { type: "audio/webm" }));
-      }
-    });
-
-    stopMeter();
-    mediaStream?.getTracks().forEach((tr) => tr.stop());
-    mediaStream = null;
-    mediaRecorder = null;
-    status = "done";
-    updateStatusUi();
-
-    try {
-      const buf = await blob.arrayBuffer();
-      await opts.api.saveMeetingAudio(opts.meetingId, buf);
-      await persist({
-        status: "done",
-        durationMs,
-        transcript: transcriptFinal,
-        notes,
-      });
-      showToast(t("meeting.recSaved"), "ok");
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : String(err),
-        "error"
-      );
-    }
+    if (!isLive()) return;
+    btnStop.disabled = true;
+    const res = await opts.api.stopMeetingRecording(opts.meetingId);
+    if (!res.ok) showToast(t("meeting.recSaveFail"), "error");
   }
 
   async function runSummarize(): Promise<void> {
     if (summarizing) return;
-    if (status === "recording" || status === "paused") {
+    if (isLive() || status === "finalizing") {
       showToast(t("meeting.stopFirst"), "info");
       return;
     }
-    await persist({
-      transcript: transcriptFinal,
-      notes,
-      durationMs,
-    });
+    await persist({ notes }, { quiet: true });
     summarizing = true;
     updateStatusUi();
     btnSummarize.classList.add("is-busy");
@@ -630,10 +440,7 @@ export function createMeetingPane(opts: {
       flashSaved();
       showToast(t("meeting.summaryReady"), "ok");
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : String(err),
-        "error"
-      );
+      showToast(err instanceof Error ? err.message : String(err), "error");
       renderSummary();
     } finally {
       summarizing = false;
@@ -643,22 +450,20 @@ export function createMeetingPane(opts: {
   }
 
   async function runExport(): Promise<void> {
-    await persist({
-      transcript: transcriptFinal,
-      notes,
-      summary,
-      durationMs,
-    });
+    await persist({ notes, summary }, { quiet: true });
     const res = await opts.api.exportMeeting(opts.meetingId);
     if (!res.ok) {
-      if (!res.canceled) {
-        showToast(res.error || t("meeting.exportFail"), "error");
-      }
+      if (!res.canceled) showToast(res.error || t("meeting.exportFail"), "error");
       return;
     }
     showToast(t("meeting.exportOk"), "ok");
   }
 
+  btnSystemAudio.onclick = () => {
+    systemAudio = !systemAudio;
+    saveSystemAudioPref(systemAudio);
+    updateStatusUi();
+  };
   btnRecord.onclick = () => void startRecording();
   btnPause.onclick = () => void pauseOrResume();
   btnStop.onclick = () => void stopRecording();
@@ -684,14 +489,25 @@ export function createMeetingPane(opts: {
     schedulePersistNotes();
   });
 
+  const unsubscribe = opts.api.onMeetingRecorderEvent(onRecorderEvent);
+
   renderTranscript();
   renderSummary();
   updateStatusUi();
   tickTimer();
 
-  if (!getSpeechRecognitionCtor()) {
-    sttHintEl.textContent = t("meeting.sttUnsupported");
-  }
+  // Re-attach to a recording that kept running while this pane was closed.
+  void opts.api.getMeetingRecorderState().then((list) => {
+    const snap = list.find((s) => s.meetingId === opts.meetingId);
+    if (!snap || disposed) return;
+    transcript = snap.transcript;
+    stt = snap.stt;
+    sttPercent = snap.sttPercent;
+    accumulatedMs = snap.elapsedMs;
+    recordingStartedAt = null;
+    setStatus(snap.state);
+    renderTranscript();
+  });
 
   return {
     el,
@@ -705,21 +521,14 @@ export function createMeetingPane(opts: {
     },
     dispose() {
       disposed = true;
-      wantRecognition = false;
-      stopRecognition();
-      stopMeter();
+      unsubscribe();
       stopTimer();
-      if (saveTimer != null) window.clearTimeout(saveTimer);
-      try {
-        if (mediaRecorder && mediaRecorder.state !== "inactive") {
-          mediaRecorder.stop();
-        }
-      } catch {
-        /* ignore */
+      window.clearTimeout(savedTimer);
+      if (saveTimer != null) {
+        window.clearTimeout(saveTimer);
+        void opts.api.saveMeeting({ id: opts.meetingId, notes });
       }
-      mediaStream?.getTracks().forEach((tr) => tr.stop());
-      mediaStream = null;
-      mediaRecorder = null;
+      // The recording itself keeps going in the main process.
       el.remove();
     },
   };

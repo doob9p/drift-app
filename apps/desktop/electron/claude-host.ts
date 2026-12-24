@@ -2,20 +2,26 @@ import {
   extractEditedFile,
   extractHookEvent,
   isStrayHookAfterStop,
+  isSubagentHook,
   mapAgentHookToStatus,
   mapHookToStatus,
+  subagentHookStatus,
   type ClaudeAgentStatus,
 } from "./claude-hooks";
 import {
   AGENT_HOOK_RELAY_SOURCE,
   agentHookCommand,
+  agentNodeLauncherSource,
   buildAgentCommand,
   detectAgentCli,
   hasCodexSession,
   isAgentSessionId,
   resumableSessionId,
   mergeGeminiHooks,
+  driftMcpServer,
+  mergeGeminiMcp,
   type AgentKind,
+  type DriftMcpServer,
 } from "./agent-cli";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
@@ -66,8 +72,8 @@ function call(method, route, body) {
   });
 }
 const TOOLS = [
-  { name: "list_sessions", description: "List other Claude sessions on the Drift board.", inputSchema: { type: "object", properties: {} } },
-  { name: "send_to_session", description: "Send a message into another Claude session on the Drift board.", inputSchema: { type: "object", properties: { session: { type: "string" }, message: { type: "string" }, wait_for_reply: { type: "boolean" } }, required: ["session", "message"] } },
+  { name: "list_sessions", description: "List other agent sessions on the Drift board (Claude, Codex, Gemini) with folder and status.", inputSchema: { type: "object", properties: {} } },
+  { name: "send_to_session", description: "Send a message into another agent session (Claude, Codex or Gemini) on the Drift board. It is typed into that session and submitted.", inputSchema: { type: "object", properties: { session: { type: "string" }, message: { type: "string" }, wait_for_reply: { type: "boolean" } }, required: ["session", "message"] } },
   { name: "session_create", description: "Open a NEW Claude session card on the Drift board, beside this one and linked to it, in a folder under the user's home (a missing folder is created only if the user agrees). Use it when the user wants work handed to a separate project or session. prompt is put in the new session's input box but NOT sent: the user reads it and presses Enter. The new session cannot see this conversation, so write prompt self-contained: goal, decisions already made, files to read first. Returns the session name to use with send_to_session. At most 3 per session.", inputSchema: { type: "object", properties: {
     cwd: { type: "string", description: "Folder for the new session, absolute or starting with ~ (must be inside the home folder)" },
     title: { type: "string", description: "Card title (default: folder name)" },
@@ -138,15 +144,15 @@ async function handle(msg) {
   const { id, method, params } = msg;
   if (id === undefined) return;
   if (method === "initialize") return reply(id, { protocolVersion: params?.protocolVersion || "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "drift", version: "0.1.0" } });
-  if (method === "tools/list") return reply(id, { tools: TOOLS });
+  if (method === "tools/list") return reply(id, { tools: PORT && CARD ? TOOLS : [] }); // none outside a Drift card (Gemini loads it from user settings)
   if (method === "tools/call") {
     const args = params?.arguments || {};
     if (params?.name === "list_sessions") {
       const r = await call("GET", "sessions");
       if (r.error) return reply(id, text(r.error, true));
       const sessions = Array.isArray(r.sessions) ? r.sessions : [];
-      if (!sessions.length) return reply(id, text("No other Claude sessions on the Drift board."));
-      return reply(id, text(sessions.map((s) => "- " + s.name + ": folder " + (s.folder || "?") + ", status " + (s.state || "?")).join("\\n")));
+      if (!sessions.length) return reply(id, text("No other agent sessions on the Drift board."));
+      return reply(id, text(sessions.map((s) => "- " + s.name + " (" + (s.agent || "claude") + "): folder " + (s.folder || "?") + ", status " + (s.state || "?")).join("\\n")));
     }
     if (params?.name === "send_to_session") {
       const r = await call("POST", "send", { session: args.session, message: args.message, wait: args.wait_for_reply === true });
@@ -208,6 +214,9 @@ process.stdin.on("data", (chunk) => {
 });
 `;
 
+/** Codex / Gemini: Enter after a pasted message, once the paste landed (as handoff:deliver). */
+const AGENT_ENTER_DELAY_MS = 300;
+
 const PARENT_SESSION_VARS = [
   "CLAUDECODE",
   "CLAUDE_PID",
@@ -228,6 +237,8 @@ export type ClaudeSessionRecord = {
   cwd: string;
   sessionId: string;
   status: ClaudeAgentStatus;
+  /** Codex / Gemini card; omitted for Claude. */
+  agent?: AgentKind;
 };
 
 export type ClaudeHookPayload = {
@@ -688,8 +699,27 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     return dest;
   }
 
+  /** drift-node.sh pointing at the running Drift (see agentNodeLauncherSource). */
+  function agentLauncherPath(): string {
+    const dest = path.join(deps.userDataDir(), "drift-node.sh");
+    const source = agentNodeLauncherSource(process.execPath);
+    let current = "";
+    try {
+      current = readFileSync(dest, "utf8");
+    } catch {
+      /* first run */
+    }
+    if (current !== source) {
+      mkdirSync(path.dirname(dest), { recursive: true });
+      const tmp = `${dest}.${process.pid}.tmp`;
+      writeFileSync(tmp, source, { encoding: "utf8", mode: 0o755 });
+      renameSync(tmp, dest);
+    }
+    return dest;
+  }
+
   /** Add Drift's hook to ~/.gemini/settings.json (kept alongside the user's own). */
-  function ensureGeminiHooks(hookCommand: string): void {
+  function ensureGeminiHooks(hookCommand: string, mcp?: DriftMcpServer): void {
     const dir = path.join(os.homedir(), ".gemini");
     const file = path.join(dir, "settings.json");
     let settings: Record<string, unknown> = {};
@@ -703,7 +733,9 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         return;
       }
     }
-    const next = mergeGeminiHooks(settings, hookCommand);
+    const withHooks = mergeGeminiHooks(settings, hookCommand);
+    const withMcp = mcp ? mergeGeminiMcp(withHooks ?? settings, mcp) : null;
+    const next = withMcp ?? withHooks;
     if (!next) return;
     mkdirSync(dir, { recursive: true });
     const tmp = `${file}.drift-${process.pid}.tmp`;
@@ -861,9 +893,16 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       }
       const event = extractHookEvent(raw);
       const agent = agentByCard.get(cardId);
-      const status = agent ? mapAgentHookToStatus(event) : mapHookToStatus(event);
       const prev = lastStatus.get(cardId);
-      if (isStrayHookAfterStop(prev, status, event)) {
+      // Subagent hooks always reach the renderer (it lists the subagents),
+      // but never restart a finished parent turn.
+      const subagentHook = !agent && isSubagentHook(event, raw);
+      const status = agent
+        ? mapAgentHookToStatus(event)
+        : subagentHook
+          ? subagentHookStatus(prev, mapHookToStatus(event))
+          : mapHookToStatus(event);
+      if (!subagentHook && isStrayHookAfterStop(prev, status, event)) {
         try {
           appendFileSync(
             path.join(deps.userDataDir(), "claude-hooks-ignored.log"),
@@ -930,6 +969,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
           folder: s.cwd,
           state: s.status,
           cardId: s.cardId,
+          agent: s.agent ?? "claude",
         }));
         sendJson(res, 200, { sessions });
         return;
@@ -954,12 +994,18 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
           sendJson(res, 404, { error: `Session not found: ${targetName}` });
           return;
         }
-        // Bracketed paste + Enter (same idea as Patchbay).
-        const paste = `\x1b[200~${message}\x1b[201~\r`;
-        const ok = deps.writeToTab(hit.tabId, paste);
+        // Bracketed paste + Enter (same idea as Patchbay). Codex / Gemini read
+        // an Enter that arrives with the paste as a newline, so it goes alone.
+        const paste = `\x1b[200~${message}\x1b[201~`;
+        const ok = hit.agent
+          ? deps.writeToTab(hit.tabId, paste)
+          : deps.writeToTab(hit.tabId, `${paste}\r`);
         if (!ok) {
           sendJson(res, 500, { error: "Target session PTY is not available" });
           return;
+        }
+        if (hit.agent) {
+          setTimeout(() => deps.writeToTab(hit.tabId, "\r"), AGENT_ENTER_DELAY_MS);
         }
         deps.onSessionSend?.(cardId, hit.cardId);
         sendJson(res, 200, { result: "sent" });
@@ -1181,10 +1227,15 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       return { ok: false, error: `Working folder not found: ${input.cwd}` };
     }
     await startServer();
-    const hookCommand = agentHookCommand(process.execPath, agentRelayPath());
+    const launcher = agentLauncherPath();
+    const hookCommand = agentHookCommand(launcher, agentRelayPath());
+    // Drift MCP (list_sessions, send_to_session, web/pdf/flow tools…) for the
+    // agent too. The env-prefixed launcher is POSIX only, like the hook command.
+    const mcp =
+      process.platform === "win32" ? undefined : driftMcpServer(launcher, mcpScriptPath());
     if (input.agent === "gemini") {
       try {
-        ensureGeminiHooks(hookCommand);
+        ensureGeminiHooks(hookCommand, mcp);
       } catch {
         /* status falls back to idle; the card still works */
       }
@@ -1201,6 +1252,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       resumeId,
       initialPrompt: resumeId ? undefined : input.initialPrompt,
       addDirs: input.addDirs?.filter((d) => d && existsSync(d)),
+      mcp: input.agent === "codex" ? mcp : undefined,
     });
     try {
       const backend = createLocalPty({

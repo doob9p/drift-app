@@ -7796,6 +7796,16 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   opacity: 0.7;
 }
 
+/* 시스템 소리 녹음 토글: 켜져 있으면 강조 */
+.meeting-btn-toggle {
+  color: var(--text-3);
+}
+
+.meeting-btn-toggle.is-on {
+  color: #9ec9ea;
+  background: rgba(91, 159, 212, 0.14);
+}
+
 .meeting-saved {
   font-size: 0.7rem;
   font-weight: 600;
@@ -7880,9 +7890,60 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   color: var(--text-3);
 }
 
+.meeting-line {
+  margin: 0 0 0.3rem;
+}
+
+.meeting-ts {
+  display: inline-block;
+  min-width: 2.6rem;
+  margin-right: 0.45rem;
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
 .meeting-interim {
   color: var(--text-3);
-  font-style: italic;
+}
+
+/* 말하는 중: 받아쓰기가 곧 붙는다는 표시 */
+.meeting-dots {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: 3.05rem;
+}
+
+.meeting-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: meeting-dot 1.1s ease-in-out infinite;
+}
+
+.meeting-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.meeting-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes meeting-dot {
+  0%, 80%, 100% { opacity: 0.25; }
+  40% { opacity: 1; }
+}
+
+.meeting-hint[data-stt="downloading"],
+.meeting-hint[data-stt="loading"],
+.meeting-hint[data-stt="finalizing"] {
+  color: #9ec9ea;
+}
+
+.meeting-hint[data-stt="error"],
+.meeting-hint[data-stt="unsupported"] {
+  color: #e6b37a;
 }
 
 .meeting-pane[data-status="recording"] .meeting-timer {
@@ -14356,6 +14417,118 @@ button.git-session:hover {
 }
 .claude-subagents-toggle:hover { background: var(--hover); color: var(--text); }
 
+/* Claude Code's own subagents (Agent tool): header chip + tray above the composer. */
+.claude-agents-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.1rem 0.45rem;
+  border: 1px solid color-mix(in srgb, var(--claude) 45%, transparent);
+  border-radius: 999px;
+  background: var(--claude-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.6rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.claude-agents-chip.is-hidden { display: none; }
+.claude-agents-chip:hover { background: color-mix(in srgb, var(--claude) 26%, var(--panel)); }
+.claude-agents-chip[aria-expanded="true"] { border-color: var(--claude); }
+.claude-agents-chip[data-status="waiting"] {
+  border-color: color-mix(in srgb, var(--warn) 50%, transparent);
+  background: var(--warn-soft);
+}
+.claude-agents-chip[data-status="error"] {
+  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
+  background: var(--danger-soft);
+}
+.claude-agents-chip[data-status="done"] {
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+  background: var(--ok-soft);
+}
+.claude-agents-count {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.claude-agents-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--claude);
+}
+.claude-agents-dot[data-status="running"] { animation: claude-agents-pulse 1.4s ease-in-out infinite; }
+.claude-agents-dot[data-status="waiting"] { background: var(--warn); }
+.claude-agents-mark {
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: var(--ok);
+}
+.claude-agents-mark[data-status="error"] { color: var(--danger); }
+@keyframes claude-agents-pulse {
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .claude-agents-dot[data-status="running"] { animation: none; }
+}
+
+.claude-agents-tray {
+  flex: 0 0 auto;
+  max-height: 9.5rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0.3rem 0.4rem;
+  border-top: 1px solid var(--line-strong);
+  background: var(--panel-2);
+}
+.claude-agents-tray.is-hidden { display: none; }
+.claude-agents-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 1.6rem;
+  padding: 0 0.35rem;
+  border-radius: 6px;
+  font-size: 0.7rem;
+}
+.claude-agents-row:hover { background: var(--hover); }
+.claude-agents-name {
+  flex: 0 1 auto;
+  max-width: 45%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.claude-agents-row[data-status="done"] .claude-agents-name { color: var(--text-2); }
+.claude-agents-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  color: var(--text-2);
+}
+.claude-agents-row[data-status="waiting"] .claude-agents-detail { color: var(--warn); }
+.claude-agents-row[data-status="error"] .claude-agents-detail { color: var(--danger); }
+.claude-agents-time {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.board-card-claude[data-agent] .claude-agents-chip,
+.board-card-claude[data-agent] .claude-agents-tray { display: none; }
+
 .claude-subagent-btn,
 .claude-return-btn {
   flex: 0 0 auto;
@@ -14669,6 +14842,84 @@ button.git-session:hover {
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text-2);
+}
+
+/* "여럿이 같이 풀기" sheet. */
+.race-agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.race-agent {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 0.76rem;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.race-agent:has(input:checked) { color: var(--text); border-color: color-mix(in srgb, var(--text-2) 55%, transparent); }
+.race-agent input { width: auto; flex: none; padding: 0; margin: 0; }
+
+/* Codex review modal (reuses the verify modal frame). */
+.modal.modal-review { grid-template-rows: auto auto auto minmax(0, 1fr); }
+.review-auto { margin: 0 0 0 auto; }
+.review-findings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  display: grid;
+  gap: 0.45rem;
+  align-content: start;
+}
+.review-findings:empty { display: none; }
+.review-finding {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.5rem 0.6rem;
+  background: color-mix(in srgb, var(--panel-2) 60%, transparent);
+}
+.review-finding-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.review-prio {
+  flex: none;
+  padding: 0.02rem 0.32rem;
+  border-radius: 5px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  color: var(--text-2);
+  background: color-mix(in srgb, var(--text-3) 18%, transparent);
+}
+.review-finding[data-priority="0"] .review-prio,
+.review-finding[data-priority="1"] .review-prio {
+  color: var(--text);
+  background: color-mix(in srgb, var(--danger) 28%, transparent);
+}
+.review-loc {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.68rem;
+  color: var(--text-3);
+  word-break: break-all;
+}
+.review-loc[hidden] { display: none; }
+.review-body {
+  margin: 0.3rem 0 0;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 /* Codex / Gemini CLI cards (kind "claude" with data-agent). */

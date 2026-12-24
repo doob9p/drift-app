@@ -1,5 +1,6 @@
 import type { IconNode } from "lucide";
 import {
+  Volume2,
   History,
   Bot,
   Gamepad2,
@@ -182,6 +183,7 @@ export const icons = {
   copy: (size = 14) => lucideSvg(Copy, { size }),
   paste: (size = 14) => lucideSvg(ClipboardPaste, { size }),
   mic: (size = 14) => lucideSvg(Mic, { size }),
+  volume: (size = 14) => lucideSvg(Volume2, { size }),
   pause: (size = 14) => lucideSvg(Pause, { size }),
   play: (size = 14) => lucideSvg(Play, { size }),
   stopRec: (size = 14) => lucideSvg(Square, { size, strokeWidth: 2.25 }),

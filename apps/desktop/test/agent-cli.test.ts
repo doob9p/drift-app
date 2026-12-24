@@ -6,7 +6,11 @@ import {
   DRIFT_HOOK_MARKER,
   GEMINI_HOOK_EVENTS,
   agentHookCommand,
+  agentNodeLauncherSource,
   buildAgentCommand,
+  driftMcpServer,
+  DRIFT_MCP_MARKER,
+  mergeGeminiMcp,
   hasCodexSession,
   hookSessionId,
   mergeGeminiHooks,
@@ -15,11 +19,18 @@ import {
 import { isStrayHookAfterStop, mapAgentHookToStatus, mapHookToStatus } from "../electron/claude-hooks";
 
 const SID = "01a2a0cb-f88f-7361-8c7d-46479b226c1d";
-const HOOK = agentHookCommand("/Apps/Drift", "/data/drift-agent-hook.cjs");
+const HOOK = agentHookCommand("/data/drift-node.sh", "/data/drift-agent-hook.cjs");
 
 describe("agentHookCommand", () => {
-  it("has no per-card values, so every card shares one trusted hook", () => {
-    expect(HOOK).toBe(`ELECTRON_RUN_AS_NODE=1 '/Apps/Drift' '/data/drift-agent-hook.cjs'`);
+  it("has no per-card values and no Electron path, so every card and build shares one trusted hook", () => {
+    expect(HOOK).toBe(`/bin/sh '/data/drift-node.sh' '/data/drift-agent-hook.cjs'`);
+    expect(HOOK).not.toContain("Electron");
+  });
+
+  it("the launcher runs the given script with the running Drift as Node", () => {
+    const src = agentNodeLauncherSource("/Applications/Drift.app/Contents/MacOS/Drift");
+    expect(src.startsWith("#!/bin/sh\n")).toBe(true);
+    expect(src).toContain(`ELECTRON_RUN_AS_NODE=1 exec '/Applications/Drift.app/Contents/MacOS/Drift' "$@"`);
   });
 });
 
@@ -53,7 +64,7 @@ describe("buildAgentCommand", () => {
   it("codex: hook command quotes survive TOML and the shell", () => {
     const cmd = buildAgentCommand({ agent: "codex", cliPath: "codex", hookCommand: HOOK });
     // The shell sees single-quoted args; inner single quotes are escaped as '\''.
-    expect(cmd).toContain(`command="ELECTRON_RUN_AS_NODE=1 '\\''/Apps/Drift'\\''`);
+    expect(cmd).toContain(`command="/bin/sh '\\''/data/drift-node.sh'\\'' '\\''/data/drift-agent-hook.cjs'\\''"`);
   });
 
   it("gemini: resume, extra dirs and an interactive first prompt", () => {
@@ -91,10 +102,10 @@ describe("mergeGeminiHooks", () => {
   it("is idempotent and replaces an older Drift entry", () => {
     const once = mergeGeminiHooks({}, HOOK)!;
     expect(mergeGeminiHooks(once, HOOK)).toBeNull();
-    const moved = mergeGeminiHooks(once, agentHookCommand("/New/Drift", "/data/drift-agent-hook.cjs"))!;
+    const moved = mergeGeminiHooks(once, agentHookCommand("/new-data/drift-node.sh", "/data/drift-agent-hook.cjs"))!;
     const groups = (moved.hooks as Record<string, unknown[]>).AfterAgent;
     expect(groups).toHaveLength(1);
-    expect(JSON.stringify(groups)).toContain("/New/Drift");
+    expect(JSON.stringify(groups)).toContain("/new-data/drift-node.sh");
   });
 });
 
@@ -152,5 +163,61 @@ describe("agent hook statuses", () => {
   it("a new Gemini turn after done is not a stray hook", () => {
     expect(isStrayHookAfterStop("done", "running", "BeforeAgent")).toBe(false);
     expect(isStrayHookAfterStop("done", "running", "BeforeTool")).toBe(false);
+  });
+});
+
+describe("Drift MCP for Codex / Gemini cards", () => {
+  const server = driftMcpServer("/data/drift-node.sh", "/data/claude-mcp-sessions.cjs");
+
+  it("has no per-card values: port and card id come from the PTY env", () => {
+    expect(server).toEqual({
+      command: "/bin/sh",
+      args: ["/data/drift-node.sh", "/data/claude-mcp-sessions.cjs"],
+      passEnv: ["DRIFT_HOOK_PORT", "DRIFT_CARD_ID"],
+    });
+  });
+
+  it("codex: adds the server with -c before the prompt", () => {
+    const cmd = buildAgentCommand({
+      agent: "codex",
+      cliPath: "/bin/codex",
+      hookCommand: HOOK,
+      initialPrompt: "hi",
+      mcp: server,
+    });
+    expect(cmd).toContain(
+      `-c 'mcp_servers.drift={command="/bin/sh",args=["/data/drift-node.sh","/data/claude-mcp-sessions.cjs"],env_vars=["DRIFT_HOOK_PORT","DRIFT_CARD_ID"]}'`
+    );
+    expect(cmd.endsWith(`'hi'`)).toBe(true);
+  });
+
+  it("gemini: the command line does not carry the server", () => {
+    const cmd = buildAgentCommand({ agent: "gemini", cliPath: "/bin/gemini", hookCommand: HOOK, mcp: server });
+    expect(cmd).not.toContain("mcp");
+  });
+
+  it("gemini: adds the server to settings, keeping the user's servers", () => {
+    const out = mergeGeminiMcp({ ui: { theme: "x" }, mcpServers: { other: { command: "o" } } }, server)!;
+    expect(out.ui).toEqual({ theme: "x" });
+    const servers = out.mcpServers as Record<string, Record<string, unknown>>;
+    expect(servers.other).toEqual({ command: "o" });
+    expect(servers.drift).toEqual({
+      command: "/bin/sh",
+      args: ["/data/drift-node.sh", "/data/claude-mcp-sessions.cjs"],
+      env: { DRIFT_HOOK_PORT: "$DRIFT_HOOK_PORT", DRIFT_CARD_ID: "$DRIFT_CARD_ID" },
+      description: DRIFT_MCP_MARKER,
+    });
+    // Second launch: nothing to write.
+    expect(mergeGeminiMcp(out, server)).toBeNull();
+  });
+
+  it("gemini: leaves a drift server the user made alone", () => {
+    expect(mergeGeminiMcp({ mcpServers: { drift: { command: "mine" } } }, server)).toBeNull();
+  });
+
+  it("gemini: updates Drift's own entry when its data folder moved", () => {
+    const old = mergeGeminiMcp({}, driftMcpServer("/old-data/drift-node.sh", "/data/s.cjs"))!;
+    const out = mergeGeminiMcp(old, server)!;
+    expect((out.mcpServers as Record<string, { args: string[] }>).drift.args[0]).toBe("/data/drift-node.sh");
   });
 });

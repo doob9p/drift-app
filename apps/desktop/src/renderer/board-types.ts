@@ -1,4 +1,6 @@
 import type { SubagentRoleId } from "../shared/subagent-core.js";
+import type { ReviewInfo } from "../shared/codex-review-core.js";
+import type { RaceInfo } from "../shared/race-core.js";
 import type {
   VerifySkipReason,
   VerifyStatus,
@@ -138,6 +140,10 @@ export type ClaudeCard = BoardCardBase & {
   subagentBranch?: string;
   /** Local verify gate badge / last result. */
   verify?: ClaudeVerifyInfo;
+  /** Last Codex review of this card's changes. */
+  review?: ReviewInfo;
+  /** One racer of "여럿이 같이 풀기" (runs in its own worktree). */
+  race?: RaceInfo;
 };
 
 export type FlowCardRunStatus =

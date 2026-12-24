@@ -90,16 +90,98 @@ export function quoteForShell(p: string): string {
 }
 
 /**
- * The single hook command shared by every card. No per-card values in it, so
- * its content (and Codex's trust hash) stays the same across cards and launches.
+ * Shell script in Drift's data folder that runs a script with the running
+ * Drift's own Node (Electron as Node). Rewritten whenever an agent card opens,
+ * so it always points at the Drift that is running.
+ *
+ * Hooks and the MCP server start through it instead of naming the Electron
+ * binary themselves: Codex trusts a hook by a hash of its command, one slot per
+ * event, and the dev build (node_modules/…/Electron) and the installed app
+ * (/Applications/Drift.app/…) share the data folder. With the binary in the
+ * command, trusting one build untrusted the other and every Codex card stopped
+ * at "Hooks need review" (skipping it left the card without status hooks).
  */
-export function agentHookCommand(execPath: string, relayPath: string): string {
-  return `ELECTRON_RUN_AS_NODE=1 ${quoteForShell(execPath)} ${quoteForShell(relayPath)}`;
+export function agentNodeLauncherSource(execPath: string): string {
+  return `#!/bin/sh\n# ${DRIFT_HOOK_MARKER}: runs a Drift script with Drift's own Node. Rewritten by Drift.\nELECTRON_RUN_AS_NODE=1 exec ${quoteForShell(execPath)} "$@"\n`;
+}
+
+/**
+ * The single hook command shared by every card and every Drift build. No
+ * per-card values and no Electron path in it, so its content (and Codex's trust
+ * hash) stays the same across cards, launches, dev and installed builds.
+ */
+export function agentHookCommand(launcherPath: string, relayPath: string): string {
+  return `/bin/sh ${quoteForShell(launcherPath)} ${quoteForShell(relayPath)}`;
 }
 
 /** TOML basic string (for `codex -c key=value`). */
 function tomlString(s: string): string {
   return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * Drift's own MCP server (the same script and tools Claude cards get) as a
+ * stdio server entry for Codex / Gemini. Like the hook command it holds no
+ * per-card values and no Electron path: the server reads DRIFT_HOOK_PORT /
+ * DRIFT_CARD_ID from the card's PTY environment and starts through the
+ * launcher, so it is the same for every card and every Drift build.
+ *
+ * ELECTRON_RUN_AS_NODE is set inside the launcher, not in the server's env:
+ * Gemini refuses that variable as an MCP env override.
+ */
+export type DriftMcpServer = {
+  command: string;
+  args: string[];
+  /** Variables the CLI passes through from its own environment. */
+  passEnv: readonly string[];
+};
+
+export const DRIFT_MCP_ENV = ["DRIFT_HOOK_PORT", "DRIFT_CARD_ID"] as const;
+
+export function driftMcpServer(launcherPath: string, scriptPath: string): DriftMcpServer {
+  return {
+    command: "/bin/sh",
+    args: [launcherPath, scriptPath],
+    passEnv: DRIFT_MCP_ENV,
+  };
+}
+
+/** `-c mcp_servers.drift={…}` value for Codex (inline TOML table). */
+function codexMcpValue(server: DriftMcpServer): string {
+  const list = (xs: readonly string[]) => `[${xs.map(tomlString).join(",")}]`;
+  return `mcp_servers.drift={command=${tomlString(server.command)},args=${list(server.args)},env_vars=${list(server.passEnv)}}`;
+}
+
+/** `description` that marks the `drift` MCP entry in ~/.gemini/settings.json as Drift's own. */
+export const DRIFT_MCP_MARKER = "drift-agent-mcp: Drift board (other agent sessions, web cards, PDFs, Flows)";
+
+/**
+ * ~/.gemini/settings.json with Drift's MCP server added (null when it is
+ * already there, or when a `drift` server the user made is in the way).
+ * Gemini has no per-launch MCP flag and only reads root-owned system files,
+ * so the entry lives in user settings next to Drift's hooks. It carries no
+ * per-card values: Gemini expands $VAR from the card's PTY. Outside a Drift
+ * card the variables are empty and the server lists no tools.
+ */
+export function mergeGeminiMcp(
+  settings: Record<string, unknown>,
+  server: DriftMcpServer
+): Record<string, unknown> | null {
+  const prev = settings.mcpServers;
+  const servers =
+    prev && typeof prev === "object" && !Array.isArray(prev)
+      ? (prev as Record<string, unknown>)
+      : {};
+  const entry = {
+    command: server.command,
+    args: server.args,
+    env: Object.fromEntries(server.passEnv.map((k) => [k, `$${k}`])),
+    description: DRIFT_MCP_MARKER,
+  };
+  const current = servers.drift as Record<string, unknown> | undefined;
+  if (current && current.description !== DRIFT_MCP_MARKER) return null;
+  if (current && JSON.stringify(current) === JSON.stringify(entry)) return null;
+  return { ...settings, mcpServers: { ...servers, drift: entry } };
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -135,6 +217,8 @@ export type AgentCommandInput = {
   resumeId?: string;
   initialPrompt?: string;
   addDirs?: string[];
+  /** Codex only: Drift MCP server added with -c (Gemini gets it from a settings file). */
+  mcp?: DriftMcpServer;
 };
 
 /** Shell command line that starts the agent CLI in the card's PTY. */
@@ -147,12 +231,13 @@ export function buildAgentCommand(input: AgentCommandInput): string {
     const hooks = CODEX_HOOK_EVENTS.map(
       (e) => ` -c ${quoteForShell(`hooks.${e}=${hookValue}`)}`
     ).join("");
+    const mcp = input.mcp ? ` -c ${quoteForShell(codexMcpValue(input.mcp))}` : "";
     const addDirs = dirs.map((d) => ` --add-dir ${quoteForShell(d)}`).join("");
     const head = input.resumeId
       ? `${cli} resume ${quoteForShell(input.resumeId)}`
       : cli;
     const promptArg = prompt ? ` ${quoteForShell(prompt)}` : "";
-    return `${head}${hooks}${addDirs}${promptArg}`;
+    return `${head}${hooks}${mcp}${addDirs}${promptArg}`;
   }
   // Gemini: hooks live in ~/.gemini/settings.json (see mergeGeminiHooks).
   const resume = input.resumeId ? ` --resume ${quoteForShell(input.resumeId)}` : "";

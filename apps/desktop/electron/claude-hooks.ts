@@ -71,6 +71,22 @@ export function isStrayHookAfterStop(
   );
 }
 
+export { isSubagentHook } from "../src/shared/claude-subagents-core";
+
+/**
+ * Card status for a subagent hook. Background subagents keep working after the
+ * parent's Stop, so they must not relight a finished card; they may still ask
+ * for approval (waiting) and resume from it.
+ */
+export function subagentHookStatus(
+  prev: ClaudeAgentStatus | undefined,
+  mapped: ClaudeAgentStatus
+): ClaudeAgentStatus {
+  if (mapped === "waiting") return "waiting";
+  if (prev === undefined || prev === "waiting") return mapped;
+  return prev;
+}
+
 /**
  * Codex / Gemini cards: SessionStart fires as the CLI opens, before any prompt,
  * so it means "ready", not "working".
