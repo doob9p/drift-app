@@ -261,6 +261,20 @@ export type PdfCard = BoardCardBase & {
   comparedWith?: string;
 };
 
+/**
+ * 3D model card (three.js viewer). The model lives in userData/drift/models3d/<modelId>
+ * (electron/model3d-engine.ts); only the id is persisted here.
+ */
+export type Model3dCard = BoardCardBase & {
+  kind: "model3d";
+  title: string;
+  /** Stored model shown in the card; absent while the first generation runs. */
+  modelId?: string;
+  /** Claude card that made / drives this model (link line, model3d_* default). */
+  sourceCardId?: string;
+  minimized?: boolean;
+};
+
 export type PdfCardNote = {
   id: string;
   page: number;
@@ -302,7 +316,8 @@ export type BoardCard =
   | ArtifactCard
   | JournalCard
   | WebCard
-  | PdfCard;
+  | PdfCard
+  | Model3dCard;
 
 export type BoardCamera = {
   x: number;
@@ -324,7 +339,8 @@ export type BoardFocus = {
     | "artifact"
     | "journal"
     | "web"
-    | "pdf";
+    | "pdf"
+    | "model3d";
   cardId: string;
   tabId?: string;
 } | null;

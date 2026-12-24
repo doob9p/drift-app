@@ -1,3 +1,4 @@
+import { MODEL3D_TOOLS } from "./model3d-host";
 import {
   extractEditedFile,
   extractHookEvent,
@@ -136,6 +137,7 @@ const TOOLS = [
   { name: "pdf_locate", description: "Show the user WHERE something is in a PDF card: goes to the page and paints an animated marker over the passage, with a small tag. Use it when the user asks which page or where in the document something is. Find the page first (pdf_view with page N reads its text), then pass that page and quote: a short exact piece of the passage as printed on the page (copy it, same language). If the quote cannot be matched, pass box (page fractions 0-1 from the top-left, x y w h) estimated from the page image. Say the page number in your answer too. Remove it with pdf_clear.", inputSchema: { type: "object", properties: { pdf: { type: "string" }, page: { type: "number" }, quote: { type: "string", description: "Exact words from the passage, about 5-40 words" }, box: { type: "object", properties: { x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } } }, label: { type: "string", description: "Short tag text in the user's language, e.g. the section title" } }, required: ["page"] } },
   { name: "pdf_clear", description: "Remove marks from a PDF card. source: all (default; marks, the locate marker and the reference list), diff (version-compare boxes), claude (your notes) or refs (the pdf_refs list).", inputSchema: { type: "object", properties: { pdf: { type: "string" }, source: { type: "string", enum: ["all", "diff", "claude", "refs"] } } } },
   { name: "pdf_compare", description: "Compare the PDF card (new version) with a previous version PDF file, page by page, by how the pages look. Every changed area is marked on the card and listed with ids and boxes. Use it when the user asks what changed between versions and you know (or can find) the older file. Then check the changed pages with pdf_view and describe each change with pdf_annotate using the same ids. Without an older file, read the document's change history page instead and mark the changes with pdf_annotate.", inputSchema: { type: "object", properties: { pdf: { type: "string" }, against: { type: "string", description: "Absolute path of the previous version PDF" } }, required: ["against"] } },
+  ${JSON.stringify(MODEL3D_TOOLS).slice(1, -1)},
   { name: "web_scroll", description: "Scroll a web card. dy is pixels (positive = down, default 600), or to = top / bottom.", inputSchema: { type: "object", properties: { card: { type: "string" }, dy: { type: "number" }, to: { type: "string" } } } },
 ];
 const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
@@ -181,11 +183,12 @@ async function handle(msg) {
       const r = await call("POST", "flows", { tool: params.name, args });
       return reply(id, r.error ? text(r.error, true) : text(r.result || "ok"));
     }
-    if (typeof params?.name === "string" && (params.name.startsWith("web_") || params.name.startsWith("screen_") || params.name.startsWith("desktop_") || params.name.startsWith("pdf_"))) {
+    if (typeof params?.name === "string" && (params.name.startsWith("web_") || params.name.startsWith("screen_") || params.name.startsWith("desktop_") || params.name.startsWith("pdf_") || params.name.startsWith("model3d_"))) {
       // Comparing two long PDFs can take a minute: keep Claude Code from timing out.
       const tok = params?._meta?.progressToken;
       let n = 0;
-      const tick = params.name === "pdf_compare" && tok !== undefined && setInterval(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: tok, progress: ++n, message: "comparing PDF pages" } }) + "\\n"), 15000);
+      const slow = params.name === "pdf_compare" ? "comparing PDF pages" : params.name === "model3d_build" ? "building 3D model" : params.name === "model3d_edit" || params.name === "model3d_import" ? "processing 3D model" : "";
+      const tick = slow && tok !== undefined && setInterval(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: tok, progress: ++n, message: slow } }) + "\\n"), 15000);
       const route = params.name.startsWith("screen_") ? "screen" : params.name.startsWith("desktop_") ? "desktop" : "web";
       const r = await call("POST", route, { tool: params.name, args });
       if (tick) clearInterval(tick);

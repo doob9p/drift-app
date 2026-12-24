@@ -2730,7 +2730,8 @@ board = createBoardPane(els.boardStage, {
     if (
       focus.kind === "flow" ||
       focus.kind === "journal" ||
-      focus.kind === "web"
+      focus.kind === "web" ||
+      focus.kind === "model3d"
     ) {
       filesFollowTabId = null;
       void syncFilesPanel();
@@ -2775,7 +2776,8 @@ board = createBoardPane(els.boardStage, {
       card.kind === "artifact" ||
       card.kind === "journal" ||
       card.kind === "web" ||
-      card.kind === "pdf"
+      card.kind === "pdf" ||
+      card.kind === "model3d"
     ) {
       board.setMinimized(cardId, !card.minimized);
       return;
@@ -2852,6 +2854,12 @@ board = createBoardPane(els.boardStage, {
   async readPdf(path) {
     const res = await api.readPdf(path);
     return "error" in res ? res : { data: res.data };
+  },
+  model3d: {
+    read: (modelId) => api.model3dRead(modelId),
+    revert: (modelId, n) => api.model3dRevert(modelId, n),
+    exportModel: (modelId, target) => api.model3dExport(modelId, target),
+    toast: (text, kind) => showToast(text, kind === "error" ? "error" : "info"),
   },
   onDropPdfFiles(files, at) {
     absolutePathsFromFiles(files).forEach((path, i) => {
@@ -4286,6 +4294,8 @@ api.onWebAiRequest(({ reqId, type, payload }) => {
         );
       } else if (type === "scan") {
         board.webAiScan(String(payload?.cardId || ""));
+      } else if (type === "model3d") {
+        result = await board.model3dAi(payload);
       } else if (type === "pdf") {
         result = await board.pdfAi(
           String(payload?.op || "view"),

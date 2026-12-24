@@ -1,0 +1,210 @@
+/* 3D card body (model3d-view.ts). Theme colors come from styles.css variables. */
+
+.m3d {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--panel);
+  color: var(--text);
+  font-family: var(--font);
+  user-select: none;
+}
+
+.m3d-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  touch-action: none;
+  cursor: grab;
+}
+
+.m3d-canvas:active {
+  cursor: grabbing;
+}
+
+.m3d-toolbar {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--elevated) 88%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+.m3d-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.m3d-btn[hidden] {
+  display: none;
+}
+
+.m3d-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.m3d-btn.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.m3d-menu {
+  position: absolute;
+  z-index: 3;
+  min-width: 160px;
+  max-width: min(320px, calc(100% - 16px));
+  max-height: calc(100% - 56px);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  box-shadow: var(--shadow);
+}
+
+.m3d-menu[hidden] {
+  display: none;
+}
+
+.m3d-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px 6px 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.m3d-menu-item:hover {
+  background: var(--hover);
+}
+
+.m3d-menu-check {
+  display: inline-flex;
+  flex: 0 0 14px;
+  justify-content: center;
+  color: var(--accent);
+}
+
+.m3d-menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.m3d-menu-item.current .m3d-menu-label {
+  font-weight: 600;
+}
+
+.m3d-menu-sub {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.m3d-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.m3d-empty svg {
+  width: 32px;
+  height: 32px;
+}
+
+.m3d-empty[hidden],
+.m3d-empty.dim {
+  display: none;
+}
+
+.m3d-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  background: color-mix(in srgb, var(--panel) 62%, transparent);
+  color: var(--text-2);
+  font-size: 12.5px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.m3d-overlay[hidden] {
+  display: none;
+}
+
+.m3d-overlay.error {
+  color: var(--danger);
+  pointer-events: auto;
+  user-select: text;
+}
+
+.m3d-overlay > span {
+  display: inline-flex;
+  align-items: center;
+}
+
+.m3d-spin svg {
+  animation: m3d-spin 0.9s linear infinite;
+}
+
+@keyframes m3d-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Card shell (board-pane.ts) */
+.board-card-model3d .model3d-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}

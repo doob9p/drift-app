@@ -621,6 +621,19 @@ export type DesktopApi = {
   readPdf: (
     filePath: string
   ) => Promise<{ path: string; data: Uint8Array } | { error: string }>;
+  /** 3D card: current GLB + manifest of a stored model (electron/model3d-engine.ts). */
+  model3dRead: (
+    modelId: string
+  ) => Promise<{ manifest: import("../src/shared/model3d-types").Model3dManifest; data: Uint8Array } | { error: string }>;
+  model3dRevert: (
+    modelId: string,
+    n: number
+  ) => Promise<import("../src/shared/model3d-types").Model3dManifest | { error: string }>;
+  /** Save dialog, then write the model for web / game / raw use. */
+  model3dExport: (
+    modelId: string,
+    target: "web" | "game" | "raw"
+  ) => Promise<{ path: string; bytes: number } | { canceled: true } | { error: string }>;
   writeFile: (
     filePath: string,
     content: string
@@ -1449,6 +1462,9 @@ const api: DesktopApi = {
     ipcRenderer.invoke("fs:list-tab", { tabId, dirPath }),
   readFile: (filePath) => ipcRenderer.invoke("fs:read-file", filePath),
   readPdf: (filePath) => ipcRenderer.invoke("fs:read-pdf", filePath),
+  model3dRead: (modelId) => ipcRenderer.invoke("model3d:read", modelId),
+  model3dRevert: (modelId, n) => ipcRenderer.invoke("model3d:revert", modelId, n),
+  model3dExport: (modelId, target) => ipcRenderer.invoke("model3d:export", modelId, target),
   savePdfArea: (png) => ipcRenderer.invoke("pdf:save-area", png),
   ocrPdfPage: (input) => ipcRenderer.invoke("pdf:ocr", input),
   writeFile: (filePath, content) =>

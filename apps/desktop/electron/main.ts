@@ -104,6 +104,9 @@ import { createFlowsStore } from "./flows-store";
 import { encodeFlowShare, decodeFlowShare } from "./flow-share";
 import { createWebAi } from "./web-ai";
 import { createPdfOcr } from "./pdf-ocr";
+import { createModel3dEngine } from "./model3d-engine";
+import { createModel3dHost } from "./model3d-host";
+import { buildGlb, parseBuildSpec } from "./model3d-build";
 import { createScreenAi } from "./screen-ai";
 import { createDesktopAi } from "./desktop-ai";
 import { createAppControlPolicy } from "./app-control-policy";
@@ -170,6 +173,12 @@ import { registerSubagentIpc } from "./subagent-ipc";
 import { registerVerifyIpc } from "./verify-runner";
 import { registerCodexReviewIpc } from "./codex-review";
 import { registerRaceIpc } from "./race";
+
+// Dev builds can run beside the installed Drift without touching its board:
+// DRIFT_USER_DATA=/some/dir points userData elsewhere (ignored when packaged).
+if (!app.isPackaged && process.env.DRIFT_USER_DATA) {
+  app.setPath("userData", path.resolve(process.env.DRIFT_USER_DATA));
+}
 
 type Backend = LocalPtyBackend | SshPtyBackend;
 
@@ -363,8 +372,7 @@ const desktopAi = createDesktopAi({
     return dirs.filter(Boolean);
   },
 });
-const webAi = createWebAi({
-  ask: (type, payload, timeoutMs = 8000) => {
+function askRenderer(type: string, payload: unknown, timeoutMs = 8000): Promise<unknown> {
     const win = mainWindow;
     if (!win || win.isDestroyed()) {
       return Promise.resolve({ error: "The Drift window is not open." });
@@ -381,7 +389,19 @@ const webAi = createWebAi({
       });
       win.webContents.send("web:ai-request", { reqId, type, payload });
     });
-  },
+}
+function tellRenderer(type: string, payload: unknown): void {
+  mainWindow?.webContents.send("web:ai-request", { reqId: "", type, payload });
+}
+const model3dEngine = createModel3dEngine(path.join(app.getPath("userData"), "drift", "models3d"));
+const model3dHost = createModel3dHost({
+  engine: model3dEngine,
+  build: { parseBuildSpec, buildGlb },
+  ask: (payload, timeoutMs = 15_000) => askRenderer("model3d", payload, timeoutMs),
+  tell: (payload) => tellRenderer("model3d", payload),
+});
+const webAi = createWebAi({
+  ask: askRenderer,
   tell: (type, payload) => {
     mainWindow?.webContents.send("web:ai-request", { reqId: "", type, payload });
   },
@@ -436,6 +456,7 @@ function ensureClaudeHost(): ClaudeHost {
       const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
       const hint = typeof a.pdf === "string" ? a.pdf : typeof a.card === "string" ? a.card : "";
       mainWindow?.webContents.send("board:ai-activity", { fromCardId, tool, hint });
+      if (tool.startsWith("model3d_")) return model3dHost.handleTool(fromCardId, tool, args);
       return webAi.handleTool(fromCardId, tool, args);
     },
     screenTool: (fromCardId, tool, args) => screenAi.handleTool(fromCardId, tool, args),
@@ -3474,6 +3495,39 @@ function registerIpc(): void {
   ipcMain.handle("fs:read-pdf", async (_e, filePath?: string) => {
     return readLocalPdf(filePath);
   });
+
+  // 3D card: model bytes, versions, export (electron/model3d-*.ts).
+  const model3dCall = async <T>(fn: () => Promise<T>): Promise<T | { error: string }> => {
+    try {
+      return await fn();
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  };
+  ipcMain.handle("model3d:read", (_e, modelId: string) =>
+    model3dCall(async () => {
+      const manifest = await model3dEngine.manifest(String(modelId));
+      const glb = await model3dEngine.read(manifest.id);
+      return { manifest, data: glb };
+    })
+  );
+  ipcMain.handle("model3d:revert", (_e, modelId: string, n: number) =>
+    model3dCall(() => model3dEngine.revert(String(modelId), Number(n)))
+  );
+  ipcMain.handle("model3d:export", (_e, modelId: string, target: string) =>
+    model3dCall(async () => {
+      const manifest = await model3dEngine.manifest(String(modelId));
+      const t = target === "game" || target === "raw" ? target : "web";
+      const safe = manifest.title.replace(/[\\/:*?"<>|\r\n]+/g, " ").trim() || "model";
+      const opts = {
+        defaultPath: path.join(app.getPath("downloads"), `${safe}${t === "web" ? "-web" : ""}.glb`),
+        filters: [{ name: "GLB", extensions: ["glb"] }],
+      };
+      const pick = mainWindow ? await dialog.showSaveDialog(mainWindow, opts) : await dialog.showSaveDialog(opts);
+      if (pick.canceled || !pick.filePath) return { canceled: true };
+      return model3dEngine.exportTo(manifest.id, pick.filePath, t);
+    })
+  );
 
   // A box picked on a PDF page, saved as a PNG so Claude's prompt can take it as an image.
   ipcMain.handle("pdf:save-area", async (_e, png?: string) => {
