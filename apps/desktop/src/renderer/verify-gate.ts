@@ -2,7 +2,9 @@ import type { BoardCard, ClaudeCard, ClaudeVerifyInfo } from "./board-types.js";
 import { t } from "./i18n.js";
 import { openVerifyModal, type VerifyModalHandle } from "./verify-modal.js";
 import {
+  MAX_AUTO_FIXES,
   buildErrorFixPrompt,
+  isFixableFailure,
   type VerifyConfigView,
   type VerifyRunResult,
   type VerifyTrigger,
@@ -38,6 +40,10 @@ export type VerifyGateDeps = {
 };
 
 export type VerifyGate = {
+  /** A turn began: the user's own request gets a fresh set of automatic fixes. */
+  turnStarted: (cardId: string) => void;
+  /** Something was typed or pasted into the card's terminal. */
+  noteInput: (cardId: string, data: string) => void;
   /** Claude finished a turn after working: verify when code files changed. */
   afterClaudeDone: (cardId: string) => void;
   /** Manual run from the card menu / log modal (ignores the code-change gate). */
@@ -68,8 +74,12 @@ export function createVerifyGate(deps: VerifyGateDeps): VerifyGate {
   const running = new Set<string>();
   const sending = new Set<string>();
   const results = new Map<string, VerifyRunResult>();
-  /** Auto send-back is capped at 1 per consecutive failure streak. */
-  const autoRetries = new Map<string, number>();
+  /** Automatic fixes used for the current request, and the error last sent. */
+  const autoFixes = new Map<string, { used: number; lastError: string }>();
+  /** The next turn is ours, not the user's. */
+  const autoSent = new Set<string>();
+  /** Unsent text may be in the input; sending would submit it along. */
+  const drafts = new Set<string>();
   const modals = new Map<string, VerifyModalHandle>();
 
   const refreshModal = (cardId: string) => modals.get(cardId)?.refresh();
@@ -90,6 +100,7 @@ export function createVerifyGate(deps: VerifyGateDeps): VerifyGate {
       return { error: "no_errors" };
     }
     const prompt = buildErrorFixPrompt({
+      auto,
       title: card.title,
       commands: info.commands,
       summary: info.summary || info.message,
@@ -98,7 +109,7 @@ export function createVerifyGate(deps: VerifyGateDeps): VerifyGate {
     });
     sending.add(cardId);
     try {
-      await deps.focusClaudeTab(card.tabId);
+      if (!auto) await deps.focusClaudeTab(card.tabId);
       const delivered = await deps.deliverToCard(cardId, prompt);
       if ("error" in delivered) {
         if (!auto) {
@@ -109,7 +120,7 @@ export function createVerifyGate(deps: VerifyGateDeps): VerifyGate {
         return delivered;
       }
       if (!auto) {
-        autoRetries.delete(cardId);
+        autoFixes.delete(cardId);
         deps.showToast(t("verify.fixSent"), "ok");
       }
       return { ok: true };
@@ -132,6 +143,7 @@ export function createVerifyGate(deps: VerifyGateDeps): VerifyGate {
       if (!("error" in cfg) && !cfg.autoRun) return null;
       if (running.has(cardId)) return null;
     }
+    const before = card.verify;
     running.add(cardId);
     deps.setVerify(cardId, { status: "verifying", at: Date.now(), trigger });
     refreshModal(cardId);
@@ -143,7 +155,9 @@ export function createVerifyGate(deps: VerifyGateDeps): VerifyGate {
       });
       results.set(cardId, result);
       if (result.status === "skipped") {
-        deps.setVerify(cardId, null);
+        // Nothing changed since a failed check, so it still fails.
+        const stillFailed = result.reason === "no_code_changes" && before?.status === "failed";
+        deps.setVerify(cardId, stillFailed ? before : null);
         if (trigger === "manual") {
           const reason = result.reason ?? "no_commands";
           deps.showToast(t(`verify.skip.${reason}`), "info");
@@ -151,17 +165,27 @@ export function createVerifyGate(deps: VerifyGateDeps): VerifyGate {
       } else {
         deps.setVerify(cardId, toInfo(result));
       }
-      if (result.status === "passed") autoRetries.delete(cardId);
-      if (result.status === "failed") {
+      if (trigger === "auto" && isFixableFailure(result)) {
         const cfg = await deps.getVerifyConfig(card.cwd);
-        if (!("error" in cfg) && cfg.autoRetry) {
-          const used = autoRetries.get(cardId) ?? 0;
-          if (used < 1) {
-            autoRetries.set(cardId, used + 1);
-            running.delete(cardId);
-            await sendFix(cardId, true);
-            return result;
-          }
+        const { used, lastError } = autoFixes.get(cardId) ?? { used: 0, lastError: "" };
+        const error = result.errorSummary || result.summary;
+        // The check can take minutes: the user may have moved on meanwhile.
+        const live = deps.findCard(cardId);
+        const idle = live?.kind === "claude" && live.agentStatus === "done";
+        if (
+          !("error" in cfg) &&
+          cfg.autoRetry &&
+          idle &&
+          !drafts.has(cardId) &&
+          used < MAX_AUTO_FIXES &&
+          // The same error again: the last fix didn't help.
+          error !== lastError
+        ) {
+          running.delete(cardId);
+          autoSent.add(cardId);
+          const sent = await sendFix(cardId, true);
+          if ("error" in sent) autoSent.delete(cardId);
+          else autoFixes.set(cardId, { used: used + 1, lastError: error });
         }
       }
       return result;
@@ -212,6 +236,18 @@ export function createVerifyGate(deps: VerifyGateDeps): VerifyGate {
   }
 
   return {
+    turnStarted(cardId: string) {
+      drafts.delete(cardId);
+      if (!autoSent.delete(cardId)) autoFixes.delete(cardId);
+    },
+    noteInput(cardId: string, data: string) {
+      const card = deps.findCard(cardId);
+      // Keys pressed in an approval dialog are not a draft.
+      if (card?.kind !== "claude" || card.agentStatus === "waiting") return;
+      if (data === "\r" || data === "\x03") drafts.delete(cardId);
+      // Arrows and terminal reports; a bracketed paste does count.
+      else if (!data.startsWith("\x1b") || data.startsWith("\x1b[200~")) drafts.add(cardId);
+    },
     afterClaudeDone(cardId: string) {
       void run(cardId, "auto");
     },

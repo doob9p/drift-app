@@ -2955,6 +2955,7 @@ board = createBoardPane(els.boardStage, {
   onClaudeInsertText(cardId, text) {
     const card = board.findCard(cardId);
     if (!card || card.kind !== "claude") return;
+    verifyGate?.noteInput(cardId, text);
     api.writeTerminal(card.tabId, text);
     const tab = state.tabs.get(card.tabId);
     if (tab) {
@@ -6042,6 +6043,7 @@ function mountClaudeTabView(
 
   term.onData((data) => {
     agentActivity.noteInput(cardId, data);
+    verifyGate?.noteInput(cardId, data);
     void api.writeTerminal(tabId, data);
     if (claudePrompts?.has(cardId) && isPromptAnswerKey(data)) {
       void api.dismissClaudePrompts(cardId);
@@ -6718,7 +6720,10 @@ async function askClaudeAboutPdf(
     board.setFocus({ kind: "claude", cardId: linked.id, tabId: linked.tabId });
     board.focusCard(linked.id);
     await focusClaudeTab(linked.tabId);
-    if (quoted) await api.writeTerminal(linked.tabId, quoted + imagePaste);
+    if (quoted) {
+      verifyGate?.noteInput(linked.id, quoted);
+      await api.writeTerminal(linked.tabId, quoted + imagePaste);
+    }
     return;
   }
   const sep = pdf.path.includes("\\") && !pdf.path.includes("/") ? "\\" : "/";
@@ -6757,6 +6762,7 @@ async function askClaudeAboutPdf(
     const ref = `[pdf "${title}" "${pdf.path}" p.${page}] ${quoted}`;
     const live = board.findCard(card.id);
     if (live?.kind === "claude") {
+      verifyGate?.noteInput(live.id, ref);
       await api.writeTerminal(live.tabId, ref + imagePaste);
       await focusClaudeTab(live.tabId);
     }
@@ -6815,6 +6821,7 @@ async function insertPathsIntoClaude(
     return;
   }
   const payload = `${paths.map(shellQuote).join(" ")} `;
+  verifyGate?.noteInput(card.id, payload);
   await api.writeTerminal(card.tabId, payload);
   const tab = state.tabs.get(card.tabId);
   if (tab) {
@@ -7821,6 +7828,7 @@ function handleClaudeHook(payload: ClaudeHookEvent): void {
     prevCard?.kind === "claude" &&
     !fromActivity
   ) {
+    verifyGate?.turnStarted(payload.cardId);
     void api.verify.turnStart({ cardId: payload.cardId, cwd: prevCard.cwd });
   }
   // Local verify gate: only after a real working turn finishes (done).

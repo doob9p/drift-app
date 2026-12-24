@@ -42,10 +42,28 @@ export type VerifyConfigView = {
   source: VerifyConfigSource;
   /** Verify automatically when a Claude turn ends (default on). */
   autoRun: boolean;
+  /** Send a failed check back to Claude automatically (default on). */
   autoRetry: boolean;
   /** Codex reviews the changes when a turn ends (default off). */
   codexReview: boolean;
 };
+
+/** Failed checks go back to Claude this many times per user request. */
+export const MAX_AUTO_FIXES = 2;
+
+/** A check that ran and reported errors, not one that timed out or never started. */
+export function isFixableFailure(r: Pick<VerifyRunResult, "status" | "commands">): boolean {
+  const last = r.commands[r.commands.length - 1];
+  return (
+    r.status === "failed" &&
+    !!last &&
+    !last.timedOut &&
+    last.exitCode !== null &&
+    // Shell: not executable / command not found.
+    last.exitCode !== 126 &&
+    last.exitCode !== 127
+  );
+}
 
 export const MAX_VERIFY_COMMANDS = 8;
 export const MAX_ERROR_SUMMARY_LINES = 30;
@@ -318,6 +336,8 @@ export function buildErrorFixPrompt(input: {
   summary?: string;
   errorSummary?: string;
   logTail?: string;
+  /** Sent by Drift, not asked for by the user. */
+  auto?: boolean;
 }): string {
   const summary =
     (input.errorSummary || "").trim() ||
@@ -330,6 +350,12 @@ export function buildErrorFixPrompt(input: {
     "로컬 검증에서 오류가 났어. 아래 오류를 확인하고 원인을 찾아 최소 수정으로 고쳐 줘. 고친 뒤에는 무엇을 고쳤는지 짧게 요약해 줘.",
     "",
   ];
+  if (input.auto) {
+    lines.push(
+      "방금 네가 바꾼 내용과 관계없는 오류라면 코드를 고치지 말고 그 이유만 알려 줘. 테스트나 검사를 약하게 만들거나 지우지는 마.",
+      ""
+    );
+  }
   if (input.commands?.length) lines.push(`실행한 명령: ${input.commands.join(" → ")}`);
   if (input.summary?.trim()) lines.push(`결과: ${input.summary.trim()}`);
   lines.push(

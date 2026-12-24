@@ -8,9 +8,8 @@
  * `commands` omitted/null = auto-detect. Configured commands run from the git
  * root (the config is per repo); auto-detected ones run in the folder whose
  * package.json they came from. `autoRun` (verify when a turn ends) is ON unless
- * set to false. `autoRetry` is OFF by default and the
- * runner never loops: it only reports the result; the renderer caps any
- * manual/auto send-back at 1.
+ * set to false. So is `autoRetry` (send a failure back to Claude). The runner
+ * never loops: it only reports the result; the renderer caps the send-backs.
  */
 import type { IpcMain } from "electron";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -265,7 +264,7 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps) {
       effective,
       source,
       autoRun: stored.autoRun !== false,
-      autoRetry: stored.autoRetry === true,
+      autoRetry: stored.autoRetry !== false,
       codexReview: stored.codexReview === true,
     };
   }

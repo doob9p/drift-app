@@ -117,16 +117,16 @@ describe("verify-runner IPC", () => {
     expect(view.configured).toBeNull();
     expect(view.effective).toEqual(["npm run typecheck", "npm test"]);
     expect(view.source).toBe("auto");
-    expect(view.autoRetry).toBe(false);
+    expect(view.autoRetry).toBe(true);
 
     const saved = await call("verify:set-config", {
       cwd: dir,
       commands: ["npm run lint"],
-      autoRetry: true,
+      autoRetry: false,
     });
     expect(saved.source).toBe("config");
     expect(saved.effective).toEqual(["npm run lint"]);
-    expect(saved.autoRetry).toBe(true);
+    expect(saved.autoRetry).toBe(false);
 
     const reset = await call("verify:set-config", { cwd: dir, commands: null });
     expect(reset.source).toBe("auto");
