@@ -44,6 +44,8 @@ import {
 } from "./subagent-flow.js";
 import { createClaudeSubagentsUi, type ClaudeSubagentsUi } from "./claude-subagents-ui.js";
 import { isSubagentHook } from "../shared/claude-subagents-core.js";
+import { createClaudePromptsUi, type ClaudePromptsUi } from "./claude-prompts-ui.js";
+import { isPromptAnswerKey } from "../shared/claude-prompts-core.js";
 import { mountGitChanges } from "./git-changes.js";
 import { createActivityTracker } from "./agent-activity.js";
 import { mountGitPane, type GitPaneController } from "./git-pane.js";
@@ -6040,6 +6042,9 @@ function mountClaudeTabView(
   term.onData((data) => {
     agentActivity.noteInput(cardId, data);
     void api.writeTerminal(tabId, data);
+    if (claudePrompts?.has(cardId) && isPromptAnswerKey(data)) {
+      void api.dismissClaudePrompts(cardId);
+    }
   });
 
   term.attachCustomKeyEventHandler((ev) => {
@@ -7758,6 +7763,8 @@ function clearAgentStall(cardId: string): void {
 
 /** Claude Code's own subagents (Agent tool) on Claude cards. */
 let claudeSubagents: ClaudeSubagentsUi | undefined;
+/** Claude's questions and approvals as buttons on the card. */
+let claudePrompts: ClaudePromptsUi | undefined;
 
 function handleClaudeHook(payload: ClaudeHookEvent): void {
   // Guessed from terminal output (no hook yet): update the badge only — no
@@ -7873,6 +7880,13 @@ function handleClaudeHook(payload: ClaudeHookEvent): void {
   projectsRail?.scheduleRefresh();
 }
 api.onClaudeHook(handleClaudeHook);
+api.onClaudePrompt((prompt) => {
+  claudePrompts ??= createClaudePromptsUi(board.root, (id, answer) => {
+    void api.answerClaudePrompt(id, answer);
+  });
+  claudePrompts.open(prompt);
+});
+api.onClaudePromptClosed(({ cardId, id }) => claudePrompts?.close(cardId, id));
 api.onClaudeFocusCard((cardId) => {
   if (activeNav === "meetings") setNav("sessions");
   board.focusCard(cardId);

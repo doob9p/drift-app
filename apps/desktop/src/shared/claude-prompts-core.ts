@@ -1,0 +1,113 @@
+/**
+ * Claude Code's questions (AskUserQuestion) and approval requests as data, so a
+ * card can show them as buttons. They arrive on the PermissionRequest hook: the
+ * CLI shows its own dialog at the same time and takes whichever answer is first.
+ */
+
+export type ClaudeQuestion = {
+  question: string;
+  multiSelect: boolean;
+  options: { label: string; description?: string }[];
+};
+
+export type ClaudePromptBody =
+  | { kind: "question"; questions: ClaudeQuestion[] }
+  | { kind: "permission"; tool: string; detail: string };
+
+export type ClaudePrompt = ClaudePromptBody & { id: string; cardId: string };
+
+export type ClaudePromptAnswer =
+  /** Chosen labels per question, in question order. */
+  | { kind: "question"; choices: string[][] }
+  | { kind: "permission"; allow: boolean };
+
+/** Longer requests are left to the terminal rather than cut short. */
+const MAX_DETAIL = 4000;
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** Control and text-direction characters can make a command look like another one. */
+function revealHidden(s: string): string {
+  return s.replace(
+    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
+}
+
+function parseQuestions(input: Obj): ClaudeQuestion[] | null {
+  if (!Array.isArray(input.questions) || !input.questions.length) return null;
+  const out: ClaudeQuestion[] = [];
+  for (const q of input.questions) {
+    if (!isObj(q) || typeof q.question !== "string" || !Array.isArray(q.options)) return null;
+    const options: ClaudeQuestion["options"] = [];
+    for (const o of q.options) {
+      if (!isObj(o) || typeof o.label !== "string" || !o.label) return null;
+      options.push({
+        label: o.label,
+        ...(typeof o.description === "string" && o.description
+          ? { description: o.description }
+          : {}),
+      });
+    }
+    if (!options.length) return null;
+    out.push({ question: q.question, multiSelect: q.multiSelect === true, options });
+  }
+  return out;
+}
+
+/** What to show for a PermissionRequest hook; null = leave it to the terminal. */
+export function parseClaudePrompt(raw: unknown): ClaudePromptBody | null {
+  if (!isObj(raw) || typeof raw.tool_name !== "string" || !isObj(raw.tool_input)) return null;
+  const tool = raw.tool_name;
+  const input = raw.tool_input;
+  if (tool === "AskUserQuestion") {
+    const questions = parseQuestions(input);
+    return questions && { kind: "question", questions };
+  }
+  // Plan approval has choices of its own (which mode to continue in).
+  if (tool === "ExitPlanMode") return null;
+  const main = [input.command, input.file_path, input.notebook_path, input.url].find(
+    (v): v is string => typeof v === "string" && v !== ""
+  );
+  const detail = revealHidden(main ?? JSON.stringify(input, null, 1));
+  if (detail.length > MAX_DETAIL) return null;
+  return { kind: "permission", tool, detail };
+}
+
+/** Hook response for an answer; null when it does not fit the prompt. */
+export function claudePromptResponse(
+  body: ClaudePromptBody,
+  toolInput: unknown,
+  answer: ClaudePromptAnswer
+): object | null {
+  let decision: object;
+  if (body.kind === "question" && answer?.kind === "question") {
+    if (!Array.isArray(answer.choices) || answer.choices.length !== body.questions.length) {
+      return null;
+    }
+    const answers: Record<string, string> = {};
+    for (const [i, q] of body.questions.entries()) {
+      const picked = answer.choices[i];
+      if (!Array.isArray(picked) || !picked.length) return null;
+      if (!q.multiSelect && picked.length > 1) return null;
+      if (!picked.every((l) => q.options.some((o) => o.label === l))) return null;
+      answers[q.question] = picked.join(", ");
+    }
+    // updatedInput replaces the whole input, so the questions go back too.
+    decision = { behavior: "allow", updatedInput: { ...(toolInput as Obj), answers } };
+  } else if (body.kind === "permission" && answer?.kind === "permission") {
+    decision =
+      answer.allow === true
+        ? { behavior: "allow" }
+        : { behavior: "deny", message: "The user declined this request." };
+  } else {
+    return null;
+  }
+  return { hookSpecificOutput: { hookEventName: "PermissionRequest", decision } };
+}
+
+/** Keys that answer or cancel the CLI's own dialog (not arrows or terminal reports). */
+export function isPromptAnswerKey(data: string): boolean {
+  return /^(?:[\r\x1b\x03 ]|[1-9])$/.test(data);
+}

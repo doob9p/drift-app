@@ -1,0 +1,146 @@
+/** Claude's questions and approval requests as buttons above the card's composer. */
+import { t } from "./i18n.js";
+import type { ClaudePrompt, ClaudePromptAnswer } from "../shared/claude-prompts-core.js";
+
+/** A prompt that just replaced another one must not take a double-click. */
+const CLICK_GUARD_MS = 400;
+
+export type ClaudePromptsUi = {
+  open: (prompt: ClaudePrompt) => void;
+  close: (cardId: string, id: string) => void;
+  has: (cardId: string) => boolean;
+};
+
+export function createClaudePromptsUi(
+  root: HTMLElement,
+  answer: (id: string, answer: ClaudePromptAnswer) => void
+): ClaudePromptsUi {
+  /** Oldest first; a card shows one at a time. */
+  const queues = new Map<string, ClaudePrompt[]>();
+
+  function button(className: string, label: string, onClick: () => void): HTMLButtonElement {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = className;
+    b.textContent = label;
+    const shownAt = Date.now();
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (Date.now() - shownAt >= CLICK_GUARD_MS) onClick();
+    });
+    return b;
+  }
+
+  function send(box: HTMLElement, id: string, value: ClaudePromptAnswer): void {
+    box.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    answer(id, value);
+  }
+
+  function renderQuestions(
+    box: HTMLElement,
+    prompt: Extract<ClaudePrompt, { kind: "question" }>
+  ): void {
+    const { questions, id } = prompt;
+    const choices: string[][] = questions.map(() => []);
+    // One plain question: a click is the answer.
+    const instant = questions.length === 1 && !questions[0]!.multiSelect;
+    const submit = button("claude-prompt-btn is-primary", t("claude.prompt.submit"), () =>
+      send(box, id, { kind: "question", choices })
+    );
+    submit.disabled = true;
+
+    questions.forEach((q, i) => {
+      const title = document.createElement("div");
+      title.className = "claude-prompt-title";
+      title.textContent = q.question;
+      const list = document.createElement("div");
+      list.className = "claude-prompt-options";
+      list.setAttribute("role", "group");
+      list.setAttribute("aria-label", q.question);
+      const buttons = q.options.map((o) => {
+        const b = button("claude-prompt-option", o.label, () => {
+          const on = choices[i]!.includes(o.label);
+          if (q.multiSelect) {
+            choices[i] = q.options
+              .map((x) => x.label)
+              .filter((l) => (l === o.label ? !on : choices[i]!.includes(l)));
+          } else {
+            choices[i] = [o.label];
+          }
+          if (instant) return send(box, id, { kind: "question", choices });
+          buttons.forEach((x, n) =>
+            x.setAttribute("aria-pressed", String(choices[i]!.includes(q.options[n]!.label)))
+          );
+          submit.disabled = choices.some((c) => !c.length);
+        });
+        if (!instant) b.setAttribute("aria-pressed", "false");
+        if (o.description) {
+          const d = document.createElement("span");
+          d.className = "claude-prompt-desc";
+          d.textContent = o.description;
+          b.append(d);
+        }
+        return b;
+      });
+      list.append(...buttons);
+      box.append(title, list);
+    });
+    if (!instant) {
+      const actions = document.createElement("div");
+      actions.className = "claude-prompt-actions";
+      actions.append(submit);
+      box.append(actions);
+    }
+  }
+
+  function renderPermission(
+    box: HTMLElement,
+    prompt: Extract<ClaudePrompt, { kind: "permission" }>
+  ): void {
+    const title = document.createElement("div");
+    title.className = "claude-prompt-title";
+    title.textContent = t("claude.prompt.permission", { tool: prompt.tool });
+    const detail = document.createElement("pre");
+    detail.className = "claude-prompt-detail";
+    detail.textContent = prompt.detail;
+    const actions = document.createElement("div");
+    actions.className = "claude-prompt-actions";
+    actions.append(
+      button("claude-prompt-btn", t("claude.prompt.deny"), () =>
+        send(box, prompt.id, { kind: "permission", allow: false })
+      ),
+      button("claude-prompt-btn is-primary", t("claude.prompt.allow"), () =>
+        send(box, prompt.id, { kind: "permission", allow: true })
+      )
+    );
+    box.append(title, detail, actions);
+  }
+
+  function render(cardId: string): void {
+    const box = root.querySelector<HTMLElement>(
+      `.board-card[data-card-id="${CSS.escape(cardId)}"] [data-claude-prompt]`
+    );
+    if (!box) return;
+    const prompt = queues.get(cardId)?.[0];
+    box.classList.toggle("is-hidden", !prompt);
+    if (box.dataset.promptId === (prompt?.id ?? "")) return;
+    box.dataset.promptId = prompt?.id ?? "";
+    box.replaceChildren();
+    if (prompt?.kind === "question") renderQuestions(box, prompt);
+    else if (prompt) renderPermission(box, prompt);
+  }
+
+  return {
+    open(prompt) {
+      queues.set(prompt.cardId, [...(queues.get(prompt.cardId) ?? []), prompt]);
+      render(prompt.cardId);
+    },
+    close(cardId, id) {
+      const rest = (queues.get(cardId) ?? []).filter((p) => p.id !== id);
+      if (rest.length) queues.set(cardId, rest);
+      else queues.delete(cardId);
+      render(cardId);
+    },
+    has: (cardId) => queues.has(cardId),
+  };
+}

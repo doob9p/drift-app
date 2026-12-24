@@ -280,6 +280,17 @@ export type DesktopApi = {
   detectAgent: (
     agent: "codex" | "gemini"
   ) => Promise<{ ok: true; path: string } | { ok: false; error: string; install: string }>;
+  /** Claude asks something on a card (question or approval). */
+  onClaudePrompt: (
+    cb: (prompt: import("../src/shared/claude-prompts-core").ClaudePrompt) => void
+  ) => () => void;
+  onClaudePromptClosed: (cb: (payload: { cardId: string; id: string }) => void) => () => void;
+  answerClaudePrompt: (
+    id: string,
+    answer: import("../src/shared/claude-prompts-core").ClaudePromptAnswer
+  ) => Promise<boolean>;
+  /** The user answered in the terminal instead. */
+  dismissClaudePrompts: (cardId: string) => Promise<void>;
   onClaudeHook: (
     cb: (payload: {
       cardId: string;
@@ -1238,6 +1249,20 @@ const api: DesktopApi = {
     return () => ipcRenderer.removeListener("claude:next-steps", listener);
   },
   claudeNextFeedback: (input) => ipcRenderer.invoke("claude:next-feedback", input),
+  onClaudePrompt: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, prompt: Parameters<typeof cb>[0]) =>
+      cb(prompt);
+    ipcRenderer.on("claude:prompt", listener);
+    return () => ipcRenderer.removeListener("claude:prompt", listener);
+  },
+  onClaudePromptClosed: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, payload: Parameters<typeof cb>[0]) =>
+      cb(payload);
+    ipcRenderer.on("claude:prompt-closed", listener);
+    return () => ipcRenderer.removeListener("claude:prompt-closed", listener);
+  },
+  answerClaudePrompt: (id, answer) => ipcRenderer.invoke("claude:prompt-answer", id, answer),
+  dismissClaudePrompts: (cardId) => ipcRenderer.invoke("claude:prompt-dismiss", cardId),
   onClaudeHook: (cb) => {
     const listener = (
       _e: Electron.IpcRendererEvent,

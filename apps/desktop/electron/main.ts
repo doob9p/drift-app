@@ -121,6 +121,7 @@ import {
   type ClaudeHost,
   type ClaudeSessionRecord,
 } from "./claude-host";
+import type { ClaudePromptAnswer } from "../src/shared/claude-prompts-core";
 import { AGENT_LABEL, detectAgentCli, isAgentKind } from "./agent-cli";
 import { deleteAgentTranscript, listCodexTranscripts, listGeminiTranscripts } from "./agent-transcripts";
 import { readCodexUsage } from "./codex-usage";
@@ -430,6 +431,9 @@ function ensureClaudeHost(): ClaudeHost {
         raw: payload.raw,
       });
     },
+    onPromptOpen: (prompt) => mainWindow?.webContents.send("claude:prompt", prompt),
+    onPromptClose: (cardId, id) =>
+      mainWindow?.webContents.send("claude:prompt-closed", { cardId, id }),
     onUsage: (payload) => {
       if (payload.fiveHour || payload.sevenDay) {
         void saveClaudeUsageCache({
@@ -2513,6 +2517,13 @@ function registerIpc(): void {
         cwd: record.cwd,
       };
     }
+  );
+
+  ipcMain.handle("claude:prompt-answer", (_e, id: string, answer: ClaudePromptAnswer) =>
+    ensureClaudeHost().prompts.answer(id, answer)
+  );
+  ipcMain.handle("claude:prompt-dismiss", (_e, cardId: string) =>
+    ensureClaudeHost().prompts.dismissCard(cardId)
   );
 
   ipcMain.handle(

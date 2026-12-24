@@ -1,4 +1,6 @@
 import { MODEL3D_TOOLS } from "./model3d-host";
+import { createClaudePrompts } from "./claude-prompts";
+import type { ClaudePrompt } from "../src/shared/claude-prompts-core";
 import {
   extractEditedFile,
   extractHookEvent,
@@ -220,6 +222,9 @@ process.stdin.on("data", (chunk) => {
 /** Codex / Gemini: Enter after a pasted message, once the paste landed (as handoff:deliver). */
 const AGENT_ENTER_DELAY_MS = 300;
 
+/** How long a question or approval may wait for a click on its card (seconds). */
+const PROMPT_HOOK_TIMEOUT_S = 6 * 60 * 60;
+
 const PARENT_SESSION_VARS = [
   "CLAUDECODE",
   "CLAUDE_PID",
@@ -290,6 +295,9 @@ type ClaudeHostDeps = {
   localShellKind?: () => "powershell" | "cmd" | "gitbash" | undefined;
   onHook: (payload: ClaudeHookPayload) => void;
   onUsage: (payload: ClaudeUsagePayload) => void;
+  /** Claude asks something the card can show as buttons. */
+  onPromptOpen: (prompt: ClaudePrompt) => void;
+  onPromptClose: (cardId: string, id: string) => void;
   /** Write into a Claude tab's PTY (bracketed paste + Enter). */
   writeToTab: (tabId: string, data: string) => boolean;
   listOtherSessions: (fromCardId: string) => ClaudeSessionRecord[];
@@ -692,6 +700,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
   let server: Server | null = null;
   let hookPort = 0;
   const lastStatus = new Map<string, ClaudeAgentStatus>();
+  const prompts = createClaudePrompts({ onOpen: deps.onPromptOpen, onClose: deps.onPromptClose });
   /** Cards running Codex / Gemini instead of Claude. */
   const agentByCard = new Map<string, AgentKind>();
 
@@ -813,6 +822,11 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         timeout: 3,
       },
     ];
+    const promptUrl = `http://127.0.0.1:${hookPort}/hook/${encodeURIComponent(cardId)}/prompt`;
+    const settled = {
+      matcher: "*",
+      hooks: [{ type: "http", url: `${promptUrl}-settled`, timeout: 3 }],
+    };
     const statusline = statuslineScriptPath();
     // Claude Code runs statusLine with JSON on stdin (rate_limits, context_window).
     const statusCmd =
@@ -842,8 +856,17 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
           // Edit tools feed the board's same-file conflict warning.
           PostToolUse: [
             { matcher: "Agent|Edit|Write|MultiEdit|NotebookEdit", hooks: hook },
+            settled,
           ],
-          PostToolUseFailure: [{ matcher: "Agent", hooks: hook }],
+          PostToolUseFailure: [{ matcher: "Agent", hooks: hook }, settled],
+          // Held open until a button on the card is clicked; the CLI's own
+          // dialog stays usable meanwhile.
+          PermissionRequest: [
+            {
+              matcher: "*",
+              hooks: [{ type: "http", url: promptUrl, timeout: PROMPT_HOOK_TIMEOUT_S }],
+            },
+          ],
           SubagentStart: [{ hooks: hook }],
           SubagentStop: [{ hooks: hook }],
           SessionStart: [{ hooks: hook }],
@@ -902,6 +925,9 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       }
       const event = extractHookEvent(raw);
       const agent = agentByCard.get(cardId);
+      if (/^(Stop|SubagentStop|UserPromptSubmit|SessionStart)$/.test(event)) {
+        prompts.turnChanged(cardId, raw);
+      }
       const prev = lastStatus.get(cardId);
       // Subagent hooks always reach the renderer (it lists the subagents),
       // but never restart a finished parent turn.
@@ -939,6 +965,30 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  async function handlePromptPost(
+    cardId: string,
+    settled: boolean,
+    req: IncomingMessage,
+    res: ServerResponse
+  ): Promise<void> {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(await readBody(req));
+    } catch {
+      sendJson(res, 200, {});
+      return;
+    }
+    if (settled) {
+      prompts.toolSettled(cardId, raw);
+      sendJson(res, 200, {});
+      return;
+    }
+    const cancel = prompts.open(cardId, raw, (response) => {
+      if (!res.destroyed) sendJson(res, 200, response);
+    });
+    res.on("close", cancel);
   }
 
   async function handleStatuslinePost(
@@ -1112,6 +1162,11 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
             req,
             res
           );
+          return;
+        }
+        const promptMatch = url.pathname.match(/^\/hook\/([^/]+)\/prompt(-settled)?$/);
+        if (promptMatch && req.method === "POST") {
+          void handlePromptPost(decodeURIComponent(promptMatch[1]!), !!promptMatch[2], req, res);
           return;
         }
         const hookMatch = url.pathname.match(/^\/hook\/([^/]+)$/);
@@ -1288,6 +1343,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
   }
 
   function stop(): void {
+    prompts.clear();
     try {
       server?.close();
     } catch {
@@ -1300,6 +1356,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
   return {
     startServer,
     openSession,
+    prompts,
     detectClaudeCli,
     hasClaudeTranscript,
     getHookPort: () => hookPort,

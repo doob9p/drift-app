@@ -4874,6 +4874,7 @@ export function createBoardPane(
       <div class="board-card-body">
         <div class="board-term-host" data-term-host></div>
         <div class="claude-agents-tray is-hidden" data-claude-agents-tray></div>
+        <div class="claude-prompt is-hidden" data-claude-prompt></div>
         <div class="claude-chrome" data-claude-chrome>
           <button type="button" class="mode-chip claude-chrome-chip" data-claude-mode aria-haspopup="menu" aria-expanded="false">
             <span class="mode-icon" aria-hidden="true">${icons.lockView(12)}</span>
