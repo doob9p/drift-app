@@ -631,8 +631,13 @@ function dataDir(): string {
 }
 
 /** `/model` list read from the installed `claude` CLI (cached on disk). */
-const claudeModels = createClaudeModelStore(() =>
-  path.join(dataDir(), "claude-models.json")
+const claudeModels = createClaudeModelStore(
+  () => path.join(dataDir(), "claude-models.json"),
+  (catalog) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      win.webContents.send("claude:models-changed", catalog);
+    }
+  }
 );
 
 function brandAsset(...parts: string[]): string {

@@ -60,6 +60,7 @@ export type DesktopApi = {
   >;
   /** Models the installed `claude` CLI offers in `/model`; null if unknown. */
   getClaudeModels: () => Promise<ClaudeModelCatalog | null>;
+  onClaudeModelsChanged: (cb: (catalog: ClaudeModelCatalog) => void) => () => void;
   openClaude: (input: {
     cwd: string;
     cardId?: string;
@@ -1182,6 +1183,12 @@ const api: DesktopApi = {
     ipcRenderer.invoke("term:open-ssh", sessionId, size),
   detectClaude: () => ipcRenderer.invoke("claude:detect"),
   getClaudeModels: () => ipcRenderer.invoke("claude:models"),
+  onClaudeModelsChanged: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, catalog: ClaudeModelCatalog) =>
+      cb(catalog);
+    ipcRenderer.on("claude:models-changed", listener);
+    return () => ipcRenderer.removeListener("claude:models-changed", listener);
+  },
   openClaude: (input) => ipcRenderer.invoke("claude:open", input),
   detectAgent: (agent) => ipcRenderer.invoke("agent:detect", agent),
   getCodexUsage: () => ipcRenderer.invoke("codex:usage"),

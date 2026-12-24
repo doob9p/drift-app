@@ -635,10 +635,16 @@ let cachedClaudeCli: ClaudeCliDetect | undefined;
  * Prefer a PATH-installed `claude` (what Terminal `which claude` finds).
  * Fast path: well-known installs (e.g. ~/.local/bin) without spawning a shell.
  * Fallback: interactive-login PATH so Dock-launched Drift sees nvm / fnm.
- * Result is cached for the process lifetime.
+ * Result is cached, but re-detected when the cached binary disappears
+ * (e.g. a Claude Code update or reinstall removed ~/.local/bin/claude).
  */
 export function detectClaudeCli(): ClaudeCliDetect {
-  if (cachedClaudeCli) return cachedClaudeCli;
+  if (cachedClaudeCli) {
+    if (!cachedClaudeCli.ok || existsSync(cachedClaudeCli.path)) {
+      return cachedClaudeCli;
+    }
+    cachedClaudeCli = undefined;
+  }
 
   // Avoid login-shell cost when the native installer is already on disk.
   for (const candidate of knownClaudeCliPaths()) {
