@@ -99,6 +99,7 @@ export function buildChanges(
         return f;
       }
       if (r.x === "?" && r.y === "?") {
+        if (r.path.endsWith("/")) return f; // nested repo (e.g. a worktree), not a change here
         f.unstaged = { status: "U", ...none };
         return f;
       }
@@ -148,7 +149,8 @@ export async function readChanges(cwd: string): Promise<GitChanges> {
   const root = (await git(cwd, ["rev-parse", "--show-toplevel"]))?.trim();
   if (!root) return { repo: false };
   const [status, cached, work, branch] = await Promise.all([
-    git(root, ["status", "--porcelain=v1", "-z", "-unormal"]),
+    // -uall lists untracked files one by one, like Cursor; a folder entry left is a nested repo.
+    git(root, ["status", "--porcelain=v1", "-z", "-uall"]),
     git(root, ["diff", "--cached", "--numstat", "-z", "-M"]),
     git(root, ["diff", "--numstat", "-z"]),
     git(root, ["symbolic-ref", "--short", "-q", "HEAD"]),

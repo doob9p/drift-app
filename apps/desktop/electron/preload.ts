@@ -463,8 +463,11 @@ export type DesktopApi = {
   openPath: (
     targetPath: string
   ) => Promise<{ ok: true } | { ok: false; error?: string }>;
-  /** Open a local folder in the Cursor desktop editor. */
-  openInCursor: (
+  /** Code editors installed on this machine (icon = data URL). */
+  listEditors: () => Promise<Array<{ id: string; name: string; icon?: string }>>;
+  /** Open a local folder in an installed editor. */
+  openInEditor: (
+    editorId: string,
     targetPath: string
   ) => Promise<{ ok: true } | { ok: false; error?: string }>;
   onShortcut: (
@@ -1350,8 +1353,9 @@ const api: DesktopApi = {
 
   openExternal: (url) => ipcRenderer.invoke("shell:open-external", url),
   openPath: (targetPath) => ipcRenderer.invoke("shell:open-path", targetPath),
-  openInCursor: (targetPath) =>
-    ipcRenderer.invoke("shell:open-in-cursor", targetPath),
+  listEditors: () => ipcRenderer.invoke("shell:list-editors"),
+  openInEditor: (editorId, targetPath) =>
+    ipcRenderer.invoke("shell:open-in-editor", editorId, targetPath),
   onShortcut: (cb) => {
     const listener = (
       _e: Electron.IpcRendererEvent,

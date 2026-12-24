@@ -76,6 +76,7 @@ import {
   shouldRunScheduledJournalBackup,
 } from "./journal-backup";
 import { runClaudePrint } from "./claude-print";
+import { detectExternalEditors, launchExternalEditor } from "./external-editors";
 import { createClaudeModelStore } from "./claude-models";
 import { createAutomationsService } from "./automations";
 import { registerJournalIpc } from "./journal-ipc";
@@ -520,75 +521,42 @@ function localPtyOpts(size?: { cols?: number; rows?: number; cwd?: string }) {
   };
 }
 
-/**
- * Open a local folder in the Cursor desktop app.
- * Prefer the `cursor` CLI with `-n` so an already-running Cursor still opens
- * this folder (plain `open -a Cursor` often only focuses the existing app).
- */
-function openPathInCursorApp(
+/** Installed external editors, with app icons (icons cached by path). */
+const editorIconCache = new Map<string, string | undefined>();
+
+async function listExternalEditors(): Promise<
+  Array<{ id: string; name: string; icon?: string }>
+> {
+  const eds = detectExternalEditors();
+  return Promise.all(
+    eds.map(async (ed) => {
+      if (!editorIconCache.has(ed.appPath)) {
+        let icon: string | undefined;
+        try {
+          const img = await app.getFileIcon(ed.appPath, { size: "normal" });
+          icon = img.isEmpty() ? undefined : img.toDataURL();
+        } catch {
+          icon = undefined;
+        }
+        editorIconCache.set(ed.appPath, icon);
+      }
+      return { id: ed.id, name: ed.name, icon: editorIconCache.get(ed.appPath) };
+    })
+  );
+}
+
+/** Open a local folder in an installed editor picked by id. */
+async function openPathInEditor(
+  editorId?: string,
   targetPath?: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const raw = typeof targetPath === "string" ? targetPath.trim() : "";
-  if (!raw) return Promise.resolve({ ok: false, error: "empty" });
+  if (!raw) return { ok: false, error: "empty" };
   const dir = path.resolve(raw);
-  if (!existsSync(dir)) return Promise.resolve({ ok: false, error: "not_found" });
-
-  type Candidate = { cmd: string; args: string[]; shell?: boolean };
-  const candidates: Candidate[] = [];
-  if (process.platform === "darwin") {
-    const appBin =
-      "/Applications/Cursor.app/Contents/Resources/app/bin/cursor";
-    // `-n` = new window with this folder (reliable when Cursor is already open).
-    if (existsSync(appBin)) candidates.push({ cmd: appBin, args: ["-n", dir] });
-    candidates.push({ cmd: "cursor", args: ["-n", dir] });
-    candidates.push({
-      cmd: "open",
-      args: ["-na", "Cursor", "--args", dir],
-    });
-  } else if (process.platform === "win32") {
-    candidates.push({ cmd: "cursor.cmd", args: ["-n", dir], shell: true });
-    candidates.push({ cmd: "cursor", args: ["-n", dir], shell: true });
-  } else {
-    const appBin = "/usr/share/cursor/bin/cursor";
-    if (existsSync(appBin)) candidates.push({ cmd: appBin, args: ["-n", dir] });
-    candidates.push({ cmd: "cursor", args: ["-n", dir] });
-  }
-
-  const tryOne = (c: Candidate): Promise<void> =>
-    new Promise((resolve, reject) => {
-      const child = spawn(c.cmd, c.args, {
-        stdio: "ignore",
-        windowsHide: true,
-        shell: c.shell ?? false,
-        env: process.env,
-      });
-      let settled = false;
-      const done = (err?: Error) => {
-        if (settled) return;
-        settled = true;
-        if (err) reject(err);
-        else resolve();
-      };
-      child.once("error", (err) => done(err));
-      child.once("exit", (code) => {
-        // Cursor's launcher exits 0 after handing off; non-zero = real failure.
-        if (code === 0 || code === null) done();
-        else done(new Error(`exit ${code}`));
-      });
-    });
-
-  return (async () => {
-    let last = "cursor_not_found";
-    for (const c of candidates) {
-      try {
-        await tryOne(c);
-        return { ok: true as const };
-      } catch (err) {
-        last = err instanceof Error ? err.message : String(err);
-      }
-    }
-    return { ok: false as const, error: last };
-  })();
+  if (!existsSync(dir)) return { ok: false, error: "not_found" };
+  const ed = detectExternalEditors().find((e) => e.id === editorId);
+  if (!ed) return { ok: false, error: "editor_not_found" };
+  return launchExternalEditor(ed, dir);
 }
 
 function registerAutomations(): void {
@@ -3267,9 +3235,11 @@ function registerIpc(): void {
   });
 
   ipcMain.handle(
-    "shell:open-in-cursor",
-    async (_e, targetPath?: string) => openPathInCursorApp(targetPath)
+    "shell:open-in-editor",
+    async (_e, editorId?: string, targetPath?: string) =>
+      openPathInEditor(editorId, targetPath)
   );
+  ipcMain.handle("shell:list-editors", async () => listExternalEditors());
 
   ipcMain.handle("fs:home", async () => os.homedir());
 

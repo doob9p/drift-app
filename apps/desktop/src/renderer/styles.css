@@ -4026,6 +4026,43 @@ body.is-resizing-col {
   min-width: 0;
 }
 
+.board-overflow-appico {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.board-overflow-split {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.board-overflow-split > .board-overflow-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.board-overflow-more {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 1.6rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.board-overflow-more:hover,
+.board-overflow-more.is-open {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
 .board-add-wrap {
   position: relative;
   display: flex;

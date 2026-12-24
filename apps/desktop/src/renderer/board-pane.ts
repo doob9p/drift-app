@@ -2,6 +2,7 @@ import { savePdfMarks, loadPdfMarks } from "./pdf-marks-store";
 import { mascotSvg, type MascotAgent } from "./agent-mascot";
 import type { BoardSizeId } from "@drift/core";
 import { icons } from "./icons.js";
+import { escapeHtml } from "./html.js";
 import { t } from "./i18n.js";
 import {
   claudeModelOptionFor,
@@ -85,7 +86,6 @@ export type TerminalOverflowAction =
   | "open-claude"
   | "open-codex"
   | "open-gemini"
-  | "open-cursor"
   | "gather-cwd"
   | "fit-cwd";
 
@@ -154,6 +154,9 @@ export type BoardPaneHandlers = {
     tabId: string,
     action: TerminalOverflowAction
   ) => void;
+  /** Targets for "Open in …"; first-choice id is the last one used. */
+  getOpenInTargets: () => { targets: OpenInTarget[]; defaultId: string };
+  onTerminalOpenIn: (tabId: string, targetId: string) => void;
   /** Live PTY cwd for soft terminal↔Claude path links. */
   getTabCwd?: (tabId: string) => string | null | undefined;
   onClaudeOverflowAction: (
@@ -390,12 +393,16 @@ const TERMINAL_OVERFLOW_ITEMS: Array<{
     labelKey: "board.menu.gatherCwd",
     icon: icons.gatherPair,
   },
-  {
-    id: "open-cursor",
-    labelKey: "board.menu.openCursor",
-    icon: icons.openCursor,
-  },
 ];
+
+/** "Open in …" targets for the terminal ⋯ menu: installed editors + file manager. */
+export type OpenInTarget = { id: string; name: string; icon?: string };
+
+function openInIconHtml(target: OpenInTarget): string {
+  return target.icon
+    ? `<img class="board-overflow-appico" src="${escapeHtml(target.icon)}" alt="" />`
+    : icons.openCursor(14);
+}
 
 const FLOW_EDGE_D = "M 2 20 C 20 8, 36 32, 54 20";
 
@@ -1197,6 +1204,108 @@ export function createBoardPane(
     }
   }
 
+  function openInRowHtml(): string {
+    const { targets, defaultId } = handlers.getOpenInTargets();
+    const main = targets.find((x) => x.id === defaultId) ?? targets[0];
+    if (!main) return "";
+    const label = t("board.menu.openIn", { app: main.name });
+    const more =
+      targets.length > 1
+        ? `<button type="button" class="board-overflow-more" data-open-in-more aria-haspopup="menu" title="${t("board.menu.openInOther")}" aria-label="${t("board.menu.openInOther")}">${icons.chevronRight(12)}</button>`
+        : "";
+    return `
+      <div class="board-overflow-split">
+        <button type="button" class="board-overflow-item" role="menuitem" data-open-in="${escapeHtml(main.id)}">
+          <span class="board-overflow-ico" aria-hidden="true">${openInIconHtml(main)}</span>
+          <span class="board-overflow-label">${escapeHtml(label)}</span>
+        </button>${more}
+      </div>`;
+  }
+
+  /** Chevron next to "Open in …" shows every installed editor in a flyout. */
+  function wireOpenInFlyout(menu: HTMLElement, tabId: string): void {
+    const pick = (id: string | undefined) => {
+      if (!id) return;
+      closeTerminalOverflowMenu();
+      handlers.onTerminalOpenIn(tabId, id);
+    };
+    menu.querySelector("[data-open-in]")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      pick((e.currentTarget as HTMLElement).dataset.openIn);
+    });
+    const moreBtn = menu.querySelector("[data-open-in-more]") as HTMLElement | null;
+    if (!moreBtn) return;
+    let closeTimer: number | undefined;
+    const clearClose = () => {
+      if (closeTimer !== undefined) window.clearTimeout(closeTimer);
+      closeTimer = undefined;
+    };
+    const closeFly = () => {
+      clearClose();
+      document.querySelectorAll(".claude-picker-flyout").forEach((n) => n.remove());
+      moreBtn.classList.remove("is-open");
+    };
+    const scheduleClose = () => {
+      clearClose();
+      closeTimer = window.setTimeout(closeFly, 280);
+    };
+    const openFly = () => {
+      clearClose();
+      if (document.querySelector(".open-in-flyout")) return;
+      closeFly();
+      const { targets, defaultId } = handlers.getOpenInTargets();
+      moreBtn.classList.add("is-open");
+      const fly = document.createElement("div");
+      fly.className =
+        "board-overflow-menu claude-picker-flyout open-in-flyout";
+      fly.setAttribute("role", "menu");
+      fly.innerHTML = targets
+        .map(
+          (x, i) => `
+        ${i === targets.length - 1 && i > 0 ? `<div class="board-overflow-sep" role="separator"></div>` : ""}
+        <button type="button" class="board-overflow-item${x.id === defaultId ? " is-active" : ""}" role="menuitem" data-open-in="${escapeHtml(x.id)}">
+          <span class="board-overflow-ico" aria-hidden="true">${openInIconHtml(x)}</span>
+          <span class="board-overflow-label">${escapeHtml(x.name)}</span>
+        </button>`
+        )
+        .join("");
+      document.body.append(fly);
+      const parentRect = menu.getBoundingClientRect();
+      const btnRect = moreBtn.getBoundingClientRect();
+      const fw = fly.offsetWidth;
+      const fh = fly.offsetHeight;
+      let left = parentRect.right - 2;
+      if (left + fw > window.innerWidth - 8) {
+        left = Math.max(8, parentRect.left - fw + 2);
+      }
+      const top = Math.max(8, Math.min(btnRect.top - 4, window.innerHeight - fh - 8));
+      fly.style.left = `${left}px`;
+      fly.style.top = `${top}px`;
+      fly.addEventListener("pointerenter", clearClose);
+      fly.addEventListener("pointerleave", scheduleClose);
+      fly.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      fly.addEventListener("click", (ev) => {
+        const b = (ev.target as HTMLElement).closest("[data-open-in]") as HTMLElement | null;
+        if (b) pick(b.dataset.openIn);
+      });
+    };
+    moreBtn.addEventListener("pointerenter", openFly);
+    moreBtn.addEventListener("pointerleave", (e) => {
+      const to = e.relatedTarget;
+      if (to instanceof Element && to.closest(".open-in-flyout")) {
+        clearClose();
+        return;
+      }
+      scheduleClose();
+    });
+    moreBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openFly();
+    });
+  }
+
   function openTerminalOverflowMenu(
     anchor: HTMLElement,
     tabId: string
@@ -1223,9 +1332,11 @@ export function createBoardPane(
         <span class="board-overflow-ico" aria-hidden="true">${item.icon(14)}</span>
         <span class="board-overflow-label">${t(item.labelKey)}</span>
       </button>`
-      ).join("")}`;
+      ).join("")}
+      ${openInRowHtml()}`;
     document.body.append(menu);
     overflowMenuEl = menu;
+    wireOpenInFlyout(menu, tabId);
 
     const rect = anchor.getBoundingClientRect();
     const mw = menu.offsetWidth;
@@ -1261,8 +1372,7 @@ export function createBoardPane(
       if (
         action === "open-claude" ||
         action === "open-codex" ||
-        action === "open-gemini" ||
-        action === "open-cursor"
+        action === "open-gemini"
       ) {
         handlers.onTerminalOverflowAction(tabId, action);
       }

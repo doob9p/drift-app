@@ -61,6 +61,7 @@ import {
   type BoardPane,
   type ClaudeOverflowAction,
   type TerminalOverflowAction,
+  type OpenInTarget,
 } from "./board-pane.js";
 import {
   createProjectsRail,
@@ -2809,6 +2810,13 @@ board = createBoardPane(els.boardStage, {
   },
   onTerminalOverflowAction(tabId, action) {
     void handleTerminalOverflowAction(tabId, action);
+  },
+  getOpenInTargets() {
+    void refreshOpenInEditors();
+    return openInTargets();
+  },
+  onTerminalOpenIn(tabId, targetId) {
+    void openTerminalCwdIn(tabId, targetId);
   },
   getTabCwd(tabId) {
     return tabCwds.get(tabId) || null;
@@ -6842,6 +6850,71 @@ async function openClaudeFromTerminal(tabId: string, agent?: CliAgent): Promise<
   board.refreshLinks();
 }
 
+/** Installed editors for "Open in …" (refreshed each time the ⋯ menu opens). */
+let openInEditors: OpenInTarget[] = [];
+const OPEN_IN_KEY = "drift.openIn";
+const FILE_MANAGER_ID = "files";
+
+async function refreshOpenInEditors(): Promise<void> {
+  try {
+    const list = await api.listEditors();
+    if (Array.isArray(list)) openInEditors = list;
+  } catch {
+    /* keep the last list */
+  }
+}
+void refreshOpenInEditors();
+
+function fileManagerName(): string {
+  if (api.platform === "darwin") return "Finder";
+  if (api.platform === "win32") return t("board.menu.openIn.explorer");
+  return t("board.menu.openIn.files");
+}
+
+function openInTargets(): { targets: OpenInTarget[]; defaultId: string } {
+  const targets: OpenInTarget[] = [
+    ...openInEditors,
+    { id: FILE_MANAGER_ID, name: fileManagerName() },
+  ];
+  let saved = "";
+  try {
+    saved = localStorage.getItem(OPEN_IN_KEY) || "";
+  } catch {
+    /* storage unavailable */
+  }
+  const defaultId = targets.some((x) => x.id === saved) ? saved : targets[0].id;
+  return { targets, defaultId };
+}
+
+async function openTerminalCwdIn(tabId: string, targetId: string): Promise<void> {
+  const tab = state.tabs.get(tabId);
+  if (!tab) return;
+  if (tab.kind !== "local") {
+    showToast(t("board.menu.openIn.ssh"), "info");
+    return;
+  }
+  const cwd = (await cwdForTab(tabId)) || tabCwds.get(tabId);
+  if (!cwd) {
+    showToast(t("board.menu.openIn.noCwd"), "error");
+    return;
+  }
+  const target = openInTargets().targets.find((x) => x.id === targetId);
+  if (!target) return;
+  const res =
+    targetId === FILE_MANAGER_ID
+      ? await api.openPath(cwd)
+      : await api.openInEditor(targetId, cwd);
+  if (!res.ok) {
+    showToast(t("board.menu.openIn.fail", { app: target.name }), "error");
+    return;
+  }
+  try {
+    localStorage.setItem(OPEN_IN_KEY, targetId);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 async function handleTerminalOverflowAction(
   tabId: string,
   action: TerminalOverflowAction
@@ -6852,26 +6925,6 @@ async function handleTerminalOverflowAction(
   }
   if (action === "open-codex" || action === "open-gemini") {
     await openClaudeFromTerminal(tabId, action === "open-codex" ? "codex" : "gemini");
-    return;
-  }
-  if (action === "open-cursor") {
-    const tab = state.tabs.get(tabId);
-    if (!tab) return;
-    if (tab.kind !== "local") {
-      showToast(t("board.menu.openCursor.ssh"), "info");
-      return;
-    }
-    const cwd = (await cwdForTab(tabId)) || tabCwds.get(tabId);
-    if (!cwd) {
-      showToast(t("board.menu.openCursor.noCwd"), "error");
-      return;
-    }
-    const res = await api.openInCursor(cwd);
-    if (!res.ok) {
-      showToast(t("board.menu.openCursor.fail"), "error");
-      return;
-    }
-    showToast(t("board.menu.openCursor.ok"), "ok");
     return;
   }
 }

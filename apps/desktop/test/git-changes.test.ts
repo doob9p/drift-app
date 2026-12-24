@@ -48,7 +48,7 @@ describe("buildChanges", () => {
     const staged = new Map([["c.ts", { add: 2, del: 1, binary: false }]]);
     const unstaged = new Map([["c.ts", { add: 7, del: 0, binary: false }]]);
     const files = buildChanges(
-      parsePorcelain(["MM c.ts", "?? n.txt", "!! ignored.log", ""].join("\0")),
+      parsePorcelain(["MM c.ts", "?? n.txt", "?? .claude/worktrees/x/", "!! ignored.log", ""].join("\0")),
       staged,
       unstaged
     );
@@ -168,6 +168,21 @@ describe("working tree flow (real git repo)", () => {
     const ch = await readChanges(dir);
     if (!ch.repo) throw new Error("not a repo");
     expect(ch.files.map((f) => [f.path, f.staged?.status, f.unstaged?.status])).toEqual([["a.txt", "M", undefined]]);
+  });
+
+  it("lists untracked files one by one and hides nested repos", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "drift-gc-"));
+    dirs.push(dir);
+    sh(dir, "init", "-q", "-b", "main");
+    mkdirSync(path.join(dir, "newdir"));
+    writeFileSync(path.join(dir, "newdir", "y.txt"), "y\n");
+    const nested = path.join(dir, ".claude", "worktrees", "x");
+    mkdirSync(nested, { recursive: true });
+    sh(nested, "init", "-q");
+    writeFileSync(path.join(nested, "z.txt"), "z\n");
+    const ch = await readChanges(dir);
+    if (!ch.repo) throw new Error("not a repo");
+    expect(ch.files.map((f) => f.path)).toEqual(["newdir/y.txt"]);
   });
 
   it("reports a non-repo folder", async () => {
