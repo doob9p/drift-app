@@ -48,6 +48,7 @@ import { createClaudePromptsUi, type ClaudePromptsUi } from "./claude-prompts-ui
 import { isPromptAnswerKey } from "../shared/claude-prompts-core.js";
 import { mountGitChanges } from "./git-changes.js";
 import { createActivityTracker } from "./agent-activity.js";
+import { createTerminalOutput } from "./terminal-output.js";
 import { mountGitPane, type GitPaneController } from "./git-pane.js";
 import { escapeHtml } from "./html.js";
 import { createJournalSidebar } from "./journal-sidebar.js";
@@ -6880,6 +6881,7 @@ async function closeTab(
   tab.hostRo?.disconnect();
   tab.search.clearDecorations();
   tab.findBar.remove();
+  terminalOutput.forget(tabId);
   tab.term.dispose();
   tab.el.remove();
   state.tabs.delete(tabId);
@@ -7721,6 +7723,14 @@ async function syncFilesPanelInner(): Promise<void> {
 document.getElementById("btn-local")!.onclick = () => void openLocal();
 
 type ClaudeHookEvent = Parameters<Parameters<typeof api.onClaudeHook>[0]>[0];
+
+const terminalOutput = createTerminalOutput({
+  write: (tabId, data) => state.tabs.get(tabId)?.term.write(data),
+  isFocused: (tabId) => {
+    const input = state.tabs.get(tabId)?.term.textarea;
+    return !!input && document.activeElement === input;
+  },
+});
 
 /** Codex / Gemini cards: status from terminal activity until a hook arrives. */
 const agentActivity = createActivityTracker({
@@ -8907,7 +8917,7 @@ document.getElementById("btn-toggle-nav")!.onclick = () => {
 };
 
 api.onTerminalData(({ tabId, data }) => {
-  state.tabs.get(tabId)?.term.write(data);
+  terminalOutput.push(tabId, data);
   const agentCard = agentCardByTab.get(tabId);
   if (agentCard) {
     agentActivity.noteOutput(agentCard);
