@@ -10,43 +10,31 @@ export type SubagentRolePreset = {
   /** Korean label used when the UI has no i18n table at hand (prompts, logs). */
   label: string;
   labelKey: string;
-  /** Default instruction written into the sheet's textarea when this role is picked. */
-  defaultInstruction: string;
 };
 
+/** Roles of cards made before the sheet dropped its role picker (badge labels). */
 export const SUBAGENT_ROLE_PRESETS: SubagentRolePreset[] = [
   {
     id: "implement",
     label: "구현",
     labelKey: "subagent.role.implement",
-    defaultInstruction:
-      "이 폴더에서 요청한 변경을 직접 구현해 줘. 필요한 파일만 최소한으로 고치고, 끝나면 바꾼 파일과 핵심 변경을 짧게 요약해 줘.",
   },
   {
     id: "review",
     label: "리뷰",
     labelKey: "subagent.role.review",
-    defaultInstruction:
-      "현재 변경 사항과 관련 코드를 리뷰해 줘. 버그·회귀 위험·빠진 테스트를 우선순위대로 짚고, 가능한 한 파일:줄 근거를 붙여 줘. 코드는 수정하지 말아 줘.",
   },
   {
     id: "test",
     label: "테스트",
     labelKey: "subagent.role.test",
-    defaultInstruction:
-      "이 폴더의 테스트를 점검해 줘. 빠진 테스트는 추가하고, 실패하는 테스트가 있으면 원인을 확인해 최소 수정으로 통과시켜 줘. 실행한 명령과 결과를 요약해 줘.",
   },
   {
     id: "research",
     label: "리서치",
     labelKey: "subagent.role.research",
-    defaultInstruction:
-      "질문과 관련된 코드·설정을 조사해 근거(파일:줄)와 함께 정리해 줘. 코드는 수정하지 말아 줘.",
   },
 ];
-
-export const CUSTOM_ROLE_LABEL = "직접 입력";
-export const CUSTOM_ROLE_LABEL_KEY = "subagent.role.custom";
 
 /** Warn from this many active children (before creating the next one). */
 export const SUBAGENT_SOFT_LIMIT = 3;
@@ -81,23 +69,22 @@ export function activeSubagentCount(
   ).length;
 }
 
+/** `[서브] <first line of the instruction>`, or the parent's title without one. */
 export function buildSubagentTitle(
-  roleLabel: string,
+  instruction: string,
   parentTitle: string,
   word = "서브"
 ): string {
-  const base = parentTitle.trim() || "Claude";
-  const role = roleLabel.trim() || "custom";
-  return `[${word}·${role}] ${base}`.slice(0, 60);
+  const task = instruction.trim().split(/[\r\n]/)[0].trim();
+  return `[${word}] ${task || parentTitle.trim() || "Claude"}`.slice(0, 60);
 }
 
 export type SubagentBriefInput = {
-  roleId: SubagentRoleId;
-  roleLabel: string;
+  /** Empty = carry on from the parent conversation. */
   instruction: string;
+  allowEdits: boolean;
   parentTitle: string;
   parentCwd: string;
-  includeParentSummary: boolean;
   parentSummary?: string;
   worktreeBranch?: string;
   worktreePath?: string;
@@ -109,10 +96,8 @@ export type SubagentBriefInput = {
  * zero-token tail of the parent transcript attached by the caller.
  */
 export function buildSubagentBrief(input: SubagentBriefInput): string {
-  const roleLabel = input.roleLabel.trim() || CUSTOM_ROLE_LABEL;
-  const preset = presetForRole(input.roleId);
   const lines: string[] = [
-    `# 서브 에이전트 · ${roleLabel}`,
+    "# 서브 에이전트",
     "",
     `- 부모 카드: ${input.parentTitle.trim() || "Claude"}`,
     `- 부모 폴더: ${input.parentCwd.trim()}`,
@@ -121,20 +106,17 @@ export function buildSubagentBrief(input: SubagentBriefInput): string {
   if (input.worktreePath) lines.push(`- 작업 폴더(worktree): ${input.worktreePath}`);
   lines.push(
     "",
-    "## 역할별 지침",
-    preset?.defaultInstruction ?? "주어진 지시를 그대로 수행해 줘.",
-    "",
     "## 지시",
-    input.instruction.trim()
+    input.instruction.trim() ||
+      "아래 부모 세션 요약을 읽고, 하던 일을 이어서 진행해 줘.",
+    "",
+    "## 규칙",
+    input.allowEdits
+      ? "지시한 일만 하고, 파일을 고칠 때는 필요한 만큼만 고쳐 줘."
+      : "지시한 일만 하고, 파일은 만들거나 고치지 말아 줘. 터미널 명령으로도 바꾸지 말아 줘."
   );
-  if (input.includeParentSummary) {
-    lines.push(
-      "",
-      "## 부모 세션 요약",
-      input.parentSummary?.trim() ||
-        "(아직 요약할 부모 대화가 없습니다. 위 지시만으로 작업해 줘.)"
-    );
-  }
+  const summary = input.parentSummary?.trim();
+  if (summary) lines.push("", "## 부모 세션 요약", summary);
   lines.push(
     "",
     "## 반환",
@@ -144,12 +126,8 @@ export function buildSubagentBrief(input: SubagentBriefInput): string {
 }
 
 /** Single-line positional prompt for `claude ... -- <prompt>` (newlines are flattened there). */
-export function buildSubagentInitialPrompt(opts: {
-  roleLabel: string;
-  briefPath: string;
-}): string {
-  const role = opts.roleLabel.trim() || CUSTOM_ROLE_LABEL;
-  return `서브 에이전트(${role})로 일해 줘. 지시서 파일을 읽고 그대로 수행해: ${opts.briefPath}`;
+export function buildSubagentInitialPrompt(briefPath: string): string {
+  return `서브 에이전트로 일해 줘. 지시서 파일을 읽고 그대로 수행해: ${briefPath}`;
 }
 
 /** Local branch name for a sub-agent worktree, e.g. drift/sub/review-1223-091530-ab12 */
@@ -170,7 +148,8 @@ export function subagentWorktreeBranch(
 }
 
 export type SubagentReturnInput = {
-  roleLabel: string;
+  /** Only cards made with a role have one. */
+  roleLabel?: string;
   title: string;
   summary: string;
   diffStat?: string;
@@ -179,9 +158,9 @@ export type SubagentReturnInput = {
 
 /** Concise result message delivered into the parent Claude card's prompt. */
 export function formatSubagentReturnMessage(input: SubagentReturnInput): string {
-  const role = input.roleLabel.trim() || CUSTOM_ROLE_LABEL;
+  const role = input.roleLabel?.trim();
   const lines: string[] = [
-    `## 서브 결과 · ${role}`,
+    role ? `## 서브 결과 · ${role}` : "## 서브 결과",
     `카드: ${input.title.trim() || "(제목 없음)"}`,
   ];
   if (input.worktreePath?.trim()) lines.push(`작업 폴더: ${input.worktreePath.trim()}`);

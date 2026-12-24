@@ -111,6 +111,8 @@ export type ClaudeCard = BoardCardBase & {
   sessionId: string;
   /** Runs Codex / Gemini CLI instead of Claude Code (absent = Claude). */
   agent?: CliAgent;
+  /** Gemini card: model picked on the card (absent = the CLI's own default). */
+  agentModel?: string;
   agentStatus?: ClaudeAgentStatus;
   usage?: ClaudeUsageSnapshot;
   /**
@@ -127,12 +129,14 @@ export type ClaudeCard = BoardCardBase & {
   parentCardId?: string;
   /** Child Claude cards spawned from this card (mirrors parentCardId). */
   childCardIds?: string[];
-  /** "+ 서브" role preset id. */
+  /** Role preset id (cards made before the sheet dropped roles). */
   subagentRole?: SubagentRoleId;
   /** Role label shown on the badge (custom label or preset label). */
   subagentRoleLabel?: string;
   /** Instruction typed in the sub-agent sheet. */
   subagentTask?: string;
+  /** Spawned with "코드 수정 허용" off: opens without the file-editing tools. */
+  subagentReadOnly?: boolean;
   /** Epoch ms when "결과 부모로 보내기" delivered the summary to the parent. */
   subagentReturnedAt?: number;
   /** Worktree folder / branch when spawned with worktree separation. */

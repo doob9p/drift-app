@@ -14616,30 +14616,6 @@ button.git-session:hover {
   font-size: 0.74rem;
   color: var(--text-2);
 }
-.subagent-roles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
-}
-.subagent-role-chip {
-  padding: 0.32rem 0.65rem;
-  border: 1px solid var(--line-strong, var(--line));
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text-2);
-  font: inherit;
-  font-size: 0.76rem;
-  cursor: pointer;
-}
-.subagent-role-chip:hover { background: var(--hover); color: var(--text); }
-.subagent-role-chip.is-active {
-  border-color: color-mix(in srgb, #d97757 60%, transparent);
-  background: color-mix(in srgb, #d97757 18%, transparent);
-  color: var(--text);
-  font-weight: 650;
-}
-.subagent-custom-role.is-hidden { display: none; }
-.subagent-custom-role input,
 .modal-launch input[type="text"],
 .subagent-instruction,
 .verify-commands {
@@ -14658,29 +14634,17 @@ button.git-session:hover {
   min-height: 84px;
   line-height: 1.5;
 }
+.modal-subagent .actions { align-items: center; }
 .subagent-check {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 0.5rem;
+  margin-right: auto;
   font-size: 0.78rem;
   color: var(--text);
   cursor: pointer;
 }
-.subagent-check input { width: auto; flex: none; padding: 0; margin: 0.15rem 0 0; }
-.subagent-check-text {
-  display: grid;
-  gap: 0.15rem;
-}
-.subagent-check-text small {
-  color: var(--text-3);
-  font-size: 0.68rem;
-}
-.subagent-summary-status {
-  margin: -0.35rem 0 0 1.45rem;
-  font-size: 0.68rem;
-  color: var(--text-3);
-}
-.subagent-summary-status:empty { display: none; }
+.subagent-check input { width: auto; flex: none; padding: 0; margin: 0; }
 .subagent-limit {
   padding: 0.4rem 0.55rem;
   border-radius: 8px;
@@ -14935,12 +14899,19 @@ button.git-session:hover {
   background: color-mix(in srgb, var(--claude) 14%, var(--panel));
 }
 .board-card-claude[data-agent] [data-claude-mode],
-.board-card-claude[data-agent] [data-claude-model],
+.board-card-claude[data-agent="codex"] [data-claude-model],
 .board-card-claude[data-agent] [data-claude-subagent],
 .board-card-claude[data-agent] [data-claude-return],
 .board-card-claude[data-agent] [data-claude-next],
 .board-card-claude[data-agent] [data-claude-usage] {
   display: none !important;
+}
+
+.gemini-slow {
+  color: var(--warn, #d4a35a);
+}
+.gemini-slow.is-hidden {
+  display: none;
 }
 
 /* Codex / Gemini cards: own accent everywhere the card uses --claude.

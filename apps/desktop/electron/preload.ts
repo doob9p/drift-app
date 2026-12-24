@@ -72,8 +72,12 @@ export type DesktopApi = {
     initialPrompt?: string;
     /** Extra folders Claude may read/write (--add-dir). */
     addDirs?: string[];
+    /** Claude only: start without the file-editing tools. */
+    readOnly?: boolean;
     /** Run Codex / Gemini CLI in the card instead of Claude Code. */
     agent?: "codex" | "gemini";
+    /** Gemini card: model to start with. */
+    agentModel?: string;
   }) => Promise<
     | {
         tabId: string;

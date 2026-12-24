@@ -8,19 +8,20 @@ import {
   buildSubagentTitle,
   formatSubagentReturnMessage,
   subagentWorktreeBranch,
-  type SubagentRoleId,
 } from "../shared/subagent-core.js";
 
 export type SubagentMetaPatch = Partial<
   Pick<
     ClaudeCard,
     | "agent"
+    | "agentModel"
     | "sourceCardId"
     | "parentCardId"
     | "childCardIds"
     | "subagentRole"
     | "subagentRoleLabel"
     | "subagentTask"
+    | "subagentReadOnly"
     | "subagentReturnedAt"
     | "subagentWorktree"
     | "subagentBranch"
@@ -62,13 +63,16 @@ export type SubagentFlowDeps = {
 export async function spawnSubagent(
   deps: SubagentFlowDeps,
   parentId: string,
-  input: SubagentSheetInput
+  /** useWorktree: a fresh branch in its own folder (the sheet doesn't offer it now). */
+  input: SubagentSheetInput & { useWorktree?: boolean }
 ): Promise<{ ok: true; cardId: string } | { error: string }> {
   const parent = deps.findCard(parentId);
   if (!parent || parent.kind !== "claude") return { error: "parent_missing" };
   const instruction = input.instruction.trim();
-  if (!instruction) return { error: "instruction_required" };
-  const roleLabel = input.roleLabel.trim() || t("subagent.role.custom");
+  const ctx = await deps.parentContext(parentId);
+  const parentSummary = "ok" in ctx ? ctx.brief : "";
+  // Nothing to do and nothing to carry on from.
+  if (!instruction && !parentSummary.trim()) return { error: "instruction_required" };
 
   let cwd = parent.cwd;
   let worktreeBranch: string | undefined;
@@ -83,7 +87,7 @@ export async function spawnSubagent(
   };
   if (input.useWorktree) {
     worktreeBranch = subagentWorktreeBranch(
-      input.roleId,
+      "custom",
       Date.now(),
       Math.random().toString(36).slice(2, 6)
     );
@@ -93,18 +97,11 @@ export async function spawnSubagent(
     createdWorktree = wt.path;
   }
 
-  let parentSummary = "";
-  if (input.includeParentSummary) {
-    const ctx = await deps.parentContext(parentId);
-    if ("ok" in ctx) parentSummary = ctx.brief;
-  }
   const brief = buildSubagentBrief({
-    roleId: input.roleId,
-    roleLabel,
     instruction,
+    allowEdits: input.allowEdits,
     parentTitle: parent.title,
     parentCwd: parent.cwd,
-    includeParentSummary: input.includeParentSummary,
     parentSummary,
     worktreeBranch,
     worktreePath: input.useWorktree ? cwd : undefined,
@@ -121,9 +118,8 @@ export async function spawnSubagent(
   };
   const meta: SubagentMetaPatch = {
     parentCardId: parentId,
-    subagentRole: input.roleId,
-    subagentRoleLabel: roleLabel,
-    subagentTask: instruction,
+    ...(instruction ? { subagentTask: instruction } : {}),
+    ...(input.allowEdits ? {} : { subagentReadOnly: true }),
     ...(worktreeBranch
       ? { subagentWorktree: cwd, subagentBranch: worktreeBranch }
       : {}),
@@ -131,14 +127,11 @@ export async function spawnSubagent(
   const child = await deps.openClaude({
     cwd,
     title: buildSubagentTitle(
-      roleLabel,
+      instruction,
       parent.title,
       t("subagent.titleWord")
     ),
-    initialPrompt: buildSubagentInitialPrompt({
-      roleLabel,
-      briefPath: saved.path,
-    }),
+    initialPrompt: buildSubagentInitialPrompt(saved.path),
     addDirs: [saved.dir],
     layout: { x: spot.x, y: spot.y },
     meta,
@@ -161,7 +154,6 @@ export function openSubagentSpawner(
   if (!parent || parent.kind !== "claude") return;
   const children = deps.childrenOf(parentId);
   openSubagentSheet({
-    parentTitle: parent.title,
     activeCount: activeSubagentCount(children),
     summaryReady: deps.parentContext(parentId),
     onSubmit: async (input) => {
@@ -199,7 +191,7 @@ export async function returnSubagentToParent(
   }
   const roleLabel =
     child.subagentRoleLabel ||
-    (child.subagentRole ? t(`subagent.role.${child.subagentRole}`) : "subagent");
+    (child.subagentRole ? t(`subagent.role.${child.subagentRole}`) : undefined);
   const text = formatSubagentReturnMessage({
     roleLabel,
     title: child.title,

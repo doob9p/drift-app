@@ -71,6 +71,13 @@ describe("automatic fixes", () => {
     expect(deliver).toHaveBeenCalledTimes(3);
   });
 
+  it("leaves a card that may not edit files alone", async () => {
+    card.subagentReadOnly = true;
+    await turn();
+    expect(card.verify).toBeUndefined();
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it("stops when the same error comes back", async () => {
     await turn();
     await turn();

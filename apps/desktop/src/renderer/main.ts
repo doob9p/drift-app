@@ -48,6 +48,8 @@ import { createClaudePromptsUi, type ClaudePromptsUi } from "./claude-prompts-ui
 import { isPromptAnswerKey } from "../shared/claude-prompts-core.js";
 import { mountGitChanges } from "./git-changes.js";
 import { createActivityTracker } from "./agent-activity.js";
+import { createGeminiWatch } from "./gemini-watch.js";
+import { isGeminiModel } from "../shared/gemini-models.js";
 import { createTerminalOutput } from "./terminal-output.js";
 import { mountGitPane, type GitPaneController } from "./git-pane.js";
 import { escapeHtml } from "./html.js";
@@ -2881,6 +2883,9 @@ board = createBoardPane(els.boardStage, {
   },
   onClaudeSetModel(cardId, model) {
     void setClaudeModel(cardId, model);
+  },
+  onGeminiSetModel(cardId, model) {
+    void setGeminiModel(cardId, model);
   },
   onClaudeSetEffort(cardId, effort) {
     void setClaudeEffort(cardId, effort);
@@ -6172,6 +6177,8 @@ async function openClaudeSession(input: {
     probeEl.remove();
 
     const title = input.title || basenamePath(input.cwd);
+    const agentModel =
+      input.agent === "gemini" ? input.meta?.agentModel ?? lastGeminiModel() : undefined;
     const opened = await api.openClaude({
       cwd: input.cwd,
       sessionId: input.sessionId,
@@ -6181,7 +6188,9 @@ async function openClaudeSession(input: {
       rows,
       initialPrompt: input.initialPrompt,
       addDirs: input.addDirs,
+      readOnly: input.meta?.subagentReadOnly,
       agent: input.agent,
+      agentModel,
     });
     if ("error" in opened) {
       if (!input.agent && isClaudeCliMissingError(opened.error)) {
@@ -6209,7 +6218,7 @@ async function openClaudeSession(input: {
       h: input.layout?.h,
       minimized: input.layout?.minimized,
       z: input.layout?.z,
-      meta: input.agent ? { ...input.meta, agent: input.agent } : input.meta,
+      meta: input.agent ? { ...input.meta, agent: input.agent, ...(agentModel ? { agentModel } : {}) } : input.meta,
     });
     const view = mountClaudeTabView(opened.tabId, opened.title, card.id, {
       activate: input.activate !== false,
@@ -6416,12 +6425,14 @@ async function restoreSavedClaude(saved: BoardPersistedState): Promise<void> {
       },
       activate: false,
       meta: {
+        ...(isGeminiModel(raw.agentModel) ? { agentModel: raw.agentModel } : {}),
         ...(raw.sourceCardId ? { sourceCardId: raw.sourceCardId } : {}),
         ...(raw.parentCardId ? { parentCardId: raw.parentCardId } : {}),
         ...(raw.childCardIds?.length ? { childCardIds: raw.childCardIds } : {}),
         ...(raw.subagentRole ? { subagentRole: raw.subagentRole } : {}),
         ...(raw.subagentRoleLabel ? { subagentRoleLabel: raw.subagentRoleLabel } : {}),
         ...(raw.subagentTask ? { subagentTask: raw.subagentTask } : {}),
+        ...(raw.subagentReadOnly ? { subagentReadOnly: true } : {}),
         ...(raw.subagentReturnedAt
           ? { subagentReturnedAt: raw.subagentReturnedAt }
           : {}),
@@ -6569,6 +6580,76 @@ async function setClaudeModel(cardId: string, model: string): Promise<void> {
     modelLabel: claudeModelLabel(model),
     updatedAt: Date.now(),
   });
+}
+
+const GEMINI_MODEL_KEY = "drift.geminiModel";
+
+/** Model last picked on a Gemini card: new cards start with it. */
+function lastGeminiModel(): string | undefined {
+  try {
+    const v = localStorage.getItem(GEMINI_MODEL_KEY);
+    return isGeminiModel(v) ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Cards waiting for the CLI's "Model set to …" after a pick. */
+const geminiModelPending = new Map<string, () => void>();
+
+async function setGeminiModel(cardId: string, model: string): Promise<void> {
+  const card = board.findCard(cardId);
+  if (card?.kind !== "claude" || card.agent !== "gemini") return;
+  if (geminiModelPending.has(cardId)) return;
+  const remember = () => {
+    try {
+      localStorage.setItem(GEMINI_MODEL_KEY, model);
+    } catch {
+      /* storage blocked: only this card keeps it */
+    }
+  };
+  // No hook yet: the CLI may be asking to trust the folder or sign in, and keys
+  // typed now would answer that. Keep the choice for the next start instead.
+  if (!agentActivity.isHooked(cardId)) {
+    remember();
+    board.updateClaude(cardId, { agentModel: model });
+    scheduleBoardSave();
+    showToast(t("gemini.model.later"), "info");
+    return;
+  }
+  const cancel = geminiWatch.isSlow(cardId);
+  if (!cancel && (card.agentStatus === "running" || card.agentStatus === "waiting")) {
+    showToast(t("gemini.model.busy"), "info");
+    return;
+  }
+  const { tabId } = card;
+  const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+  const confirmed = new Promise<boolean>((resolve) => {
+    geminiModelPending.set(cardId, () => resolve(true));
+    window.setTimeout(() => resolve(false), 8000);
+  });
+  await focusClaudeTab(tabId);
+  if (cancel) {
+    await api.writeTerminal(tabId, "\x1b");
+    geminiWatch.settle(cardId);
+    handleClaudeHook({ cardId, event: "activity", status: "idle", agent: "gemini" });
+    await wait(1200);
+  }
+  // The trailing space closes the CLI's model suggestions; without it Enter
+  // only accepts the suggestion. Enter goes alone, after the paste landed.
+  await api.writeTerminal(tabId, `\x15\x1b[200~/model set ${model} \x1b[201~`);
+  await wait(400);
+  await api.writeTerminal(tabId, "\r");
+  const ok = await confirmed;
+  geminiModelPending.delete(cardId);
+  if (!ok) {
+    showToast(t("gemini.model.failed"), "error");
+    return;
+  }
+  remember();
+  if (cancel) {
+    showToast(t("gemini.model.resend"), "ok", { detail: t("gemini.model.resend.detail") });
+  }
 }
 
 async function setClaudeEffort(
@@ -7759,6 +7840,18 @@ const agentCardByTab = new Map<string, string>();
  */
 const AGENT_STALL_MS = 15_000;
 const agentStallTimers = new Map<string, number>();
+
+/** Gemini cards: no answer for this long after a prompt → offer another model. */
+const GEMINI_SLOW_MS = 30_000;
+const geminiWatch = createGeminiWatch({
+  slowMs: GEMINI_SLOW_MS,
+  onSlow: (cardId, slow) => board.setGeminiSlow(cardId, slow),
+  onModel: (cardId, model) => {
+    board.updateClaude(cardId, { agentModel: model });
+    scheduleBoardSave();
+    geminiModelPending.get(cardId)?.();
+  },
+});
 function armAgentStall(cardId: string): void {
   const prev = agentStallTimers.get(cardId);
   if (prev) window.clearTimeout(prev);
@@ -7803,6 +7896,7 @@ function handleClaudeHook(payload: ClaudeHookEvent): void {
     }
   }
   if (payload.agent && !fromActivity) agentActivity.noteHook(payload.cardId);
+  if (payload.agent === "gemini") geminiWatch.noteHook(payload.cardId, payload.event);
   if (payload.agent) {
     if (payload.status === "running") armAgentStall(payload.cardId);
     else clearAgentStall(payload.cardId);
@@ -8929,6 +9023,8 @@ api.onTerminalData(({ tabId, data }) => {
   const agentCard = agentCardByTab.get(tabId);
   if (agentCard) {
     agentActivity.noteOutput(agentCard);
+    const c = board.findCard(agentCard);
+    if (c?.kind === "claude" && c.agent === "gemini") geminiWatch.noteOutput(agentCard, data);
     if (agentStallTimers.has(agentCard)) armAgentStall(agentCard);
   }
 });

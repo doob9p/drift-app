@@ -12,6 +12,7 @@ import {
   refreshClaudeModelCatalog,
   type ClaudeModelOption,
 } from "./claude-model-catalog.js";
+import { GEMINI_MODELS, geminiModelLabel } from "../shared/gemini-models.js";
 import { isBoardChordEvent, labelWithChord } from "./shortcuts.js";
 import {
   createBoardSnow,
@@ -174,6 +175,8 @@ export type BoardPaneHandlers = {
   onClaudeReadPermissionMode?: (cardId: string) => ClaudePermissionMode | null;
   /** `/model <id>` — alias or full model id. */
   onClaudeSetModel: (cardId: string, model: string) => void;
+  /** Gemini card: switch the CLI to this model. */
+  onGeminiSetModel: (cardId: string, model: string) => void;
   onClaudeSetEffort: (cardId: string, effort: ClaudeEffortLevel) => void;
   /** Drop / file-picker → insert absolute paths into the Claude prompt. */
   onClaudeInsertFiles?: (cardId: string, files: File[]) => void;
@@ -345,6 +348,9 @@ function claudeEffortLevelsFor(card: ClaudeCard): typeof CLAUDE_EFFORT_LEVELS {
 }
 
 function claudeModelChipLabel(card: ClaudeCard): string {
+  if (card.agent === "gemini") {
+    return geminiModelLabel(card.agentModel) ?? t("claude.model.unknown");
+  }
   const model =
     card.usage?.modelLabel?.trim() || t("claude.model.unknown");
   const effort = claudeEffortLabel(
@@ -490,6 +496,7 @@ export type BoardPane = {
         | "subagentRole"
         | "subagentRoleLabel"
         | "subagentTask"
+        | "subagentReadOnly"
         | "subagentReturnedAt"
         | "subagentWorktree"
         | "subagentBranch"
@@ -512,8 +519,10 @@ export type BoardPane = {
         | "parentCardId"
         | "childCardIds"
         | "subagentRole"
+        | "agentModel"
         | "subagentRoleLabel"
         | "subagentTask"
+        | "subagentReadOnly"
         | "subagentReturnedAt"
         | "subagentWorktree"
         | "subagentBranch"
@@ -663,6 +672,8 @@ export type BoardPane = {
   appendFlowStepOutput: (cardId: string, stepId: string, chunk: string) => void;
   applyPersisted: (state: BoardPersistedState, liveTabIds: Set<string>) => void;
   toPersisted: () => BoardPersistedState;
+  /** Gemini card: show / hide "no answer yet". */
+  setGeminiSlow: (cardId: string, slow: boolean) => void;
   refreshTitles: (tabId: string, title: string) => void;
   syncEmpty: () => void;
   bringToFront: (cardId: string) => void;
@@ -1202,6 +1213,7 @@ export function createBoardPane(
       (t.closest(".board-card-more") ||
         t.closest("[data-claude-mode]") ||
         t.closest("[data-claude-model]") ||
+        t.closest("[data-gemini-slow]") ||
         t.closest("[data-claude-conflict]") ||
         t.closest("[data-claude-usage]") ||
         t.closest("[data-claude-git]"))
@@ -4211,8 +4223,9 @@ export function createBoardPane(
       "[data-claude-model]"
     ) as HTMLElement | null;
     if (modelBtn) {
-      modelBtn.title = t("claude.model.chipTip");
-      modelBtn.setAttribute("aria-label", t("claude.model.chipTip"));
+      const tip = t(card.agent === "gemini" ? "gemini.model.chipTip" : "claude.model.chipTip");
+      modelBtn.title = tip;
+      modelBtn.setAttribute("aria-label", tip);
     }
   }
 
@@ -4265,7 +4278,37 @@ export function createBoardPane(
     document.addEventListener("keydown", onOverflowKeydown, true);
   }
 
+  function openGeminiModelMenu(anchor: HTMLElement, card: ClaudeCard): void {
+    closeTerminalOverflowMenu();
+    const menu = document.createElement("div");
+    menu.className = "board-overflow-menu claude-chrome-menu claude-model-picker";
+    menu.setAttribute("role", "menu");
+    menu.innerHTML = GEMINI_MODELS.map((m) => {
+      const on = m.id === card.agentModel;
+      return `
+      <button type="button" class="board-overflow-item${on ? " is-active" : ""}" role="menuitemradio" aria-checked="${on}" data-model="${m.id}">
+        <span class="board-overflow-label">${m.label}</span>
+        ${on ? `<span class="board-overflow-ico" aria-hidden="true">${icons.check(13)}</span>` : ""}
+      </button>`;
+    }).join("");
+    document.body.append(menu);
+    overflowMenuEl = menu;
+    placeClaudeChromeMenu(anchor, menu);
+    menu.addEventListener("click", (e) => {
+      const model = (e.target as HTMLElement).closest<HTMLElement>("[data-model]")?.dataset.model;
+      if (!model) return;
+      closeTerminalOverflowMenu();
+      handlers.onGeminiSetModel(card.id, model);
+    });
+    document.addEventListener("pointerdown", onOverflowOutside, true);
+    document.addEventListener("keydown", onOverflowKeydown, true);
+  }
+
   function openClaudeModelMenu(anchor: HTMLElement, card: ClaudeCard): void {
+    if (card.agent === "gemini") {
+      openGeminiModelMenu(anchor, card);
+      return;
+    }
     closeTerminalOverflowMenu();
     // Picks up a `claude` update for the next time the menu opens.
     void refreshClaudeModelCatalog();
@@ -4665,7 +4708,7 @@ export function createBoardPane(
         return translated === preset.labelKey ? preset.label : translated;
       }
     }
-    return custom || t("subagent.role.custom");
+    return custom || (card.subagentRole ? t("subagent.role.custom") : "");
   }
 
   function claudeSubagentStatusKey(card: ClaudeCard): string {
@@ -4710,19 +4753,23 @@ export function createBoardPane(
         "claude-subagent-chip" + (child.minimized ? " is-minimized" : "");
       chip.dataset.subId = child.id;
       chip.dataset.status = statusKey;
-      chip.title = `${claudeSubagentRoleText(child)} · ${child.title}${
+      const roleText = claudeSubagentRoleText(child);
+      chip.title = `${roleText ? `${roleText} · ` : ""}${child.title}${
         child.subagentWorktree ? `\n${child.subagentWorktree}` : ""
       }`;
-      const role = document.createElement("span");
-      role.className = "claude-subagent-role";
-      role.textContent = claudeSubagentRoleText(child);
+      if (roleText) {
+        const role = document.createElement("span");
+        role.className = "claude-subagent-role";
+        role.textContent = roleText;
+        chip.append(role);
+      }
       const name = document.createElement("span");
       name.className = "claude-subagent-title";
       name.textContent = child.title;
       const state = document.createElement("span");
       state.className = "claude-subagent-state";
       state.textContent = t(`subagent.status.${statusKey}`);
-      chip.append(role, name, state);
+      chip.append(name, state);
       list.append(chip);
     }
     strip.append(list);
@@ -4751,9 +4798,12 @@ export function createBoardPane(
     if (roleBadge) {
       const isChild = Boolean(card.parentCardId);
       roleBadge.classList.toggle("is-hidden", !isChild);
-      roleBadge.textContent = isChild
-        ? t("subagent.badge", { role: claudeSubagentRoleText(card) })
-        : "";
+      const role = claudeSubagentRoleText(card);
+      roleBadge.textContent = !isChild
+        ? ""
+        : role
+          ? t("subagent.badge", { role })
+          : t("subagent.titleWord");
       roleBadge.title = isChild ? card.title : "";
     }
     const ret = el.querySelector(
@@ -4886,6 +4936,7 @@ export function createBoardPane(
             <span data-claude-model-label></span>
             <span class="mode-caret" aria-hidden="true">${icons.chevronDown(12)}</span>
           </button>
+          ${card.agent === "gemini" ? `<button type="button" class="claude-chrome-chip gemini-slow is-hidden" data-gemini-slow aria-haspopup="menu" aria-expanded="false">${t("gemini.slow")}</button>` : ""}
           <div class="claude-next" data-claude-next></div>
           <button type="button" class="claude-chrome-chip claude-subagent-btn" data-claude-subagent title="${t("subagent.addTitle")}">${t("subagent.add")}</button>
           <button type="button" class="claude-chrome-chip claude-return-btn is-hidden" data-claude-return>${t("subagent.returnLabel")}</button>
@@ -5159,6 +5210,13 @@ export function createBoardPane(
       (e) =>
         onChromePointerDown(e as PointerEvent, (btn, live) =>
           openClaudeModelMenu(btn, live)
+        )
+    );
+    el.querySelector("[data-gemini-slow]")?.addEventListener(
+      "pointerdown",
+      (e) =>
+        onChromePointerDown(e as PointerEvent, (btn, live) =>
+          openGeminiModelMenu(btn, live)
         )
     );
     el.querySelector("[data-claude-conflict]")!.addEventListener(
@@ -8958,6 +9016,7 @@ export function createBoardPane(
         if (patch.agentStatus) syncClaudeStatusBadge(card);
         if (
           "verify" in patch ||
+          "agentModel" in patch ||
           "subagentRoleLabel" in patch ||
           "subagentRole" in patch ||
           "subagentReturnedAt" in patch ||
@@ -8976,6 +9035,9 @@ export function createBoardPane(
       }
       markMinimapDirty();
       schedulePersist();
+    },
+    setGeminiSlow(cardId, slow) {
+      cardEls.get(cardId)?.querySelector("[data-gemini-slow]")?.classList.toggle("is-hidden", !slow);
     },
     setClaudeVerify(cardId, verify) {
       const card = cards.find(

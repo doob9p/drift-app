@@ -138,6 +138,8 @@ export function createVerifyGate(deps: VerifyGateDeps): VerifyGate {
     if (!card || card.kind !== "claude") return null;
     if (running.has(cardId)) return null;
     if (trigger === "auto") {
+      // It can't have broken anything, nor fix it.
+      if (card.subagentReadOnly) return null;
       // Auto verify turned off for this project: no badge flash, keep the last result.
       const cfg = await deps.getVerifyConfig(card.cwd);
       if (!("error" in cfg) && !cfg.autoRun) return null;

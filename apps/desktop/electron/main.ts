@@ -2457,7 +2457,9 @@ function registerIpc(): void {
         rows?: number;
         initialPrompt?: string;
         addDirs?: string[];
+        readOnly?: boolean;
         agent?: string;
+        agentModel?: string;
       }
     ) => {
       const host = ensureClaudeHost();
@@ -2480,7 +2482,9 @@ function registerIpc(): void {
         addDirs: Array.isArray(payload.addDirs)
           ? payload.addDirs.filter((d): d is string => typeof d === "string")
           : undefined,
+        readOnly: payload.readOnly === true,
         agent,
+        agentModel: typeof payload.agentModel === "string" ? payload.agentModel : undefined,
       });
       if (!opened.ok) return { error: opened.error };
       const title =

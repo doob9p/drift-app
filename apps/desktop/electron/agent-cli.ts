@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isGeminiModel } from "../src/shared/gemini-models";
 
 /**
  * Codex CLI and Gemini CLI cards. They run as `kind: "claude"` board cards with
@@ -217,6 +218,8 @@ export type AgentCommandInput = {
   resumeId?: string;
   initialPrompt?: string;
   addDirs?: string[];
+  /** Gemini only: model picked on the card (absent = the CLI's own default). */
+  model?: string;
   /** Codex only: Drift MCP server added with -c (Gemini gets it from a settings file). */
   mcp?: DriftMcpServer;
 };
@@ -241,13 +244,14 @@ export function buildAgentCommand(input: AgentCommandInput): string {
   }
   // Gemini: hooks live in ~/.gemini/settings.json (see mergeGeminiHooks).
   const resume = input.resumeId ? ` --resume ${quoteForShell(input.resumeId)}` : "";
+  const model = isGeminiModel(input.model) ? ` --model ${quoteForShell(input.model)}` : "";
   const include = dirs.length
     ? dirs.map((d) => ` --include-directories ${quoteForShell(d)}`).join("")
     : "";
   // -i runs the prompt and stays interactive (a bare positional also works,
   // but -i keeps the intent explicit).
   const promptArg = prompt ? ` -i ${quoteForShell(prompt)}` : "";
-  return `${cli}${resume}${include}${promptArg}`;
+  return `${cli}${resume}${model}${include}${promptArg}`;
 }
 
 type HookEntry = { type?: string; command?: string; name?: string; timeout?: number };

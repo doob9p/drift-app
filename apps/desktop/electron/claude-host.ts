@@ -889,7 +889,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     cardId: string,
     sessionId: string,
     claudePath: string,
-    extra?: { initialPrompt?: string; addDirs?: string[] }
+    extra?: { initialPrompt?: string; addDirs?: string[]; readOnly?: boolean }
   ): string {
     const settings = writeHookSettings(cardId);
     const mcp = writeMcpConfig(cardId);
@@ -901,13 +901,15 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       .filter((d) => d && existsSync(d))
       .map((d) => ` --add-dir ${quoteForShell(d)}`)
       .join("");
+    // Bash stays (tests, git diff), so this is not a sandbox.
+    const deny = extra?.readOnly ? " --disallowedTools Edit,Write,NotebookEdit" : "";
     // Kickoff prompt as the positional arg: submitted once Claude is ready, so
     // nothing races the TUI startup. Kept single-line by callers.
     const prompt = extra?.initialPrompt?.replace(/[\r\n]+/g, " ").trim();
     // "--" ends option parsing: --add-dir / --mcp-config are variadic and
     // would otherwise swallow the prompt as another path.
     const promptArg = prompt ? ` -- ${quoteForShell(prompt)}` : "";
-    return `${quoteForShell(claudePath)} ${sessionFlag} --settings ${quoteForShell(settings)} --mcp-config ${quoteForShell(mcp)} --append-system-prompt ${quoteForShell(DRIFT_SYSTEM_PROMPT)}${addDirs}${promptArg}`;
+    return `${quoteForShell(claudePath)} ${sessionFlag} --settings ${quoteForShell(settings)} --mcp-config ${quoteForShell(mcp)} --append-system-prompt ${quoteForShell(DRIFT_SYSTEM_PROMPT)}${addDirs}${deny}${promptArg}`;
   }
 
   async function handleHookPost(
@@ -1207,8 +1209,12 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     rows: number;
     initialPrompt?: string;
     addDirs?: string[];
+    /** Claude only: start without the file-editing tools. */
+    readOnly?: boolean;
     /** Run Codex / Gemini instead of Claude. */
     agent?: AgentKind;
+    /** Gemini card: model picked on the card. */
+    agentModel?: string;
   }): Promise<
     | { ok: true; tabId: string; sessionId: string; backend: LocalPtyBackend }
     | { ok: false; error: string }
@@ -1235,6 +1241,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     const command = buildClaudeCommand(input.cardId, sessionId, cli.path, {
       initialPrompt: input.initialPrompt,
       addDirs: input.addDirs,
+      readOnly: input.readOnly,
     });
     try {
       const backend = createLocalPty({
@@ -1280,6 +1287,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     initialPrompt?: string;
     addDirs?: string[];
     agent: AgentKind;
+    agentModel?: string;
   }): Promise<
     | { ok: true; tabId: string; sessionId: string; backend: LocalPtyBackend }
     | { ok: false; error: string }
@@ -1316,6 +1324,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       resumeId,
       initialPrompt: resumeId ? undefined : input.initialPrompt,
       addDirs: input.addDirs?.filter((d) => d && existsSync(d)),
+      model: input.agentModel,
       mcp: input.agent === "codex" ? mcp : undefined,
     });
     try {

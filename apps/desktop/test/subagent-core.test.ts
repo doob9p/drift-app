@@ -14,7 +14,7 @@ import {
 } from "../src/shared/subagent-core";
 
 describe("subagent-core", () => {
-  it("ships the four role presets with default instructions", () => {
+  it("keeps the role presets that older cards are labelled with", () => {
     expect(SUBAGENT_ROLE_PRESETS.map((p) => p.id)).toEqual([
       "implement",
       "review",
@@ -22,62 +22,46 @@ describe("subagent-core", () => {
       "research",
     ]);
     for (const p of SUBAGENT_ROLE_PRESETS) {
-      expect(p.defaultInstruction.length).toBeGreaterThan(10);
       expect(presetForRole(p.id)?.label).toBe(p.label);
     }
     expect(presetForRole("custom")).toBeUndefined();
   });
 
+  const base = { instruction: "auth.ts 변경을 봐 줘", allowEdits: true, parentTitle: "결제 리팩터링", parentCwd: "/repo" };
+
   it("builds a markdown brief with instruction, parent summary and worktree info", () => {
     const brief = buildSubagentBrief({
-      roleId: "review",
-      roleLabel: "리뷰",
-      instruction: "auth.ts 변경을 리뷰해 줘",
-      parentTitle: "결제 리팩터링",
-      parentCwd: "/repo",
-      includeParentSummary: true,
+      ...base,
       parentSummary: "[사용자]\n결제 모듈을 정리 중",
-      worktreeBranch: "drift/sub/review-1223-091530-ab12",
+      worktreeBranch: "drift/sub/custom-1223-091530-ab12",
       worktreePath: "/repo.worktrees/x",
     });
-    expect(brief).toContain("# 서브 에이전트 · 리뷰");
     expect(brief).toContain("- 부모 카드: 결제 리팩터링");
-    expect(brief).toContain("## 역할별 지침");
-    expect(brief).toContain("코드는 수정하지 말아 줘");
-    expect(brief).toContain("## 지시\nauth.ts 변경을 리뷰해 줘");
-    expect(brief).toContain("## 부모 세션 요약");
-    expect(brief).toContain("결제 모듈을 정리 중");
-    expect(brief).toContain("작업 브랜치: drift/sub/review-1223-091530-ab12");
+    expect(brief).toContain("## 지시\nauth.ts 변경을 봐 줘");
+    expect(brief).toContain("## 부모 세션 요약\n[사용자]\n결제 모듈을 정리 중");
+    expect(brief).toContain("작업 브랜치: drift/sub/custom-1223-091530-ab12");
     expect(brief).toContain("작업 폴더(worktree): /repo.worktrees/x");
+    expect(brief).not.toContain("고치지 말아 줘");
   });
 
-  it("omits the parent summary when the option is off and notes a missing summary", () => {
-    const base = {
-      roleId: "implement" as const,
-      roleLabel: "구현",
-      instruction: "고쳐 줘",
-      parentTitle: "P",
-      parentCwd: "/repo",
-    };
-    expect(
-      buildSubagentBrief({ ...base, includeParentSummary: false, parentSummary: "SECRET" })
-    ).not.toContain("SECRET");
-    const missing = buildSubagentBrief({ ...base, includeParentSummary: true });
-    expect(missing).toContain("## 부모 세션 요약");
-    expect(missing).toContain("아직 요약할 부모 대화가 없습니다");
+  it("forbids edits when they are not allowed", () => {
+    expect(buildSubagentBrief({ ...base, allowEdits: false })).toContain("고치지 말아 줘");
   });
 
-  it("builds a single-line initial prompt and truncates titles", () => {
-    const prompt = buildSubagentInitialPrompt({
-      roleLabel: "테스트",
-      briefPath: "/tmp/brief.md",
-    });
-    expect(prompt).toContain("테스트");
+  it("carries on from the parent without an instruction, and omits a missing summary", () => {
+    expect(buildSubagentBrief({ ...base, instruction: " ", parentSummary: "S" })).toContain(
+      "하던 일을 이어서 진행해 줘"
+    );
+    expect(buildSubagentBrief(base)).not.toContain("## 부모 세션 요약");
+  });
+
+  it("builds a single-line initial prompt and titles from the instruction", () => {
+    const prompt = buildSubagentInitialPrompt("/tmp/brief.md");
     expect(prompt).toContain("/tmp/brief.md");
     expect(prompt).not.toMatch(/[\r\n]/);
-    const title = buildSubagentTitle("구현", "아주 긴 제목".repeat(20));
-    expect(title.length).toBeLessThanOrEqual(60);
-    expect(title.startsWith("[서브·구현]")).toBe(true);
+    expect(buildSubagentTitle("버튼 색 바꾸기\n자세히", "P")).toBe("[서브] 버튼 색 바꾸기");
+    expect(buildSubagentTitle(" ", "P")).toBe("[서브] P");
+    expect(buildSubagentTitle("아주 긴 지시".repeat(20), "P").length).toBeLessThanOrEqual(60);
   });
 
   it("warns from the soft limit and blocks at the hard limit", () => {
@@ -125,10 +109,10 @@ describe("subagent-core", () => {
     expect(msg).toContain("작업 폴더: /repo.worktrees/x");
     expect(msg).toContain("다음 작업을 이어가 줘");
     const empty = formatSubagentReturnMessage({
-      roleLabel: "리뷰",
       title: "t",
       summary: "   ",
     });
+    expect(empty).toContain("## 서브 결과\n");
     expect(empty).toContain("요약을 가져오지 못했습니다");
     expect(empty).not.toContain("git diff --stat");
   });
