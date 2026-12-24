@@ -3,7 +3,8 @@
  * A picker popover (toggle tags on one flow, create a new one) and a manager
  * dialog (rename, recolor, delete).
  */
-import { FLOW_TAG_COLORS, type FlowTag, type FlowTagColor } from "@drift/core";
+// core 루트는 Node 전용 모듈(ids·sessions)도 내보낸다. 렌더러는 Node-free 서브패스만 쓴다.
+import { FLOW_TAG_COLORS, type FlowTag, type FlowTagColor } from "@drift/core/flows";
 import { askFsConfirm } from "./files-tree.js";
 import { escapeHtml } from "./html.js";
 import { icons } from "./icons.js";
