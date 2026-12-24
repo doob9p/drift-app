@@ -1842,11 +1842,15 @@ function renderCodexStrip(): void {
   if (!host) return;
   const recent = codexUsage && Date.now() - codexUsage.updatedAt < CODEX_RECENT_MS;
   if (!hasCodexCard() && !recent) {
+    if (claudePopAnchor && host.contains(claudePopAnchor)) closeClaudeUsagePop();
     host.classList.add("hidden");
     host.replaceChildren();
     return;
   }
   host.classList.remove("hidden");
+  // Re-rendering replaces the buttons, so an open popover has to move to the new one.
+  const openMinutes =
+    claudePopAnchor && host.contains(claudePopAnchor) ? claudePopAnchor.dataset.codexMinutes : undefined;
   const nowSec = Date.now() / 1000;
   // A window whose reset already passed says nothing about now.
   const windows = (codexUsage?.windows ?? []).map((w) =>
@@ -1855,8 +1859,12 @@ function renderCodexStrip(): void {
   const shown = windows.length ? windows : [{ usedPercent: 0, windowMinutes: 300, stale: true }];
   host.replaceChildren(
     ...shown.map((w, i) => {
-      const el = document.createElement("div");
-      el.className = "strip-metric strip-codex-metric";
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "strip-metric strip-claude-btn strip-codex-metric";
+      el.dataset.codexMinutes = String(w.windowMinutes);
+      el.setAttribute("aria-haspopup", "dialog");
+      el.setAttribute("aria-expanded", "false");
       el.innerHTML = `${i === 0 ? `<span class="strip-metric-ico">${icons.terminal(13)}</span>` : ""}<span class="strip-metric-label"></span><span class="strip-bar"><span></span><i class="strip-pace"></i></span><span class="strip-metric-val"></span>`;
       const label = codexWindowLabel(w.windowMinutes);
       (el.querySelector(".strip-metric-label") as HTMLElement).textContent = label;
@@ -1874,9 +1882,19 @@ function renderCodexStrip(): void {
       el.title = reset
         ? t("strip.codexTitleReset", { window: label, reset })
         : t("strip.codexTitle", { window: label });
+      el.setAttribute("aria-label", el.title);
+      el.addEventListener("click", () => {
+        if (claudePopAnchor === el) closeClaudeUsagePop();
+        else openClaudeUsagePop(el);
+      });
       return el;
     })
   );
+  if (openMinutes !== undefined) {
+    const next = host.querySelector<HTMLElement>(`[data-codex-minutes="${openMinutes}"]`);
+    if (next) openClaudeUsagePop(next);
+    else closeClaudeUsagePop();
+  }
 }
 
 function refreshClaudeStripUsage(): void {
@@ -1898,7 +1916,7 @@ function refreshClaudeStripUsage(): void {
   if (!claudeFocused && !claudeStripUsage) {
     els.stripClaude5h.classList.add("hidden");
     els.stripClaude7d.classList.add("hidden");
-    closeClaudeUsagePop();
+    if (!claudePopAnchor?.dataset.codexMinutes) closeClaudeUsagePop();
     return;
   }
   els.stripClaude5h.classList.remove("hidden");
@@ -1924,7 +1942,7 @@ function refreshClaudeStripUsage(): void {
   if (claudePopAnchor) renderClaudeUsagePop();
 }
 
-// ── Claude usage popover: click 5h/Wk in the strip → when each window resets ──
+// ── Usage popover: click a Claude or Codex meter in the strip → when that window resets ──
 type ClaudePopWindow = { usedPercent: number; resetsAt?: number } | undefined;
 let claudePopData: { fiveHour?: ClaudePopWindow; sevenDay?: ClaudePopWindow; fromCache?: boolean } | null = null;
 let claudePopAnchor: HTMLElement | null = null;
@@ -1961,12 +1979,32 @@ function formatClaudeInMins(mins: number): string {
     : t("claude.usage.inM", { m: String(m) });
 }
 
+/** The limit window behind the meter the popover is open on. */
+function usagePopTarget(): { w: ClaudePopWindow; windowSec: number; pendingTip: string; cached: boolean } {
+  const minutes = Number(claudePopAnchor?.dataset.codexMinutes);
+  if (minutes > 0) {
+    const found = codexUsage?.windows.find((c) => c.windowMinutes === minutes);
+    const stale = typeof found?.resetsAt === "number" && found.resetsAt * 1000 < Date.now();
+    return {
+      w: stale ? undefined : found,
+      windowSec: minutes * 60,
+      pendingTip: t("strip.codexTitle", { window: codexWindowLabel(minutes) }),
+      cached: false,
+    };
+  }
+  const weekly = claudePopAnchor === els.stripClaude7d;
+  return {
+    w: weekly ? claudePopData?.sevenDay : claudePopData?.fiveHour,
+    windowSec: weekly ? CLAUDE_SEVEN_DAY_SEC : CLAUDE_FIVE_HOUR_SEC,
+    pendingTip: t("strip.claudePendingTip"),
+    cached: !!claudePopData?.fromCache,
+  };
+}
+
 function renderClaudeUsagePop(): void {
-  const w = claudePopAnchor === els.stripClaude7d ? claudePopData?.sevenDay : claudePopData?.fiveHour;
+  const { w, windowSec, pendingTip, cached } = usagePopTarget();
   const reset = w?.resetsAt ? formatClaudeResetAt(w.resetsAt) : null;
-  const pace = w
-    ? claudePaceInfo(w, claudePopAnchor === els.stripClaude7d ? CLAUDE_SEVEN_DAY_SEC : CLAUDE_FIVE_HOUR_SEC)
-    : null;
+  const pace = w ? claudePaceInfo(w, windowSec) : null;
   const paceHtml = pace
     ? pace.exhaustMin != null
       ? `<div class="scp-pace is-fast">${escapeHtml(t("claude.usage.paceFast", { t: formatClaudeInMins(pace.exhaustMin) }))}</div>`
@@ -1975,8 +2013,8 @@ function renderClaudeUsagePop(): void {
   claudePop.innerHTML =
     (reset
       ? `<div class="scp-when">${escapeHtml(reset.when)}</div><div class="scp-left">${escapeHtml(reset.left)}</div>${paceHtml}`
-      : `<div class="scp-note">${escapeHtml(t(w ? "claude.usage.resetUnknown" : "strip.claudePendingTip"))}</div>`) +
-    (w && claudePopData?.fromCache ? `<div class="scp-note">${escapeHtml(t("strip.claudeCachedTip"))}</div>` : "");
+      : `<div class="scp-note">${escapeHtml(w ? t("claude.usage.resetUnknown") : pendingTip)}</div>`) +
+    (w && cached ? `<div class="scp-note">${escapeHtml(t("strip.claudeCachedTip"))}</div>` : "");
   positionClaudeUsagePop();
 }
 
@@ -2017,6 +2055,7 @@ document.addEventListener("pointerdown", (e) => {
   if (!claudePopAnchor) return;
   const target = e.target as Node;
   if (claudePop.contains(target) || els.stripClaude5h.contains(target) || els.stripClaude7d.contains(target)) return;
+  if (document.getElementById("strip-codex")?.contains(target)) return;
   closeClaudeUsagePop();
 }, true);
 document.addEventListener("keydown", (e) => {
