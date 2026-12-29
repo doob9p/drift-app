@@ -3,7 +3,9 @@
  * this draws its transcript and types what you write into it.
  */
 import { summarizeTools, type ChatItem, type ChatSnapshot, type ChatTodo, type ToolRun } from "../shared/claude-chat-core.js";
+import { mascotSvg } from "./agent-mascot.js";
 import { createChatFind } from "./claude-chat-find.js";
+import { loadImages, saveImages, splitImages, thumbnail } from "./claude-chat-images.js";
 import { loadDraft, saveDraft, wireCompose, type ComposeDeps } from "./claude-chat-compose.js";
 import { copyText } from "./clipboard.js";
 import { showToast } from "./toast.js";
@@ -22,12 +24,14 @@ const LOCAL_URL = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:|\/|
 /** `src/a.ts`, `styles.css:12` — a name with an extension, no spaces. */
 const FILE_REF = /^((?:~|\.{1,2})?\/?[\w@.\-\/]*[\w\-]\.[A-Za-z]\w{0,5})(?::(\d+))?$/;
 
-export type ClaudeChatDeps = Pick<ComposeDeps, "commands" | "files" | "saveImage"> & {
+export type ClaudeChatDeps = Pick<ComposeDeps, "commands" | "files" | "saveImage" | "preview"> & {
   openFile: (cardId: string, path: string, line?: number) => void;
   openUrl: (cardId: string, url: string) => void;
   saveNote: (cardId: string, text: string) => void;
   /** A reply dragged onto another card. */
   handOff: (targetCardId: string, text: string) => void;
+  /** A click on 넘기기: choose where the reply goes. */
+  pickHandOff: (sourceCardId: string, btn: HTMLElement, text: string) => void;
   showChanges: (cardId: string) => void;
   /** The last thing Claude said, for the folded card. */
   lastReply: (cardId: string, text: string) => void;
@@ -35,7 +39,9 @@ export type ClaudeChatDeps = Pick<ComposeDeps, "commands" | "files" | "saveImage
   status: (cardId: string) => string | undefined;
   /** The CLI's input box is on screen (no menu or trust dialog over it). */
   canType: (cardId: string) => boolean;
-  send: (cardId: string, text: string) => Promise<void>;
+  /** The CLI ran a turn but never said which session it is: nothing to draw. */
+  unreadable: (cardId: string) => boolean;
+  send: (cardId: string, text: string, images: string[]) => Promise<void>;
   interrupt: (cardId: string) => void;
 };
 
@@ -78,8 +84,11 @@ type View = {
   todos: ChatTodo[];
   find?: { open: () => void };
   /** Sent, not in the transcript yet. */
-  pending: { text: string; seen: number }[];
+  pending: { text: string; images: string[]; seen: number }[];
+  box?: ReturnType<typeof wireCompose>;
   reading: boolean;
+  /** The transcript was asked for once: an empty chat is really empty. */
+  loaded: boolean;
   el?: HTMLElement;
   drawn: string;
   /** Rendered entries by key: unchanged ones are never touched again. */
@@ -106,10 +115,9 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
 
   const cardEl = (id: string) =>
     root.querySelector<HTMLElement>(`.board-card-claude[data-card-id="${CSS.escape(id)}"]`);
-  /** Codex / Gemini cards have no chat view. */
   const shows = (id: string) => {
     const el = cardEl(id);
-    return !!el && !el.dataset.agent && !inTerminal.has(id);
+    return !!el && !inTerminal.has(id);
   };
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text = "") => {
     const node = document.createElement(tag);
@@ -117,14 +125,17 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     node.textContent = text;
     return node;
   };
-  const sameText = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+  // The transcript marks each picture "[Image #n]" in the message, and the CLI
+  // recomposes the decomposed Hangul of a macOS file name.
+  const plain = (s: string) => s.normalize("NFC").replace(/\[Image #\d+\]/g, "").replace(/\s+/g, " ").trim();
+  const sameText = (a: string, b: string) => plain(a) === plain(b);
   const userCount = (items: ChatItem[], text: string) =>
     items.filter((i) => i.kind === "user" && sameText(i.text, text)).length;
 
   function view(id: string): View {
     let v = views.get(id);
     if (!v) {
-      views.set(id, (v = { rev: "", items: [], pending: [], reading: false, drawn: "", nodes: new Map(), todos: [], stuckAt: 0, step: "", stepAt: 0 }));
+      views.set(id, (v = { rev: "", items: [], pending: [], reading: false, loaded: false, drawn: "", nodes: new Map(), todos: [], stuckAt: 0, step: "", stepAt: 0 }));
     }
     return v;
   }
@@ -139,15 +150,27 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const list = make("div", "claude-chat-list");
     list.setAttribute("aria-live", "polite");
     const foot = make("div", "claude-chat-foot");
-    const more = make("button", "claude-chat-more is-hidden", t("chat.view.newReply"));
+    const more = make("button", "claude-chat-more is-hidden", "↓");
     more.type = "button";
+    more.title = t("chat.view.toBottom");
+    more.setAttribute("aria-label", t("chat.view.toBottom"));
     more.addEventListener("click", () => {
       list.scrollTop = list.scrollHeight;
-      more.classList.add("is-hidden");
     });
-    list.addEventListener("scroll", () => {
-      if (atEnd(list)) more.classList.add("is-hidden");
+    // No height of its own: the button floats over the end of the list.
+    const dock = make("div", "claude-chat-dock");
+    dock.append(more);
+    // The question being answered, pinned once it has scrolled out of sight.
+    const ask = make("button", "claude-chat-ask is-hidden");
+    ask.type = "button";
+    ask.title = t("chat.view.toQuestion");
+    ask.addEventListener("click", () => {
+      const asked = passedQuestion(list);
+      if (asked) list.scrollTop = asked.offsetTop - 8;
     });
+    const pin = make("div", "claude-chat-dock");
+    pin.append(ask);
+    list.addEventListener("scroll", () => showFloating(list));
     const notice = make("button", "claude-chat-notice is-hidden", t("chat.view.answerInTerminal"));
     notice.type = "button";
     notice.addEventListener("click", () => toggle(id));
@@ -162,11 +185,13 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const stop = make("button", "claude-chat-stop is-hidden", t("chat.view.stop"));
     stop.type = "button";
     stop.addEventListener("click", () => deps.interrupt(id));
-    wireCompose(id, input, menu, {
+    const strip = make("div", "claude-chat-attachments is-hidden");
+    v.box = wireCompose(id, input, menu, strip, {
+      preview: deps.preview,
       commands: deps.commands,
       files: deps.files,
       saveImage: deps.saveImage,
-      history: () => v.items.flatMap((i) => (i.kind === "user" ? [i.text] : [])),
+      history: () => v.items.flatMap((i) => (i.kind === "user" && i.text ? [i.text] : [])),
       submit: () => void submit(id, input, notice),
       interrupt: () => {
         if (deps.status(id) === "running") deps.interrupt(id);
@@ -180,10 +205,10 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     list.addEventListener("click", (e) => {
       if (getSelection()?.isCollapsed && !(e.target as HTMLElement).closest("a, button, summary, .is-file")) input.focus();
     });
-    row.append(input, stop);
-    foot.append(more, notice, menu, row);
+    row.append(strip, input, stop);
+    foot.append(notice, menu, row);
     const working = make("div", "claude-chat-working is-hidden");
-    host.append(list, todos, working, foot);
+    host.append(pin, list, dock, todos, working, foot);
     v.find = createChatFind(host, list);
     v.el = list.parentElement!;
     if (cardEl(id)?.classList.contains("is-focused")) input.focus();
@@ -192,21 +217,22 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
 
   async function submit(id: string, input: HTMLTextAreaElement, notice: HTMLElement): Promise<void> {
     const text = input.value.replace(/\x1b/g, "").trim();
-    if (!text || input.readOnly) return;
+    const v = view(id);
+    if ((!text && !loadImages(id).length) || input.readOnly) return;
     if (!deps.canType(id)) {
       notice.classList.remove("is-hidden");
       return;
     }
-    const v = view(id);
+    const images = v.box?.take() ?? [];
     input.value = "";
     saveDraft(id, "");
     // Slash commands may leave nothing in the transcript (/config, /model…).
     const command = text.startsWith("/");
-    if (!command) v.pending.push({ text, seen: userCount(v.items, text) });
+    if (!command) v.pending.push({ text, images, seen: userCount(v.items, text) });
     draw(id);
     const list = v.el?.querySelector<HTMLElement>(".claude-chat-list");
     if (list) list.scrollTop = list.scrollHeight;
-    await deps.send(id, text);
+    await deps.send(id, text, images);
     if (command) {
       // A menu that opened over the input box can only be used in the terminal.
       window.setTimeout(() => {
@@ -281,7 +307,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       void copyText(text).then((ok) => showToast(ok ? t("chat.copied") : t("chat.copyFail"), ok ? "ok" : "error"));
     });
     action(t("chat.view.saveNote"), () => deps.saveNote(id, text));
-    const drag = action(t("chat.view.handOff"));
+    const drag = action(t("chat.view.handOff"), () => deps.pickHandOff(id, drag, text));
     drag.draggable = true;
     drag.title = t("chat.view.handOffTip");
     drag.addEventListener("dragstart", (e) => {
@@ -355,12 +381,60 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
 
   const atEnd = (list: HTMLElement) => list.scrollHeight - list.scrollTop - list.clientHeight < 40;
 
+  /** The question whose answer is at the top of the view, unless it is still on screen. */
+  function passedQuestion(list: HTMLElement): HTMLElement | undefined {
+    const top = list.scrollTop;
+    // 40px: the pinned line must not cover the next question coming up.
+    const asked = [...list.querySelectorAll<HTMLElement>(".claude-chat-user")]
+      .filter((el) => el.offsetTop < top + 40)
+      .pop();
+    return asked && asked.offsetTop + asked.offsetHeight <= top ? asked : undefined;
+  }
+
+  /** The buttons over the list: the pinned question and the way to the end. */
+  function showFloating(list: HTMLElement): void {
+    const panel = list.parentElement!;
+    const ask = panel.querySelector(".claude-chat-ask")!;
+    const asked = passedQuestion(list);
+    const text = asked ? plain(asked.textContent ?? "") || t("chat.view.imageQuestion") : "";
+    ask.classList.toggle("is-hidden", !asked);
+    if (ask.textContent !== text) ask.textContent = text;
+    // "↓" names the new reply until the end is reached.
+    const more = panel.querySelector(".claude-chat-more")!;
+    const end = atEnd(list);
+    more.classList.toggle("is-hidden", end);
+    if (end) more.textContent = "↓";
+  }
+
   function toolLine(item: Tool): HTMLElement {
     if (item.diff) return diffBlock(item);
     const line = make("div", "claude-chat-tool");
     line.append(make("span", "claude-chat-tool-name", item.name), make("span", "claude-chat-tool-arg", item.summary));
     line.title = item.summary;
     return line;
+  }
+
+  function message(className: string, text: string, images: string[] = []): HTMLElement {
+    const box = make("div", className);
+    if (images.length) {
+      const pictures = make("div", "claude-chat-pictures");
+      pictures.append(...images.map((token) => thumbnail(token, deps.preview)));
+      box.append(pictures);
+    }
+    box.append(text);
+    return box;
+  }
+
+  /** An empty chat: this card's own mascot. */
+  function welcome(id: string): HTMLElement {
+    const box = make("div", "claude-chat-welcome");
+    const mascot = make("span", "crew-ch");
+    mascot.dataset.s = "calm";
+    const agent = cardEl(id)?.dataset.agent;
+    mascot.innerHTML = mascotSvg(agent === "codex" || agent === "gemini" ? agent : "claude");
+    const hello = 1 + Math.floor(Math.random() * 3);
+    box.append(mascot, make("div", "claude-chat-welcome-text", t(`chat.view.welcome${hello}`)));
+    return box;
   }
 
   /** What should be on screen, in order. `sig` changes when an entry must update. */
@@ -370,7 +444,12 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       out.push({ key, sig, make: make_, reply, update });
     for (let i = 0; i < v.items.length; i++) {
       const item = v.items[i]!;
-      if (item.kind === "user") add(item.id, () => make("div", "claude-chat-user", item.text));
+      if (item.kind === "user") {
+        // The pictures arrive a line after the text they belong to.
+        add(item.id, () => message("claude-chat-user", item.text, item.images), String(item.images?.length ?? 0), false, (el) =>
+          el.replaceWith(message("claude-chat-user", item.text, item.images))
+        );
+      }
       else if (item.kind === "interrupted") {
         add(item.id, () => make("div", "claude-chat-note", t("chat.view.interrupted")));
       } else if (item.kind === "assistant") {
@@ -399,8 +478,9 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
         el.replaceWith(changes(id, total))
       );
     }
-    v.pending.forEach((p, n) => add(`pending:${n}:${p.text}`, () => make("div", "claude-chat-user is-pending", p.text)));
-    if (!out.length) add("empty", () => make("div", "claude-chat-note", t("chat.view.empty")));
+    v.pending.forEach((p, n) => add(`pending:${n}:${p.text}`, () => message("claude-chat-user is-pending", p.text, p.images)));
+    const status = deps.status(id);
+    if (!out.length && v.loaded && status !== "running" && status !== "waiting") add("empty", () => welcome(id));
     return out;
   }
 
@@ -450,7 +530,8 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
         }
       } else if (have.sig !== e.sig) {
         have.sig = e.sig;
-        if (e.key.startsWith("changes:")) {
+        // These are rebuilt whole.
+        if (e.key.startsWith("changes:") || have.node.classList.contains("claude-chat-user")) {
           const next = e.make();
           if (have.node === at) at = next;
           have.node.replaceWith(next);
@@ -462,7 +543,8 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     }
     if (first) list.scrollTop = list.scrollHeight;
     else if (!follow) {
-      if (fresh) v.el?.querySelector(".claude-chat-more")?.classList.remove("is-hidden");
+      const more = v.el?.querySelector(".claude-chat-more");
+      if (fresh && more) more.textContent = t("chat.view.newReply");
     } else if (fresh && list.scrollHeight - fresh.offsetTop > list.clientHeight) {
       // A long answer is read from its first line, not its last.
       list.scrollTop = fresh.offsetTop - 8;
@@ -478,18 +560,23 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const input = panel.querySelector<HTMLTextAreaElement>(".claude-chat-input")!;
     // A menu is up in the terminal: typed text + Enter would pick an option.
     input.readOnly = waiting;
-    input.placeholder = t(waiting ? "chat.view.waiting" : "chat.view.placeholder");
+    const agent = cardEl(id)?.dataset.agent;
+    input.placeholder = !waiting
+      ? t("chat.view.placeholder")
+      : agent
+        ? t("chat.view.waitingAgent", { name: agent === "codex" ? "Codex" : "Gemini" })
+        : t("chat.view.waiting");
     panel.querySelector(".claude-chat-stop")!.classList.toggle("is-hidden", status !== "running");
     const prompt = cardEl(id)?.querySelector("[data-claude-prompt]:not(.is-hidden)");
     const notice = panel.querySelector(".claude-chat-notice")!;
     const ready = deps.canType(id);
     v.stuckAt = ready || prompt || status === "running" ? 0 : v.stuckAt || Date.now();
-    if ((waiting && !prompt) || (v.stuckAt && Date.now() - v.stuckAt > STUCK_MS)) {
+    if ((waiting && !prompt) || deps.unreadable(id) || (v.stuckAt && Date.now() - v.stuckAt > STUCK_MS)) {
       notice.classList.remove("is-hidden");
     } else if (ready || prompt) notice.classList.add("is-hidden");
 
     const list = panel.querySelector<HTMLElement>(".claude-chat-list")!;
-    const key = `${v.rev}|${v.pending.length}|${status === "running"}`;
+    const key = `${v.rev}|${v.pending.length}|${status === "running"}|${waiting}|${v.loaded}`;
     if (v.drawn !== key) {
       v.drawn = key;
       sync(id, v, list);
@@ -502,6 +589,8 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     if (running) working.textContent = progress(v);
     else v.step = "";
     if (follow && running) list.scrollTop = list.scrollHeight;
+    // Content can grow or shrink without a scroll event.
+    showFloating(list);
   }
 
   function drawTodos(v: View, box: HTMLDetailsElement): void {
@@ -537,6 +626,10 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       }
     } finally {
       v.reading = false;
+      if (!v.loaded) {
+        v.loaded = true;
+        draw(id);
+      }
     }
   }
 
@@ -553,13 +646,16 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
   }
 
   function insert(id: string, text: string): void {
-    const clean = text.replace(/\x1b\[20[01]~/g, "");
-    const input = view(id).el?.querySelector<HTMLTextAreaElement>(".claude-chat-input");
+    const { text: clean, images } = splitImages(text);
+    const v = view(id);
+    const input = v.el?.querySelector<HTMLTextAreaElement>(".claude-chat-input");
     if (!input?.isConnected) {
       // Kept with the draft until the panel is built.
       saveDraft(id, loadDraft(id) + clean);
+      if (images.length) saveImages(id, [...loadImages(id), ...images]);
       return;
     }
+    if (images.length) v.box?.attach(images);
     input.value += clean;
     saveDraft(id, input.value);
     input.focus();
@@ -585,7 +681,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
 
   window.setInterval(() => {
     if (document.hidden) return;
-    for (const el of root.querySelectorAll<HTMLElement>(".board-card-claude:not([data-agent])")) {
+    for (const el of root.querySelectorAll<HTMLElement>(".board-card-claude")) {
       const id = el.dataset.cardId!;
       if (!inTerminal.has(id)) void refresh(id);
     }

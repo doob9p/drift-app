@@ -7,7 +7,7 @@ export type ChatDiff = { file: string; add: number; del: number; lines: DiffLine
 export type ChatTodo = { id: string; text: string; status: "pending" | "in_progress" | "completed" };
 
 export type ChatItem = { id: string; at?: string } & (
-  | { kind: "user"; text: string }
+  | { kind: "user"; text: string; images?: string[] }
   | { kind: "assistant"; text: string }
   | { kind: "tool"; name: string; summary: string; done: boolean; description?: string; diff?: ChatDiff }
   | { kind: "interrupted" }
@@ -15,7 +15,7 @@ export type ChatItem = { id: string; at?: string } & (
 
 export type ChatSnapshot = { rev: string; items: ChatItem[]; todos: ChatTodo[] };
 
-const MAX_DIFF_LINES = 80;
+export const MAX_DIFF_LINES = 80;
 
 const MAX_ITEMS = 200;
 
@@ -40,7 +40,7 @@ function userText(raw: string): string {
   return text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
 }
 
-function toolSummary(input: Record<string, unknown> | undefined): string {
+export function toolSummary(input: Record<string, unknown> | undefined): string {
   if (!input) return "";
   const pick =
     input.file_path ?? input.notebook_path ?? input.command ?? input.pattern ??
@@ -64,7 +64,7 @@ function changed(before: string, after: string): DiffLine[] {
   ];
 }
 
-function toolDiff(name: string, input: Record<string, unknown> | undefined): ChatDiff | undefined {
+export function toolDiff(name: string, input: Record<string, unknown> | undefined): ChatDiff | undefined {
   const file = input?.file_path;
   if (!input || typeof file !== "string") return undefined;
   const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -143,6 +143,17 @@ export function readClaudeTranscript(jsonl: string): { items: ChatItem[]; todos:
     const text = userText(raw);
     if (text) items.push({ id, kind: "user", text });
   };
+  /** "[Image: source: …]" rows name the files behind the message before them. */
+  const addImages = (content: unknown) => {
+    const last = items[items.length - 1];
+    if (last?.kind !== "user" || !Array.isArray(content)) return;
+    for (const b of content as Block[]) {
+      const file = /^\[Image: source: (.+)\]$/.exec(b.text?.trim() ?? "")?.[1];
+      if (!file) continue;
+      (last.images ??= []).push(file);
+      last.text = last.text.replace(/\[Image #\d+\] ?/, "").trim();
+    }
+  };
   for (const [n, line] of jsonl.split("\n").entries()) {
     if (!line.startsWith("{")) continue;
     let row: {
@@ -160,7 +171,11 @@ export function readClaudeTranscript(jsonl: string): { items: ChatItem[]; todos:
     } catch {
       continue;
     }
-    if (row.isMeta || row.isSidechain || row.isCompactSummary) continue;
+    if (row.isSidechain || row.isCompactSummary) continue;
+    if (row.isMeta) {
+      if (row.type === "user") addImages(row.message?.content);
+      continue;
+    }
     const rowId = row.uuid ?? `line${n}`;
     id = rowId;
     when = row.timestamp;

@@ -201,6 +201,14 @@ export function listGeminiTranscripts(home = os.homedir()): AgentTranscript[] {
   return out;
 }
 
+/** A hook's `transcript_path`, only if it is a chat file in the CLI's own folder. */
+export function agentChatFile(agent: AgentKind, file: unknown, home = os.homedir()): string | null {
+  if (typeof file !== "string" || !file.endsWith(".jsonl")) return null;
+  const root = agent === "codex" ? codexRoot(home) : geminiTmp(home);
+  const full = path.resolve(file);
+  return full.startsWith(path.resolve(root) + path.sep) ? full : null;
+}
+
 /** The chat file for an id, found by listing (never a path from the caller). */
 export function findAgentTranscript(agent: AgentKind, id: string, home = os.homedir()): string | null {
   if (!isAgentSessionId(id)) return null;

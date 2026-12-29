@@ -127,7 +127,7 @@ import {
   type ClaudeHost,
   type ClaudeSessionRecord,
 } from "./claude-host";
-import { readClaudeChat } from "./claude-chat";
+import { noteAgentChatFile, readClaudeChat } from "./claude-chat";
 import { queryClaudeCliCommands, type ClaudeCommand } from "./claude-models";
 import type { ClaudePromptAnswer } from "../src/shared/claude-prompts-core";
 import { AGENT_LABEL, detectAgentCli, isAgentKind } from "./agent-cli";
@@ -431,6 +431,7 @@ function ensureClaudeHost(): ClaudeHost {
       // /clear and /resume move a card to another session id.
       const session = (payload.raw as { session_id?: unknown } | null)?.session_id;
       if (!payload.agent && typeof session === "string") claudeLiveSessions.set(payload.cardId, session);
+      if (payload.agent) noteAgentChatFile(payload.cardId, payload.agent, payload.raw);
       mainWindow?.webContents.send("claude:hook", payload);
       nextSteps.onHook(payload);
       notifyClaudeStatus({
@@ -2594,8 +2595,8 @@ function registerIpc(): void {
   ipcMain.handle("claude:prompt-answer", (_e, id: string, answer: ClaudePromptAnswer) =>
     ensureClaudeHost().prompts.answer(id, answer)
   );
-  ipcMain.handle("claude:chat", (_e, cardId: string, sessionId: string, rev: string) =>
-    readClaudeChat(claudeLiveSessions.get(cardId) ?? sessionId, rev)
+  ipcMain.handle("claude:chat", (_e, cardId: string, sessionId: string, rev: string, agent?: "codex" | "gemini") =>
+    readClaudeChat(claudeLiveSessions.get(cardId) ?? sessionId, rev, agent, cardId)
   );
   ipcMain.handle("claude:commands", (_e, cwd: string) => {
     if (typeof cwd !== "string" || !path.isAbsolute(cwd) || !existsSync(cwd)) return [];

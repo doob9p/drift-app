@@ -440,6 +440,12 @@ export type BoardPane = {
   root: HTMLElement;
   /** One Claude card sent work/messages to another: a burst flies between them. */
   pulseHandoff: (fromCardId: string, toCardId: string) => void;
+  /** 넘기기: pick which Claude card (or a new one) gets it. */
+  openHandoffMenu: (
+    anchor: HTMLElement,
+    sourceCardId: string,
+    pick: (target: { cardId: string } | { x: number; y: number }) => void
+  ) => void;
   /** Claude used a card built on it: stream particles along the link. */
   pulseAiActivity: (fromCardId: string, tool: string, hint?: string) => void;
   surface: HTMLElement;
@@ -1187,6 +1193,9 @@ export function createBoardPane(
     chromeMenuAnchor?.setAttribute("aria-expanded", "false");
     chromeMenuAnchor = null;
     document.querySelectorAll(".claude-picker-flyout").forEach((n) => n.remove());
+    document
+      .querySelectorAll(".board-card.is-handoff-target")
+      .forEach((n) => n.classList.remove("is-handoff-target"));
     document.removeEventListener("pointerdown", onOverflowOutside, true);
     document.removeEventListener("keydown", onOverflowKeydown, true);
   }
@@ -3151,7 +3160,12 @@ export function createBoardPane(
     // the following click, so mode/model chrome chips appear dead.
     if (el && el.parentElement === surface && surface.lastElementChild !== el) {
       requestAnimationFrame(() => {
-        if (el.isConnected && el.parentElement === surface) surface.append(el);
+        if (!el.isConnected || el.parentElement !== surface) return;
+        // Reparenting also resets a chat to its first message: put it back.
+        const chat = el.querySelector<HTMLElement>(".claude-chat-list");
+        const top = chat?.scrollTop ?? 0;
+        surface.append(el);
+        if (chat) chat.scrollTop = top;
       });
     }
   }
@@ -4190,6 +4204,85 @@ export function createBoardPane(
     menu.style.top = `${top}px`;
   }
 
+  function openHandoffMenu(
+    anchor: HTMLElement,
+    sourceCardId: string,
+    pick: (target: { cardId: string } | { x: number; y: number }) => void
+  ): void {
+    closeTerminalOverflowMenu();
+    const source = cards.find((c) => c.id === sourceCardId);
+    if (!source) return;
+    const targets = cards.filter(
+      (c): c is ClaudeCard => c.kind === "claude" && c.id !== sourceCardId
+    );
+    const menu = document.createElement("div");
+    menu.className = "board-overflow-menu handoff-menu";
+    menu.setAttribute("role", "menu");
+    const caption = document.createElement("div");
+    caption.className = "board-overflow-caption";
+    caption.textContent = t("handoff.pick");
+    menu.append(caption);
+
+    const item = (label: string, meta: string, targetId?: string) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "board-overflow-item";
+      btn.setAttribute("role", "menuitem");
+      const name = document.createElement("span");
+      name.className = "board-overflow-label";
+      name.textContent = label;
+      btn.append(name);
+      if (meta) {
+        const sub = document.createElement("span");
+        sub.className = "handoff-menu-meta";
+        sub.textContent = meta;
+        btn.append(sub);
+      }
+      // Point at the card on the board, so same-named cards can be told apart.
+      const mark = (on: boolean) =>
+        targetId && cardEls.get(targetId)?.classList.toggle("is-handoff-target", on);
+      btn.addEventListener("pointerenter", () => btn.focus({ preventScroll: true }));
+      btn.addEventListener("focus", () => mark(true));
+      btn.addEventListener("blur", () => mark(false));
+      btn.addEventListener("click", () => {
+        closeTerminalOverflowMenu();
+        if (!targetId) {
+          pick({ x: source.x + cardSize(source).w + 40, y: source.y });
+          return;
+        }
+        boardSelf?.setMinimized(targetId, false);
+        pick({ cardId: targetId });
+      });
+      menu.append(btn);
+    };
+    for (const c of targets) {
+      const folder = c.cwd?.split(/[\\/]/).filter(Boolean).pop() ?? "";
+      item(c.title, folder === c.title ? "" : folder, c.id);
+    }
+    if (targets.length) {
+      const sep = document.createElement("div");
+      sep.className = "board-overflow-sep";
+      menu.append(sep);
+    }
+    item(`+ ${t("handoff.newCard")}`, "");
+
+    menu.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      e.stopPropagation();
+      const items = [...menu.querySelectorAll<HTMLButtonElement>("button")];
+      const at = items.indexOf(document.activeElement as HTMLButtonElement);
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      items[(at + step + items.length) % items.length]?.focus();
+    });
+    document.body.append(menu);
+    overflowMenuEl = menu;
+    placeClaudeChromeMenu(anchor, menu);
+    menu.querySelector("button")?.focus({ preventScroll: true });
+    document.addEventListener("pointerdown", onOverflowOutside, true);
+    document.addEventListener("keydown", onOverflowKeydown, true);
+  }
+
   function openClaudeModeMenu(anchor: HTMLElement, card: ClaudeCard): void {
     closeTerminalOverflowMenu();
     const current =
@@ -4489,7 +4582,7 @@ export function createBoardPane(
     menu.setAttribute("role", "menu");
     const live = cards.find((c) => c.id === cardId);
     menu.innerHTML = `
-      ${live?.kind === "claude" && !live.agent ? `<button type="button" class="board-overflow-item" role="menuitem" data-action="chat-view">
+      ${live?.kind === "claude" ? `<button type="button" class="board-overflow-item" role="menuitem" data-action="chat-view">
         <span class="board-overflow-ico" aria-hidden="true">${icons.terminal(14)}</span>
         <span class="board-overflow-label">${t(cardEls.get(cardId)?.classList.contains("is-chat") ? "chat.view.showTerminal" : "chat.view.showChat")}</span>
       </button>` : ""}
@@ -4970,7 +5063,9 @@ export function createBoardPane(
     handoffBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      playHandoffHint(handoffBtn, card.id);
+      openHandoffMenu(handoffBtn, card.id, (target) =>
+        handlers.onClaudeHandoff?.(card.id, target)
+      );
     });
     handoffBtn.addEventListener("dragstart", (e) => {
       if (!e.dataTransfer) return;
@@ -8438,88 +8533,6 @@ export function createBoardPane(
     handoffHoverEl = next;
     handoffHoverEl?.classList.add("is-handoff-target");
   };
-  /** Click on the plane: paper planes fly to every drop target so the drag is discoverable. */
-  function playHandoffHint(btn: HTMLElement, sourceId: string): void {
-    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const from = btn.getBoundingClientRect();
-    const fx = from.left + from.width / 2;
-    const fy = from.top + from.height / 2;
-    const view = viewport.getBoundingClientRect();
-
-    btn.classList.remove("is-hinting");
-    void btn.offsetWidth;
-    btn.classList.add("is-hinting");
-    btn.addEventListener("animationend", () => btn.classList.remove("is-hinting"), { once: true });
-
-    const bubble = document.createElement("div");
-    bubble.className = "handoff-hint-bubble";
-    bubble.textContent = t("board.handoff.hint");
-    document.body.append(bubble);
-    const bw = bubble.offsetWidth;
-    bubble.style.left = `${Math.max(8, Math.min(window.innerWidth - bw - 8, fx - bw / 2))}px`;
-    bubble.style.top = `${Math.max(8, from.top - bubble.offsetHeight - 8)}px`;
-    setTimeout(() => bubble.classList.add("is-leaving"), 1800);
-    setTimeout(() => bubble.remove(), 2100);
-
-    const targets: Array<{ el: HTMLElement | null; x: number; y: number }> = [];
-    for (const c of cards) {
-      if (c.kind !== "claude" || c.id === sourceId) continue;
-      const cardEl = root.querySelector(
-        `.board-card[data-card-id="${CSS.escape(c.id)}"]`
-      ) as HTMLElement | null;
-      if (!cardEl) continue;
-      const r = cardEl.getBoundingClientRect();
-      if (r.right < view.left || r.left > view.right || r.bottom < view.top || r.top > view.bottom) continue;
-      targets.push({
-        el: cardEl,
-        x: Math.min(Math.max(r.left + r.width / 2, view.left + 20), view.right - 20),
-        y: Math.min(Math.max(r.top + 18, view.top + 20), view.bottom - 20),
-      });
-    }
-    // Nothing to land on: drift off toward open board space (a new card).
-    if (!targets.length) targets.push({ el: null, x: fx + 90, y: fy - 90 });
-
-    targets.slice(0, 6).forEach((tg, i) => {
-      const pulse = () => {
-        if (!tg.el) return;
-        tg.el.classList.remove("is-handoff-hint");
-        void tg.el.offsetWidth;
-        tg.el.classList.add("is-handoff-hint");
-        setTimeout(() => tg.el?.classList.remove("is-handoff-hint"), 1000);
-      };
-      if (reduce) {
-        pulse();
-        return;
-      }
-      const dx = tg.x - fx;
-      const dy = tg.y - fy;
-      // Lucide's send icon points up-right (−45°).
-      const rot = (Math.atan2(dy, dx) * 180) / Math.PI + 45;
-      const plane = document.createElement("div");
-      plane.className = "handoff-fly";
-      plane.innerHTML = icons.paperPlane(16);
-      plane.style.left = `${fx - 10}px`;
-      plane.style.top = `${fy - 10}px`;
-      document.body.append(plane);
-      const lift = Math.min(80, Math.hypot(dx, dy) * 0.25);
-      const anim = plane.animate(
-        [
-          { transform: `translate(0px, 0px) rotate(${rot}deg) scale(0.6)`, opacity: 0 },
-          { transform: `translate(${dx * 0.1}px, ${dy * 0.1 - lift * 0.3}px) rotate(${rot}deg) scale(1)`, opacity: 1, offset: 0.12 },
-          { transform: `translate(${dx * 0.5}px, ${dy * 0.5 - lift}px) rotate(${rot}deg) scale(1.1)`, opacity: 1, offset: 0.5 },
-          { transform: `translate(${dx}px, ${dy}px) rotate(${rot}deg) scale(0.9)`, opacity: 1, offset: 0.88 },
-          { transform: `translate(${dx}px, ${dy}px) rotate(${rot}deg) scale(0.4)`, opacity: 0 },
-        ],
-        { duration: 820, delay: i * 90, easing: "cubic-bezier(0.45, 0, 0.25, 1)", fill: "both" }
-      );
-      anim.onfinish = () => {
-        plane.remove();
-        pulse();
-      };
-      anim.oncancel = () => plane.remove();
-    });
-  }
-
   function endHandoffDrag(): void {
     handoffSourceId = null;
     setHandoffHover(null);
@@ -10037,6 +10050,7 @@ export function createBoardPane(
     },
     pulseAiActivity,
     pulseHandoff,
+    openHandoffMenu,
     focusCard,
     openClaudeConflictDiff(file) {
       showConflictDiff(file);

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
+import { agentChatFile,
   deleteAgentTranscript,
   listCodexTranscripts,
   listGeminiTranscripts,
@@ -164,5 +164,15 @@ describe("recentForFolder with worktrees", async () => {
       "in worktree",
       "in repo",
     ]);
+  });
+});
+
+describe("agentChatFile", () => {
+  it("accepts only chat files inside the CLI's folder", () => {
+    const ok = "/h/.gemini/tmp/p/chats/session-a.jsonl";
+    expect(agentChatFile("gemini", ok, "/h")).toBe(ok);
+    expect(agentChatFile("gemini", "/h/.gemini/tmp/../../x.jsonl", "/h")).toBeNull();
+    expect(agentChatFile("gemini", "/h/.gemini/tmp/p/oauth.json", "/h")).toBeNull();
+    expect(agentChatFile("gemini", undefined, "/h")).toBeNull();
   });
 });

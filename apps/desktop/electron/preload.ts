@@ -305,7 +305,8 @@ export type DesktopApi = {
   readClaudeChat: (
     cardId: string,
     sessionId: string,
-    rev: string
+    rev: string,
+    agent?: "codex" | "gemini"
   ) => Promise<import("../src/shared/claude-chat-core").ChatSnapshot | null>;
   onClaudeHook: (
     cb: (payload: {
@@ -1225,7 +1226,7 @@ const api: DesktopApi = {
   answerClaudePrompt: (id, answer) => ipcRenderer.invoke("claude:prompt-answer", id, answer),
   dismissClaudePrompts: (cardId) => ipcRenderer.invoke("claude:prompt-dismiss", cardId),
   claudeCommands: (cwd) => ipcRenderer.invoke("claude:commands", cwd),
-  readClaudeChat: (cardId, sessionId, rev) => ipcRenderer.invoke("claude:chat", cardId, sessionId, rev),
+  readClaudeChat: (cardId, sessionId, rev, agent) => ipcRenderer.invoke("claude:chat", cardId, sessionId, rev, agent),
   onClaudeHook: (cb) => {
     const listener = (
       _e: Electron.IpcRendererEvent,

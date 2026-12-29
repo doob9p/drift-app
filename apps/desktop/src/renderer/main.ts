@@ -43,6 +43,9 @@ import { createClaudeSubagentsUi, type ClaudeSubagentsUi } from "./claude-subage
 import { isSubagentHook } from "../shared/claude-subagents-core.js";
 import { createClaudePromptsUi, type ClaudePromptsUi } from "./claude-prompts-ui.js";
 import { createClaudeChatUi, type ClaudeChatUi } from "./claude-chat-ui.js";
+import { codexInputShown } from "./codex-screen.js";
+import { geminiInputShown } from "./gemini-screen.js";
+import { agentCommands } from "./agent-commands.js";
 import { isPromptAnswerKey } from "../shared/claude-prompts-core.js";
 import { mountGitChanges } from "./git-changes.js";
 import { createActivityTracker } from "./agent-activity.js";
@@ -2968,40 +2971,7 @@ board = createBoardPane(els.boardStage, {
     void inboxPane?.dropOnCard(entryId, cardId, run);
   },
   onClaudeHandoff(sourceCardId, target) {
-    const source = board.findCard(sourceCardId);
-    if (!source || source.kind !== "claude") return;
-    const dest = "cardId" in target ? board.findCard(target.cardId) : null;
-    if ("cardId" in target && dest?.kind !== "claude") return;
-    const destCard = dest?.kind === "claude" ? dest : null;
-    openHandoffSheet({
-      sourceTitle: source.title,
-      targetTitle: destCard?.title ?? null,
-      draft: () => api.handoff.draft(sourceCardId),
-      send: async (brief) => {
-        const fail = (error: string) => {
-          showToast(t("handoff.failed"), "error", { detail: error });
-          return { error };
-        };
-        const saved = await api.handoff.save({ sourceCardId, brief });
-        if ("error" in saved) return fail(saved.error);
-        if (destCard) {
-          const r = await api.handoff.deliver({
-            targetCardId: destCard.id,
-            text: `${t("handoff.pasteHead", { title: source.title })}\n\n${brief}`,
-          });
-          if (!("error" in r)) board.pulseHandoff(sourceCardId, destCard.id);
-          return "error" in r ? fail(r.error) : r;
-        }
-        const pos = "x" in target ? target : { x: source.x + 40, y: source.y + 40 };
-        const opened = await openClaudeSession({
-          cwd: source.cwd,
-          initialPrompt: t("handoff.prompt", { title: source.title, path: saved.path }),
-          addDirs: [saved.dir],
-          layout: { x: pos.x, y: pos.y },
-        });
-        return opened ? { ok: true as const } : { error: "open_failed" };
-      },
-    });
+    openCardHandoff(sourceCardId, target);
   },
   onClaudeOpenSubagent(cardId) {
     openSubagentSpawner(subagentDeps, cardId);
@@ -8005,31 +7975,61 @@ const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
   read: (cardId, rev) => {
     const card = board.findCard(cardId);
     return card?.kind === "claude"
-      ? api.readClaudeChat(cardId, card.sessionId, rev)
+      ? api.readClaudeChat(cardId, card.sessionId, rev, card.agent)
       : Promise.resolve(null);
   },
   status: (cardId) => {
     const card = board.findCard(cardId);
-    return card?.kind === "claude" ? card.agentStatus : undefined;
+    if (card?.kind !== "claude") return undefined;
+    // Without hooks, "waiting" only means the output went quiet (the turn is over).
+    const quiet = card.agent && card.agentStatus === "waiting" && !agentActivity.isHooked(cardId);
+    return quiet ? "done" : card.agentStatus;
+  },
+  unreadable: (cardId) => {
+    const card = board.findCard(cardId);
+    return card?.kind === "claude" && !!card.agent && !card.sessionId && card.agentStatus === "waiting" && !agentActivity.isHooked(cardId);
   },
   canType: (cardId) => {
     const card = board.findCard(cardId);
     const tab = card?.kind === "claude" ? state.tabs.get(card.tabId) : undefined;
-    return !!tab && !claudePrompts?.has(cardId) && claudeInputShown(terminalScreen(tab.term));
+    if (!tab || claudePrompts?.has(cardId)) return false;
+    const agent = card?.kind === "claude" ? card.agent : undefined;
+    const shown = agent === "codex" ? codexInputShown : agent === "gemini" ? geminiInputShown : claudeInputShown;
+    return shown(terminalScreen(tab.term));
   },
-  send: async (cardId, text) => {
+  preview: async (file) => {
+    const res = await api.readFile(file);
+    return "error" in res || res.kind !== "image" ? null : res.dataUrl;
+  },
+  send: async (cardId, text, images) => {
     const card = board.findCard(cardId);
     if (card?.kind !== "claude") return;
-    await api.writeTerminal(card.tabId, `\x15\x1b[200~${text}\x1b[201~`);
+    const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+    await api.writeTerminal(card.tabId, "\x15");
+    // A path pasted on its own is what the CLI attaches as a picture.
+    for (const image of images) {
+      await api.writeTerminal(card.tabId, `\x1b[200~${image}\x1b[201~`);
+      await wait(250);
+      await api.writeTerminal(card.tabId, " ");
+    }
+    if (text) await api.writeTerminal(card.tabId, `\x1b[200~${text}\x1b[201~`);
     // Enter in the same write would be read as part of the paste.
-    await new Promise((resolve) => window.setTimeout(resolve, 120));
+    await wait(images.length ? 500 : 120);
+    // Cards without hooks learn that a turn started from the Enter.
+    agentActivity.noteInput(cardId, "\r");
     await api.writeTerminal(card.tabId, "\r");
   },
   interrupt: (cardId) => {
     const card = board.findCard(cardId);
-    if (card?.kind === "claude") void api.writeTerminal(card.tabId, "\x1b");
+    if (card?.kind !== "claude") return;
+    void api.writeTerminal(card.tabId, "\x1b");
+    // Codex / Gemini send no hook for a cancelled turn: it would stay "running".
+    if (card.agent) handleClaudeHook({ cardId, event: "activity", status: "idle", agent: card.agent });
   },
-  commands: (cardId) => api.claudeCommands(claudeCardCwd(cardId)),
+  commands: async (cardId) => {
+    const card = board.findCard(cardId);
+    return card?.kind === "claude" && card.agent ? agentCommands(card.agent) : api.claudeCommands(claudeCardCwd(cardId));
+  },
   files: async (cardId, query) => {
     const root = claudeCardCwd(cardId);
     if (!root) return [];
@@ -8063,13 +8063,15 @@ const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
       })
       .catch(() => showToast(t("chat.view.saveNoteFail"), "error"));
   },
-  handOff: (cardId, text) => {
-    const card = board.findCard(cardId);
-    if (card?.kind !== "claude") return;
-    board.focusCard(cardId);
-    if (claudeChat.isOpen(cardId)) claudeChat.insert(cardId, text);
-    else void api.writeTerminal(card.tabId, `\x1b[200~${text.replace(/\x1b/g, "")}\x1b[201~`);
-  },
+  pickHandOff: (cardId, btn, text) =>
+    board.openHandoffMenu(btn, cardId, (target) => {
+      // An open card: the reply lands in its input box, unsent.
+      if ("cardId" in target) {
+        deliverReply(target.cardId, text);
+        board.pulseHandoff(cardId, target.cardId);
+      } else openCardHandoff(cardId, target, async () => ({ ok: true, brief: text }));
+    }),
+  handOff: (cardId, text) => deliverReply(cardId, text),
   showChanges: (cardId) => {
     const cwd = claudeCardCwd(cardId);
     if (cwd) gitPane?.open(cwd);
@@ -8081,6 +8083,57 @@ const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
     el.title = el.textContent;
   },
 });
+
+/** 넘기기: confirm the brief, then paste it into a card or open a new one with it. */
+function openCardHandoff(
+  sourceCardId: string,
+  target: { cardId: string } | { x: number; y: number },
+  draft: () => Promise<{ ok: true; brief: string } | { error: string }> = () =>
+    api.handoff.draft(sourceCardId)
+): void {
+  const source = board.findCard(sourceCardId);
+  if (!source || source.kind !== "claude") return;
+  const dest = "cardId" in target ? board.findCard(target.cardId) : null;
+  if ("cardId" in target && dest?.kind !== "claude") return;
+  const destCard = dest?.kind === "claude" ? dest : null;
+  openHandoffSheet({
+    sourceTitle: source.title,
+    targetTitle: destCard?.title ?? null,
+    draft,
+    send: async (brief) => {
+      const fail = (error: string) => {
+        showToast(t("handoff.failed"), "error", { detail: error });
+        return { error };
+      };
+      const saved = await api.handoff.save({ sourceCardId, brief });
+      if ("error" in saved) return fail(saved.error);
+      if (destCard) {
+        const r = await api.handoff.deliver({
+          targetCardId: destCard.id,
+          text: `${t("handoff.pasteHead", { title: source.title })}\n\n${brief}`,
+        });
+        if (!("error" in r)) board.pulseHandoff(sourceCardId, destCard.id);
+        return "error" in r ? fail(r.error) : r;
+      }
+      const pos = "x" in target ? target : { x: source.x + 40, y: source.y + 40 };
+      const opened = await openClaudeSession({
+        cwd: source.cwd,
+        initialPrompt: t("handoff.prompt", { title: source.title, path: saved.path }),
+        addDirs: [saved.dir],
+        layout: { x: pos.x, y: pos.y },
+      });
+      return opened ? { ok: true as const } : { error: "open_failed" };
+    },
+  });
+}
+
+function deliverReply(cardId: string, text: string): void {
+  const card = board.findCard(cardId);
+  if (card?.kind !== "claude") return;
+  board.focusCard(cardId);
+  if (claudeChat.isOpen(cardId)) claudeChat.insert(cardId, text);
+  else void api.writeTerminal(card.tabId, `\x1b[200~${text.replace(/\x1b/g, "")}\x1b[201~`);
+}
 
 let chatSearchId = 1_000_000;
 function claudeCardCwd(cardId: string): string {

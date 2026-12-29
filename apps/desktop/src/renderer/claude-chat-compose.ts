@@ -1,4 +1,5 @@
 /** The chat view's message box: commands, files, pasted images, history, draft. */
+import { loadImages, saveImages, thumbnail } from "./claude-chat-images.js";
 import { t } from "./i18n.js";
 
 const DRAFT_KEY = "drift.claudeDraft.";
@@ -9,6 +10,8 @@ export type ComposeDeps = {
   files: (cardId: string, query: string) => Promise<string[]>;
   /** Saves a pasted picture and returns the path to type. */
   saveImage: (png: string) => Promise<string | null>;
+  /** Data URL of a picture on disk, for its thumbnail. */
+  preview: (path: string) => Promise<string | null>;
   history: (cardId: string) => string[];
   submit: () => void;
   interrupt: () => void;
@@ -40,8 +43,9 @@ export function wireCompose(
   cardId: string,
   input: HTMLTextAreaElement,
   menu: HTMLElement,
+  strip: HTMLElement,
   deps: ComposeDeps
-): void {
+): { attach: (tokens: string[]) => void; take: () => string[] } {
   type Choice = { value: string; label: string; detail: string };
   let choices: Choice[] = [];
   let picked = 0;
@@ -55,6 +59,37 @@ export function wireCompose(
     menu.replaceChildren();
     menu.classList.add("is-hidden");
   };
+
+  let images = loadImages(cardId);
+
+  function paintImages(): void {
+    saveImages(cardId, images);
+    strip.classList.toggle("is-hidden", !images.length);
+    strip.replaceChildren(
+      ...images.map((token, i) => {
+        const chip = thumbnail(token, deps.preview);
+        const item = document.createElement("span");
+        item.className = "claude-chat-attachment";
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "×";
+        remove.setAttribute("aria-label", t("chat.view.removeImage"));
+        remove.addEventListener("click", () => {
+          images.splice(i, 1);
+          paintImages();
+          input.focus();
+        });
+        item.append(chip, remove);
+        return item;
+      })
+    );
+  }
+
+  const attach = (tokens: string[]) => {
+    images = [...images, ...tokens];
+    paintImages();
+  };
+  paintImages();
 
   function paint(): void {
     menu.classList.toggle("is-hidden", !choices.length);
@@ -137,9 +172,7 @@ export function wireCompose(
     void toPng(file)
       .then((png) => deps.saveImage(png))
       .then((path) => {
-        if (!path) return;
-        input.setRangeText(`${path} `, input.selectionStart, input.selectionEnd, "end");
-        saveDraft(cardId, input.value);
+        if (path) attach([path]);
       });
   });
   input.addEventListener("keydown", (e) => {
@@ -195,4 +228,13 @@ export function wireCompose(
     } else if (e.key === "Escape") deps.interrupt();
   });
   input.setAttribute("aria-label", t("chat.view.placeholder"));
+  return {
+    attach,
+    take: () => {
+      const taken = images;
+      images = [];
+      paintImages();
+      return taken;
+    },
+  };
 }
