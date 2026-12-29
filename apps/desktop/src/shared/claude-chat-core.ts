@@ -193,7 +193,7 @@ export function readClaudeTranscript(jsonl: string, limit = MAX_ITEMS): { items:
       isCompactSummary?: boolean;
       isApiErrorMessage?: boolean;
       message?: { content?: unknown };
-      attachment?: { type?: string; prompt?: unknown };
+      attachment?: { type?: string; prompt?: unknown; isMeta?: boolean };
     };
     try {
       row = JSON.parse(line);
@@ -208,9 +208,9 @@ export function readClaudeTranscript(jsonl: string, limit = MAX_ITEMS): { items:
     const rowId = row.uuid ?? `line${n}`;
     id = rowId;
     when = row.timestamp;
-    // A message typed while Claude was working.
+    // A message typed while Claude was working. A sub-agent's report arrives the same way, marked meta.
     if (row.type === "attachment" && row.attachment?.type === "queued_command") {
-      if (typeof row.attachment.prompt === "string") addUser(row.attachment.prompt);
+      if (typeof row.attachment.prompt === "string" && !row.attachment.isMeta) addUser(row.attachment.prompt);
       continue;
     }
     if (row.type !== "user" && row.type !== "assistant") continue;

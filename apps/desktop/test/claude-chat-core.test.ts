@@ -35,7 +35,8 @@ describe("parseClaudeChat", () => {
           user("<local-command-stdout>x</local-command-stdout>"),
           user("<command-name>/model</command-name><command-args>opus</command-args>"),
           user([{ type: "text", text: "[Request interrupted by user]" }]),
-          { type: "attachment", attachment: { type: "queued_command", prompt: "이것도" } }
+          { type: "attachment", attachment: { type: "queued_command", prompt: "이것도" } },
+          { type: "attachment", attachment: { type: "queued_command", prompt: '<agent-message from="a1">보고</agent-message>', isMeta: true } }
         )
       )
     ).toEqual([{ kind: "user", text: "/model opus" }, { kind: "interrupted" }, { kind: "user", text: "이것도" }]);
