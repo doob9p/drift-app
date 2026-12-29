@@ -52,7 +52,6 @@ import type {
   ClaudeEffortLevel,
   ClaudePermissionMode,
   ClaudeUsageSnapshot,
-  ClaudeVerifyInfo,
   FlowCard,
   FlowCardRunStatus,
   FlowCardStepState,
@@ -65,7 +64,6 @@ import type {
   PdfCardInk,
   TerminalCard,
 } from "./board-types.js";
-import type { ReviewInfo } from "../shared/codex-review-core.js";
 import type { WebCard, ClaudeNextPick } from "./board-types.js";
 import { basenamePath, highlightArtifactHtml, renderArtifactHtml } from "./artifact-preview.js";
 import { renderMarkdown } from "./markdown.js";
@@ -96,7 +94,7 @@ export type TerminalOverflowAction =
   | "fit-cwd";
 
 /** Overflow actions on Claude cards. */
-export type ClaudeOverflowAction = "worktree" | "verify" | "review" | "race" | "adopt";
+export type ClaudeOverflowAction = "worktree" | "chat-view";
 
 /** 수신함 지시서 끌어 놓기용 dataTransfer 형식 (값 = 지시서 id) */
 export const INBOX_DND_TYPE = "application/x-drift-inbox";
@@ -190,8 +188,6 @@ export type BoardPaneHandlers = {
   onClaudeGitPeek?: (cardId: string) => Promise<ClaudeGitPeek | null>;
   /** Branch popover: open the Git drawer for the card's repo. */
   onClaudeOpenGit?: (cardId: string) => void;
-  /** Usage popover: open a file the session edited. */
-  onClaudeOpenFile?: (cardId: string, path: string) => void;
   /** 수신함 목록에서 끌어 온 지시서를 놓음. run = ⌘ 누른 채 놓음 */
   onClaudeDropInbox?: (cardId: string, entryId: string, run: boolean) => void;
   /** 프롬프트에 텍스트를 그대로 삽입 (웹 카드 참조 등) */
@@ -203,10 +199,6 @@ export type BoardPaneHandlers = {
   /** "작업 시작" card: open the PR sheet, or the PR once it exists. */
   /** Child sub-agent card: "결과 부모로 보내기". */
   onClaudeReturnToParent?: (cardId: string) => void;
-  /** Local verify badge clicked. */
-  onClaudeVerifyAction?: (cardId: string, action: "open") => void;
-  /** Codex review badge clicked. */
-  onClaudeReviewOpen?: (cardId: string) => void;
   /** 3D cards: model bytes, revert, export (main process). */
   model3d?: Model3dCardHandlers;
   /** PDF bytes for a PDF card (main process reads the file). */
@@ -489,7 +481,7 @@ export type BoardPane = {
     h?: number;
     minimized?: boolean;
     z?: number;
-    /** Restored / spawned sub-agent fields and last verify result. */
+    /** Restored / spawned sub-agent fields. */
     meta?: Partial<
       Pick<
         ClaudeCard,
@@ -504,9 +496,6 @@ export type BoardPane = {
         | "subagentReturnedAt"
         | "subagentWorktree"
         | "subagentBranch"
-        | "verify"
-        | "review"
-        | "race"
       >
     >;
   }) => ClaudeCard;
@@ -530,14 +519,9 @@ export type BoardPane = {
         | "subagentReturnedAt"
         | "subagentWorktree"
         | "subagentBranch"
-        | "verify"
       >
     >
   ) => void;
-  /** Local verify gate badge / last result (null clears). */
-  setClaudeVerify: (cardId: string, verify: ClaudeVerifyInfo | null) => void;
-  /** Codex review badge / last result (null clears). */
-  setClaudeReview: (cardId: string, review: ReviewInfo | null) => void;
   /** Link a "+ 서브" child to its parent (badge, connecting line, strip). */
   linkSubagent: (
     childCardId: string,
@@ -908,6 +892,8 @@ function wheelDeltaY(e: WheelEvent): number {
 
 function cardScrollSurface(target: Element): HTMLElement | null {
   // Only real log/chat scroll regions — not the flow node strip (board pans).
+  const chatList = target.closest(".claude-chat-list");
+  if (chatList instanceof HTMLElement) return chatList;
   const flowOut = target.closest(".flow-step-out");
   if (flowOut instanceof HTMLElement) return flowOut;
   const flowInspect = target.closest(".flow-inspect-body");
@@ -1194,8 +1180,6 @@ export function createBoardPane(
   const editTracker = createEditTracker();
   /** "file|otherId" pairs already announced, so each conflict toasts once. */
   const announcedConflicts = new Set<string>();
-  /** Every file each Claude card edited while Drift was running, newest last. */
-  const claudeEditedFiles = new Map<string, Map<string, string>>();
 
   function closeTerminalOverflowMenu(): void {
     overflowMenuEl?.remove();
@@ -3907,32 +3891,20 @@ export function createBoardPane(
     const wrap = el.querySelector("[data-claude-usage]") as HTMLElement | null;
     if (!wrap) return;
     // Plan limits live in the top strip. Cards show this session's context
-    // fill as a gauge and what the session has cost so far.
+    // fill as a gauge; cost and the rest are in the popover it opens.
     const ctx = card.usage?.contextPercent;
-    const cost = card.usage?.costUsd;
     const hasCtx = typeof ctx === "number";
-    const hasCost = typeof cost === "number" && cost > 0;
-    if (!hasCtx && !hasCost) {
+    if (!hasCtx) {
       wrap.classList.add("is-hidden");
       wrap.replaceChildren();
       wrap.removeAttribute("title");
       return;
     }
-    const tips: string[] = [];
-    let html = "";
-    if (hasCtx) {
-      const used = Math.round(ctx);
-      const level = used >= 90 ? " is-crit" : used >= 75 ? " is-warn" : "";
-      html += `<span class="claude-usage-chip is-ctx${level}" data-kind="ctx"><span class="claude-ctx-gauge" aria-hidden="true"><span style="width:${used}%"></span></span><span class="claude-usage-val">${used}%</span></span>`;
-      tips.push(t("claude.usage.contextTip", { used: String(used) }));
-    }
-    if (hasCost) {
-      html += `<span class="claude-usage-chip is-cost" data-kind="cost"><span class="claude-usage-val">${formatUsd(cost)}</span></span>`;
-      tips.push(t("claude.usage.costTip", { cost: formatUsd(cost) }));
-    }
+    const used = Math.round(ctx);
+    const level = used >= 90 ? " is-crit" : used >= 75 ? " is-warn" : "";
     wrap.classList.remove("is-hidden");
-    wrap.innerHTML = html;
-    wrap.title = tips.join(" · ");
+    wrap.innerHTML = `<span class="claude-usage-chip is-ctx${level}" data-kind="ctx"><span class="claude-ctx-gauge" aria-hidden="true"><span style="width:${used}%"></span></span><span class="claude-usage-val">${used}%</span></span>`;
+    wrap.title = t("claude.usage.contextTip", { used: String(used) });
   }
 
   function claudeTitleOf(cardId: string): string {
@@ -4086,29 +4058,6 @@ export function createBoardPane(
     }
     if (stats.length) parts.push(`<div class="cup-stats">${stats.join("")}</div>`);
 
-    const edited = [...(claudeEditedFiles.get(card.id)?.values() ?? [])].reverse();
-    if (edited.length) {
-      const conflicted = new Set(
-        editTracker.conflictsFor(card.id).map((c) => c.file)
-      );
-      const root = card.cwd.replace(/\\/g, "/").replace(/\/$/, "") + "/";
-      const shown = edited.slice(0, 30);
-      parts.push(`
-        <div class="cup-files">
-          <div class="cup-head">${t("claude.usage.files")} <span class="cup-sub">${edited.length}</span></div>
-          ${shown
-            .map((f) => {
-              const norm = f.replace(/\\/g, "/");
-              const rel = norm.startsWith(root) ? norm.slice(root.length) : norm;
-              const slash = rel.lastIndexOf("/");
-              const name = slash >= 0 ? rel.slice(slash + 1) : rel;
-              const dir = slash >= 0 ? rel.slice(0, slash) : "";
-              return `<button type="button" class="cup-file${conflicted.has(f) ? " is-conflict" : ""}" data-cup-file="${esc(f)}" title="${esc(f)}"><span class="cup-file-name">${esc(name)}</span><span class="cup-file-dir">${esc(dir)}</span></button>`;
-            })
-            .join("")}
-          ${edited.length > shown.length ? `<div class="cup-sub cup-more">+${edited.length - shown.length}</div>` : ""}
-        </div>`);
-    }
     if (!parts.length) return;
 
     const menu = document.createElement("div");
@@ -4124,12 +4073,6 @@ export function createBoardPane(
         closeTerminalOverflowMenu();
         handlers.onClaudeCompact?.(card.id);
         return;
-      }
-      const file = (target.closest("[data-cup-file]") as HTMLElement | null)
-        ?.dataset.cupFile;
-      if (file) {
-        closeTerminalOverflowMenu();
-        handlers.onClaudeOpenFile?.(card.id, file);
       }
     });
     document.addEventListener("pointerdown", onOverflowOutside, true);
@@ -4206,8 +4149,6 @@ export function createBoardPane(
     const el = cardEls.get(card.id);
     if (!el) return;
     syncClaudeSubagentChrome(card);
-    syncClaudeVerifyUi(card);
-    syncClaudeReviewUi(card);
     const modeLabel = el.querySelector(
       "[data-claude-mode-label]"
     ) as HTMLElement | null;
@@ -4546,7 +4487,16 @@ export function createBoardPane(
     const menu = document.createElement("div");
     menu.className = "board-overflow-menu";
     menu.setAttribute("role", "menu");
+    const live = cards.find((c) => c.id === cardId);
     menu.innerHTML = `
+      ${live?.kind === "claude" && !live.agent ? `<button type="button" class="board-overflow-item" role="menuitem" data-action="chat-view">
+        <span class="board-overflow-ico" aria-hidden="true">${icons.terminal(14)}</span>
+        <span class="board-overflow-label">${t(cardEls.get(cardId)?.classList.contains("is-chat") ? "chat.view.showTerminal" : "chat.view.showChat")}</span>
+      </button>` : ""}
+      <button type="button" class="board-overflow-item" role="menuitem" data-action="minimize">
+        <span class="board-overflow-ico" aria-hidden="true">${icons.chevronDown(14)}</span>
+        <span class="board-overflow-label">${t("board.minimize")}</span>
+      </button>
       <button type="button" class="board-overflow-item" role="menuitem" data-action="cwd-fit">
         <span class="board-overflow-ico" aria-hidden="true">${icons.tileFit(14)}</span>
         <span class="board-overflow-label">${t("board.menu.fitCwd")}</span>
@@ -4558,27 +4508,7 @@ export function createBoardPane(
       <button type="button" class="board-overflow-item" role="menuitem" data-action="worktree">
         <span class="board-overflow-ico" aria-hidden="true">${icons.gitBranch(14)}</span>
         <span class="board-overflow-label">${t("claude.worktree")}</span>
-      </button>
-      <button type="button" class="board-overflow-item" role="menuitem" data-action="verify">
-        <span class="board-overflow-ico" aria-hidden="true">${icons.checkCircle(14)}</span>
-        <span class="board-overflow-label">${t("verify.menuRun")}</span>
-      </button>
-      <button type="button" class="board-overflow-item" role="menuitem" data-action="review">
-        <span class="board-overflow-ico" aria-hidden="true">${icons.terminal(14)}</span>
-        <span class="board-overflow-label">${t("review.menuRun")}</span>
-      </button>
-      <button type="button" class="board-overflow-item" role="menuitem" data-action="race">
-        <span class="board-overflow-ico" aria-hidden="true">${icons.gitBranch(14)}</span>
-        <span class="board-overflow-label">${t("race.menuStart")}</span>
-      </button>${
-        cards.some((c) => c.kind === "claude" && c.id === cardId && c.race)
-          ? `
-      <button type="button" class="board-overflow-item" role="menuitem" data-action="adopt">
-        <span class="board-overflow-ico" aria-hidden="true">${icons.checkCircle(14)}</span>
-        <span class="board-overflow-label">${t("race.menuAdopt")}</span>
-      </button>`
-          : ""
-      }`;
+      </button>`;
     document.body.append(menu);
     overflowMenuEl = menu;
 
@@ -4600,6 +4530,10 @@ export function createBoardPane(
       ) as HTMLElement | null;
       if (!btn?.dataset.action) return;
       closeTerminalOverflowMenu();
+      if (btn.dataset.action === "minimize") {
+        handlers.onToggleMinimize(cardId);
+        return;
+      }
       if (btn.dataset.action === "cwd-fit") {
         gatherCwdPair(cardId);
         return;
@@ -4875,78 +4809,6 @@ export function createBoardPane(
     }
   }
 
-  function syncClaudeVerifyUi(card: ClaudeCard): void {
-    const el = cardEls.get(card.id);
-    if (!el) return;
-    const badge = el.querySelector(
-      "[data-claude-verify]"
-    ) as HTMLButtonElement | null;
-    if (!badge) return;
-    const v = card.verify;
-    if (!v) {
-      badge.classList.add("is-hidden");
-      badge.dataset.status = "";
-      badge.replaceChildren();
-      badge.removeAttribute("title");
-      return;
-    }
-    badge.classList.remove("is-hidden");
-    badge.dataset.status = v.status;
-    const label =
-      v.status === "verifying"
-        ? t("verify.status.verifying")
-        : v.status === "passed"
-          ? t("verify.status.passed")
-          : v.status === "failed"
-            ? t("verify.status.failed")
-            : v.status === "error"
-              ? t("verify.status.error")
-              : "";
-    badge.innerHTML =
-      v.status === "verifying"
-        ? `<span class="claude-verify-spin" aria-hidden="true">${icons.loading(11)}</span><span>${label}</span>`
-        : `<span class="claude-verify-dot" aria-hidden="true"></span><span>${label}</span>`;
-    const tip = [v.summary || v.message || "", t("verify.badgeTip")]
-      .filter(Boolean)
-      .join(" · ");
-    badge.title = tip;
-    badge.setAttribute("aria-label", `${label} · ${t("verify.badgeTip")}`);
-  }
-
-  /** Codex review badge: reuses the verify badge look (spinner / green / red). */
-  function syncClaudeReviewUi(card: ClaudeCard): void {
-    const badge = cardEls.get(card.id)?.querySelector<HTMLButtonElement>("[data-claude-review]");
-    if (!badge) return;
-    const r = card.review;
-    if (!r) {
-      badge.classList.add("is-hidden");
-      badge.dataset.status = "";
-      badge.replaceChildren();
-      badge.removeAttribute("title");
-      return;
-    }
-    const n = r.findings?.length ?? 0;
-    const look =
-      r.status === "reviewing" ? "verifying" : r.status === "clean" ? "passed" : r.status === "findings" ? "failed" : "error";
-    const label =
-      r.status === "reviewing"
-        ? t("review.status.reviewing")
-        : r.status === "clean"
-          ? t("review.status.clean")
-          : r.status === "findings"
-            ? t("review.status.findings", { n: String(n) })
-            : t("review.status.error");
-    badge.classList.remove("is-hidden");
-    badge.dataset.status = look;
-    badge.innerHTML =
-      r.status === "reviewing"
-        ? `<span class="claude-verify-spin" aria-hidden="true">${icons.loading(11)}</span><span>${label}</span>`
-        : `<span class="claude-verify-dot" aria-hidden="true"></span><span>${label}</span>`;
-    const tip = [r.summary || r.message || "", t("review.badgeTip")].filter(Boolean).join(" · ");
-    badge.title = tip;
-    badge.setAttribute("aria-label", `${label} · ${t("review.badgeTip")}`);
-  }
-
   function buildClaudeCard(card: ClaudeCard): HTMLElement {
     const el = document.createElement("article");
     el.className = "board-card board-card-claude";
@@ -4961,14 +4823,12 @@ export function createBoardPane(
           card.agent === "codex" ? icons.terminal(13) : card.agent === "gemini" ? icons.sparkles(13) : icons.bot(13)
         }</span>
         <span class="board-card-title"></span>
+        <span class="claude-min-last" data-claude-last></span>
         ${card.agent ? `<span class="claude-agent-tag">${card.agent === "codex" ? "Codex" : "Gemini"}</span>` : ""}
         <span class="claude-sub-role is-hidden" data-claude-sub-role></span>
         <button type="button" class="claude-agents-chip is-hidden" data-claude-agents aria-expanded="false"></button>
         <span class="board-card-git" data-claude-git></span>
         <button type="button" class="claude-conflict-chip is-hidden" data-claude-conflict aria-haspopup="menu">${icons.alert(11)}<span data-claude-conflict-count></span></button>
-        <span class="claude-usage" data-claude-usage role="button" aria-haspopup="dialog" aria-live="polite"></span>
-        <button type="button" class="claude-verify-badge is-hidden" data-claude-verify data-status=""></button>
-        <button type="button" class="claude-verify-badge is-hidden" data-claude-review data-status=""></button>
         <span class="board-card-status is-hidden" data-claude-status data-status="idle"></span>
         <div class="board-card-actions">
           <button type="button" class="icon ghost board-card-more" data-i18n-title="board.menu.more" title="${t("board.menu.more")}" aria-label="${t("board.menu.more")}" aria-haspopup="menu">${icons.more(13)}</button>
@@ -4978,7 +4838,10 @@ export function createBoardPane(
       </header>
       <div class="claude-subagents is-hidden" data-claude-subagents></div>
       <div class="board-card-body">
-        <div class="board-term-host" data-term-host></div>
+        <div class="claude-term-wrap">
+          <div class="board-term-host" data-term-host></div>
+          <div class="claude-chat is-hidden" data-claude-chat></div>
+        </div>
         <div class="claude-agents-tray is-hidden" data-claude-agents-tray></div>
         <div class="claude-prompt is-hidden" data-claude-prompt></div>
         <div class="claude-chrome" data-claude-chrome>
@@ -4994,6 +4857,7 @@ export function createBoardPane(
           </button>
           ${card.agent === "gemini" ? `<button type="button" class="claude-chrome-chip gemini-slow is-hidden" data-gemini-slow aria-haspopup="menu" aria-expanded="false">${t("gemini.slow")}</button>` : ""}
           <div class="claude-next" data-claude-next></div>
+          <span class="claude-usage" data-claude-usage role="button" aria-haspopup="dialog" aria-live="polite"></span>
           <button type="button" class="claude-chrome-chip claude-subagent-btn" data-claude-subagent title="${t("subagent.addTitle")}">${t("subagent.add")}</button>
           <button type="button" class="claude-chrome-chip claude-return-btn is-hidden" data-claude-return>${t("subagent.returnLabel")}</button>
           <input type="file" class="claude-file-input" data-claude-file-input multiple hidden />
@@ -5072,24 +4936,6 @@ export function createBoardPane(
       e.preventDefault();
       e.stopPropagation();
       handlers.onClaudeReturnToParent?.(card.id);
-    });
-
-    // Local verify badge → log viewer.
-    const verifyBadge = el.querySelector(
-      "[data-claude-verify]"
-    ) as HTMLButtonElement;
-    verifyBadge.addEventListener("pointerdown", (e) => e.stopPropagation());
-    verifyBadge.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      handlers.onClaudeVerifyAction?.(card.id, "open");
-    });
-    const reviewBadge = el.querySelector("[data-claude-review]") as HTMLButtonElement;
-    reviewBadge.addEventListener("pointerdown", (e) => e.stopPropagation());
-    reviewBadge.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      handlers.onClaudeReviewOpen?.(card.id);
     });
 
     // Parent card's compact child strip: chip focuses the child, toggle collapses/expands all.
@@ -9071,7 +8917,6 @@ export function createBoardPane(
         }
         if (patch.agentStatus) syncClaudeStatusBadge(card);
         if (
-          "verify" in patch ||
           "agentModel" in patch ||
           "subagentRoleLabel" in patch ||
           "subagentRole" in patch ||
@@ -9094,26 +8939,6 @@ export function createBoardPane(
     },
     setGeminiSlow(cardId, slow) {
       cardEls.get(cardId)?.querySelector("[data-gemini-slow]")?.classList.toggle("is-hidden", !slow);
-    },
-    setClaudeVerify(cardId, verify) {
-      const card = cards.find(
-        (c): c is ClaudeCard => c.kind === "claude" && c.id === cardId
-      );
-      if (!card) return;
-      if (verify) card.verify = verify;
-      else delete card.verify;
-      syncClaudeVerifyUi(card);
-      schedulePersist();
-    },
-    setClaudeReview(cardId, review) {
-      const card = cards.find(
-        (c): c is ClaudeCard => c.kind === "claude" && c.id === cardId
-      );
-      if (!card) return;
-      if (review) card.review = review;
-      else delete card.review;
-      syncClaudeReviewUi(card);
-      schedulePersist();
     },
     setClaudeGit(cardId, marks) {
       const box = cardEls.get(cardId)?.querySelector<HTMLElement>("[data-claude-git]");
@@ -10178,9 +10003,6 @@ export function createBoardPane(
               agentStatus:
                 status === "running" || status === "waiting" ? "idle" : status,
             };
-            // A verify spinner is session-only; don't restore "verifying" forever.
-            if (copy.verify?.status === "verifying") delete copy.verify;
-            if (copy.review?.status === "reviewing") delete copy.review;
             return copy;
           }
           return { ...c };
@@ -10224,11 +10046,6 @@ export function createBoardPane(
         (c): c is ClaudeCard => c.kind === "claude" && c.id === cardId
       );
       if (!card) return null;
-      let mine = claudeEditedFiles.get(cardId);
-      if (!mine) claudeEditedFiles.set(cardId, (mine = new Map()));
-      const fileKey = file.replace(/\\/g, "/").toLowerCase();
-      mine.delete(fileKey); // re-insert so the newest edit sorts last
-      mine.set(fileKey, file);
       // Only live Claude cards count as peers.
       const others = editTracker
         .record(cardId, file, Date.now(), hunks)
@@ -10371,7 +10188,6 @@ export function createBoardPane(
         setSelection(new Set([...selectedIds].filter((id) => !removeIds.includes(id))));
       }
       for (const id of removeIds) {
-        claudeEditedFiles.delete(id);
         for (const peerId of editTracker.forget(id)) {
           const peer = cards.find((c) => c.id === peerId);
           if (peer?.kind === "claude") syncClaudeConflictUi(peer);

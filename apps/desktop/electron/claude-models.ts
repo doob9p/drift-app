@@ -63,13 +63,15 @@ export function parseClaudeInitModels(
 }
 
 /**
- * Ask the local `claude` CLI which models it offers. Sends only the
- * `initialize` control request — no prompt, so no model call or tokens.
+ * Start the local `claude` CLI, send only the `initialize` control request — no
+ * prompt, so no model call or tokens — and read its reply.
  * Hooks are off and no session is saved.
  */
-export function queryClaudeCliModels(
-  timeoutMs = 20_000
-): Promise<{ models: ClaudeCliModel[]; cliVersion?: string } | null> {
+function probeClaudeInit<T>(
+  cwd: string,
+  parse: (line: unknown) => T | null,
+  timeoutMs: number
+): Promise<T | null> {
   const cli = detectClaudeCli();
   if (!cli.ok) return Promise.resolve(null);
   const env = { ...localShellEnv(), ...process.env };
@@ -92,12 +94,10 @@ export function queryClaudeCliModels(
         "--tools",
         "",
       ],
-      { cwd: os.homedir(), env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true }
+      { cwd, env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true }
     );
 
-    const finish = (
-      result: { models: ClaudeCliModel[]; cliVersion?: string } | null
-    ) => {
+    const finish = (result: T | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -118,7 +118,7 @@ export function queryClaudeCliModels(
         buf = buf.slice(nl + 1);
         if (!line.startsWith("{")) continue;
         try {
-          const parsed = parseClaudeInitModels(JSON.parse(line));
+          const parsed = parse(JSON.parse(line));
           if (parsed) return finish(parsed);
         } catch {
           /* not JSON */
@@ -205,4 +205,27 @@ export function createClaudeModelStore(
   }
 
   return { get, refresh };
+}
+
+/** Ask the CLI which models it offers. */
+export function queryClaudeCliModels(
+  timeoutMs = 20_000
+): Promise<{ models: ClaudeCliModel[]; cliVersion?: string } | null> {
+  return probeClaudeInit(os.homedir(), parseClaudeInitModels, timeoutMs);
+}
+
+export type ClaudeCommand = { name: string; description: string };
+
+export function parseClaudeInitCommands(line: unknown): ClaudeCommand[] | null {
+  const msg = line as { type?: unknown; response?: { response?: { commands?: unknown } } } | null;
+  const list = msg?.type === "control_response" ? msg.response?.response?.commands : null;
+  if (!Array.isArray(list)) return null;
+  return list
+    .filter((c): c is { name: string; description?: unknown } => typeof c?.name === "string" && !!c.name)
+    .map((c) => ({ name: c.name, description: typeof c.description === "string" ? c.description : "" }));
+}
+
+/** Slash commands and skills available in a folder. */
+export async function queryClaudeCliCommands(cwd: string): Promise<ClaudeCommand[]> {
+  return (await probeClaudeInit(cwd, parseClaudeInitCommands, 20_000)) ?? [];
 }

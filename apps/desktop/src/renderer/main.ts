@@ -33,9 +33,6 @@ import {
 } from "./meeting-pane.js";
 import { showToast } from "./toast.js";
 import { openHandoffSheet } from "./handoff-sheet.js";
-import { createVerifyGate, type VerifyGate } from "./verify-gate.js";
-import { createReviewGate, type ReviewGate } from "./review-gate.js";
-import { adoptRace, openRaceStarter, type RaceFlowDeps } from "./race-flow.js";
 import {
   openSubagentSpawner,
   returnSubagentToParent,
@@ -45,6 +42,7 @@ import {
 import { createClaudeSubagentsUi, type ClaudeSubagentsUi } from "./claude-subagents-ui.js";
 import { isSubagentHook } from "../shared/claude-subagents-core.js";
 import { createClaudePromptsUi, type ClaudePromptsUi } from "./claude-prompts-ui.js";
+import { createClaudeChatUi, type ClaudeChatUi } from "./claude-chat-ui.js";
 import { isPromptAnswerKey } from "../shared/claude-prompts-core.js";
 import { mountGitChanges } from "./git-changes.js";
 import { createActivityTracker } from "./agent-activity.js";
@@ -1255,8 +1253,6 @@ const journal = createJournalSidebar({
 });
 let boardSaveTimer: number | undefined;
 let board!: BoardPane;
-let verifyGate: VerifyGate | null = null;
-let reviewGate: ReviewGate | null = null;
 let subagentDeps!: SubagentFlowDeps;
 
 function scheduleBoardSave(): void {
@@ -2876,6 +2872,7 @@ board = createBoardPane(els.boardStage, {
     return tabCwds.get(tabId) || null;
   },
   onClaudeOverflowAction(cardId, action) {
+    if (action === "chat-view") return claudeChat.toggle(cardId);
     void handleClaudeOverflowAction(cardId, action);
   },
   onClaudeSetPermissionMode(cardId, mode) {
@@ -2956,17 +2953,10 @@ board = createBoardPane(els.boardStage, {
     const card = board.findCard(cardId);
     if (card && card.kind === "claude" && card.cwd) gitPane?.open(card.cwd);
   },
-  onClaudeOpenFile(_cardId, filePath) {
-    void editorPane.openLocal(filePath).then((result) => {
-      if (!result.ok && result.error === "too_large") {
-        void openLargeFileInPager("local", filePath);
-      }
-    });
-  },
   onClaudeInsertText(cardId, text) {
     const card = board.findCard(cardId);
     if (!card || card.kind !== "claude") return;
-    verifyGate?.noteInput(cardId, text);
+    if (claudeChat.isOpen(cardId)) return claudeChat.insert(cardId, text);
     api.writeTerminal(card.tabId, text);
     const tab = state.tabs.get(card.tabId);
     if (tab) {
@@ -3018,12 +3008,6 @@ board = createBoardPane(els.boardStage, {
   },
   onClaudeReturnToParent(cardId) {
     void returnSubagentToParent(subagentDeps, cardId);
-  },
-  onClaudeVerifyAction(cardId, action) {
-    if (action === "open") verifyGate?.openLog(cardId);
-  },
-  onClaudeReviewOpen(cardId) {
-    reviewGate?.open(cardId);
   },
   onToggleBroadcast() {
     toggleBroadcastInput();
@@ -3115,40 +3099,6 @@ board = createBoardPane(els.boardStage, {
     stripCrew.refresh();
   },
   onUnseenChange: () => stripCrew.refresh(),
-});
-
-verifyGate = createVerifyGate({
-  findCard: (id) => board.findCard(id),
-  setVerify: (cardId, info) => board.setClaudeVerify(cardId, info),
-  getVerifyConfig: (cwd) => api.verify.getConfig({ cwd }),
-  setVerifyConfig: (input) => api.verify.setConfig(input),
-  runVerify: (input) => api.verify.run(input),
-  deliverToCard: (cardId, text) =>
-    api.handoff.deliver({ targetCardId: cardId, text }),
-  focusClaudeTab: (tabId) => focusClaudeTab(tabId),
-  showToast: (message, kind, opts) => showToast(message, kind ?? "info", opts),
-});
-
-const raceDeps: RaceFlowDeps = {
-  findCard: (id) => board.findCard(id),
-  base: (cwd) => api.race.base({ cwd }),
-  addWorktree: (input) => api.addWorktree(input),
-  openClaude: (input) => openClaudeSession(input),
-  linkClaude: (cardId, sourceCardId) => board.linkClaude(cardId, sourceCardId),
-  adopt: (input) => api.race.adopt(input),
-  showToast: (message, kind, opts) => showToast(message, kind ?? "info", opts),
-};
-
-reviewGate = createReviewGate({
-  findCard: (id) => board.findCard(id),
-  setReview: (cardId, info) => board.setClaudeReview(cardId, info),
-  prepare: (input) => api.review.prepare(input),
-  run: (input) => api.review.run(input),
-  getConfig: (cwd) => api.verify.getConfig({ cwd }),
-  setCodexReview: (cwd, on) => api.verify.setConfig({ cwd, codexReview: on }),
-  deliverToCard: (cardId, text) => api.handoff.deliver({ targetCardId: cardId, text }),
-  focusClaudeTab: (tabId) => focusClaudeTab(tabId),
-  showToast: (message, kind, opts) => showToast(message, kind ?? "info", opts),
 });
 
 subagentDeps = {
@@ -4304,7 +4254,8 @@ api.onClaudeMcpCreate(({ reqId, sourceCardId, cwd, title, prompt }) => {
     if (!(await waitClaudePromptReady(card.id, 600_000))) return;
     const live = board.findCard(card.id);
     if (live?.kind !== "claude") return;
-    await api.writeTerminal(live.tabId, `\x1b[200~${prompt}\x1b[201~`);
+    if (claudeChat.isOpen(live.id)) claudeChat.insert(live.id, prompt);
+    else await api.writeTerminal(live.tabId, `\x1b[200~${prompt}\x1b[201~`);
     await focusClaudeTab(live.tabId);
   })();
 });
@@ -5597,6 +5548,8 @@ function createTerminalFindBar(tabId: string): {
 function openTerminalFind(tabId: string): void {
   const tab = state.tabs.get(tabId);
   if (!tab) return;
+  const chatCard = board.getCards().find((c) => c.kind === "claude" && c.tabId === tabId);
+  if (chatCard && claudeChat.isOpen(chatCard.id)) return claudeChat.find(chatCard.id);
   // Only one terminal find bar at a time.
   for (const other of state.tabs.values()) {
     if (other.id !== tabId) closeTerminalFind(other.id, false);
@@ -6054,7 +6007,6 @@ function mountClaudeTabView(
 
   term.onData((data) => {
     agentActivity.noteInput(cardId, data);
-    verifyGate?.noteInput(cardId, data);
     void api.writeTerminal(tabId, data);
     if (claudePrompts?.has(cardId) && isPromptAnswerKey(data)) {
       void api.dismissClaudePrompts(cardId);
@@ -6158,7 +6110,7 @@ async function openClaudeSession(input: {
   addDirs?: string[];
   layout?: Partial<Pick<ClaudeCard, "x" | "y" | "w" | "h" | "minimized" | "z">>;
   activate?: boolean;
-  /** Restored / spawned sub-agent fields and last verify result. */
+  /** Restored / spawned sub-agent fields. */
   meta?: SubagentMetaPatch;
 }): Promise<ClaudeCard | null> {
   try {
@@ -6449,13 +6401,6 @@ async function restoreSavedClaude(saved: BoardPersistedState): Promise<void> {
           : {}),
         ...(raw.subagentWorktree ? { subagentWorktree: raw.subagentWorktree } : {}),
         ...(raw.subagentBranch ? { subagentBranch: raw.subagentBranch } : {}),
-        ...(raw.verify && raw.verify.status !== "verifying"
-          ? { verify: raw.verify }
-          : {}),
-        ...(raw.review && raw.review.status !== "reviewing"
-          ? { review: raw.review }
-          : {}),
-        ...(raw.race ? { race: raw.race } : {}),
       },
     });
     if (card && raw.sourceCardId) board.linkClaude(card.id, raw.sourceCardId);
@@ -6750,14 +6695,6 @@ async function handleClaudeOverflowAction(
     await projectsRail?.openWorktreeForCwd(from.cwd);
     return;
   }
-  if (action === "verify") {
-    void verifyGate?.runManual(cardId);
-  }
-  if (action === "review") {
-    reviewGate?.runManual(cardId);
-  }
-  if (action === "race") openRaceStarter(raceDeps, cardId);
-  if (action === "adopt") await adoptRace(raceDeps, cardId);
 }
 
 async function openSsh(
@@ -6877,8 +6814,11 @@ async function askClaudeAboutPdf(
     board.setFocus({ kind: "claude", cardId: linked.id, tabId: linked.tabId });
     board.focusCard(linked.id);
     await focusClaudeTab(linked.tabId);
+    if (quoted && claudeChat.isOpen(linked.id)) {
+      claudeChat.insert(linked.id, quoted + imagePaste);
+      return;
+    }
     if (quoted) {
-      verifyGate?.noteInput(linked.id, quoted);
       await api.writeTerminal(linked.tabId, quoted + imagePaste);
     }
     return;
@@ -6919,11 +6859,25 @@ async function askClaudeAboutPdf(
     const ref = `[pdf "${title}" "${pdf.path}" p.${page}] ${quoted}`;
     const live = board.findCard(card.id);
     if (live?.kind === "claude") {
-      verifyGate?.noteInput(live.id, ref);
-      await api.writeTerminal(live.tabId, ref + imagePaste);
+      if (claudeChat.isOpen(live.id)) claudeChat.insert(live.id, ref + imagePaste);
+      else await api.writeTerminal(live.tabId, ref + imagePaste);
       await focusClaudeTab(live.tabId);
     }
   }
+}
+
+function terminalScreen(term: Terminal): string {
+  const buf = term.buffer.active;
+  let screen = "";
+  for (let i = 0; i < term.rows; i++) {
+    screen += (buf.getLine(buf.viewportY + i)?.translateToString(true) ?? "") + "\n";
+  }
+  return screen;
+}
+
+/** Claude Code's input box is drawn and no menu or dialog is up over it. */
+function claudeInputShown(screen: string): boolean {
+  return /^\s*❯/m.test(screen) && !/Enter to confirm|Esc to cancel/.test(screen);
 }
 
 /**
@@ -6945,13 +6899,8 @@ function waitClaudePromptReady(cardId: string, timeoutMs = 180_000): Promise<boo
         return;
       }
       if (tab) {
-        const buf = tab.term.buffer.active;
-        let screen = "";
-        for (let i = 0; i < tab.term.rows; i++) {
-          screen += (buf.getLine(buf.viewportY + i)?.translateToString(true) ?? "") + "\n";
-        }
-        const ready =
-          /^\s*❯/m.test(screen) && !/Enter to confirm|Esc to cancel/.test(screen);
+        const screen = terminalScreen(tab.term);
+        const ready = claudeInputShown(screen);
         stable = ready && screen === last ? stable + 1 : 0;
         last = screen;
         if (stable >= 2) {
@@ -6978,7 +6927,10 @@ async function insertPathsIntoClaude(
     return;
   }
   const payload = `${paths.map(shellQuote).join(" ")} `;
-  verifyGate?.noteInput(card.id, payload);
+  if (claudeChat.isOpen(card.id)) {
+    claudeChat.insert(card.id, payload);
+    return;
+  }
   await api.writeTerminal(card.tabId, payload);
   const tab = state.tabs.get(card.tabId);
   if (tab) {
@@ -7954,7 +7906,7 @@ let claudePrompts: ClaudePromptsUi | undefined;
 
 function handleClaudeHook(payload: ClaudeHookEvent): void {
   // Guessed from terminal output (no hook yet): update the badge only — no
-  // alerts and no verify run, since a quiet CLI may just be asking for approval.
+  // alerts, since a quiet CLI may just be asking for approval.
   const fromActivity = payload.event === "activity";
   if (!payload.agent && !fromActivity) {
     claudeSubagents ??= createClaudeSubagentsUi(board.root);
@@ -7988,26 +7940,6 @@ function handleClaudeHook(payload: ClaudeHookEvent): void {
   ) {
     board.updateClaude(payload.cardId, { sessionId: payload.agentSessionId });
     scheduleBoardSave();
-  }
-  // A new turn starts: remember which files were already dirty so the verify
-  // gate only reacts to what this turn changes.
-  if (
-    payload.status === "running" &&
-    prevStatus !== "running" &&
-    prevStatus !== "waiting" &&
-    prevCard?.kind === "claude" &&
-    !fromActivity
-  ) {
-    verifyGate?.turnStarted(payload.cardId);
-    void api.verify.turnStart({ cardId: payload.cardId, cwd: prevCard.cwd });
-  }
-  // Local verify gate: only after a real working turn finishes (done).
-  if (
-    payload.status === "done" &&
-    (prevStatus === "running" || prevStatus === "waiting")
-  ) {
-    verifyGate?.afterClaudeDone(payload.cardId);
-    reviewGate?.afterTurnDone(payload.cardId);
   }
   if (!payload.agent) syncClaudePermissionMode(payload.cardId);
   stripCrew.refresh();
@@ -8068,6 +8000,94 @@ function handleClaudeHook(payload: ClaudeHookEvent): void {
   projectsRail?.scheduleRefresh();
 }
 api.onClaudeHook(handleClaudeHook);
+/** Chat view over a Claude card's terminal. */
+const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
+  read: (cardId, rev) => {
+    const card = board.findCard(cardId);
+    return card?.kind === "claude"
+      ? api.readClaudeChat(cardId, card.sessionId, rev)
+      : Promise.resolve(null);
+  },
+  status: (cardId) => {
+    const card = board.findCard(cardId);
+    return card?.kind === "claude" ? card.agentStatus : undefined;
+  },
+  canType: (cardId) => {
+    const card = board.findCard(cardId);
+    const tab = card?.kind === "claude" ? state.tabs.get(card.tabId) : undefined;
+    return !!tab && !claudePrompts?.has(cardId) && claudeInputShown(terminalScreen(tab.term));
+  },
+  send: async (cardId, text) => {
+    const card = board.findCard(cardId);
+    if (card?.kind !== "claude") return;
+    await api.writeTerminal(card.tabId, `\x15\x1b[200~${text}\x1b[201~`);
+    // Enter in the same write would be read as part of the paste.
+    await new Promise((resolve) => window.setTimeout(resolve, 120));
+    await api.writeTerminal(card.tabId, "\r");
+  },
+  interrupt: (cardId) => {
+    const card = board.findCard(cardId);
+    if (card?.kind === "claude") void api.writeTerminal(card.tabId, "\x1b");
+  },
+  commands: (cardId) => api.claudeCommands(claudeCardCwd(cardId)),
+  files: async (cardId, query) => {
+    const root = claudeCardCwd(cardId);
+    if (!root) return [];
+    const res = await api.searchFiles({ id: ++chatSearchId, root, query, mode: "name" });
+    return "hits" in res ? res.hits.map((h) => h.path) : [];
+  },
+  saveImage: async (png) => {
+    const res = await api.savePdfArea(png);
+    if ("error" in res) {
+      showToast(t("chat.view.imageFail"), "error");
+      return null;
+    }
+    return shellQuote(res.path);
+  },
+  openFile: (cardId, file, line) => {
+    const abs = /^([/~]|[A-Za-z]:)/.test(file) ? file : `${claudeCardCwd(cardId)}/${file.replace(/^\.\//, "")}`;
+    void editorPane.openLocal(abs, line ? { line, column: 1 } : undefined);
+  },
+  openUrl: (cardId, url) => {
+    if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:|\/|$)/i.test(url)) {
+      board.addWeb(url, { sourceCardId: cardId });
+    } else void api.openExternal(url);
+  },
+  saveNote: (_cardId, text) => {
+    const title = text.split("\n").find((l) => l.trim())?.replace(/^[#>*\-\s]+/, "").slice(0, 60);
+    void api
+      .createJournalNote({ title, body: text })
+      .then(async () => {
+        await journal.refreshJournalList();
+        showToast(t("chat.view.savedNote"), "ok");
+      })
+      .catch(() => showToast(t("chat.view.saveNoteFail"), "error"));
+  },
+  handOff: (cardId, text) => {
+    const card = board.findCard(cardId);
+    if (card?.kind !== "claude") return;
+    board.focusCard(cardId);
+    if (claudeChat.isOpen(cardId)) claudeChat.insert(cardId, text);
+    else void api.writeTerminal(card.tabId, `\x1b[200~${text.replace(/\x1b/g, "")}\x1b[201~`);
+  },
+  showChanges: (cardId) => {
+    const cwd = claudeCardCwd(cardId);
+    if (cwd) gitPane?.open(cwd);
+  },
+  lastReply: (cardId, text) => {
+    const el = board.root.querySelector<HTMLElement>(`.board-card-claude[data-card-id="${CSS.escape(cardId)}"] [data-claude-last]`);
+    if (!el) return;
+    el.textContent = text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*`#>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
+    el.title = el.textContent;
+  },
+});
+
+let chatSearchId = 1_000_000;
+function claudeCardCwd(cardId: string): string {
+  const card = board.findCard(cardId);
+  return (card?.kind === "claude" && card.cwd) || "";
+}
+
 api.onClaudePrompt((prompt) => {
   claudePrompts ??= createClaudePromptsUi(board.root, (id, answer) => {
     void api.answerClaudePrompt(id, answer);

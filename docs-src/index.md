@@ -24,8 +24,8 @@ Drift는 터미널, Claude Code·Codex·Gemini 세션, PDF, 웹 페이지를 카
 ## 둘러보기
 
 - [보드와 셸](/board): 카드 배치, 로컬·SSH 셸
-- [Claude Code 카드](/claude): 상태 표시, 버튼으로 답하기, 자동 검증, 서브 에이전트
-- [Codex와 Gemini 카드](/agents): 다른 에이전트 열기, 같은 과제 같이 풀기
+- [Claude Code 카드](/claude): 상태 표시, 버튼으로 답하기, 서브 에이전트
+- [Codex와 Gemini 카드](/agents): 다른 에이전트 열기
 - [파일과 에디터](/files): 검색, 편집, 변경 확인과 커밋
 - [PDF 카드](/pdf): PDF를 열어 Claude와 읽고 버전 비교
 - [3D 카드](/model3d): 말로 3D 모델 만들기

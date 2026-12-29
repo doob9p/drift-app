@@ -301,6 +301,12 @@ export type DesktopApi = {
   ) => Promise<boolean>;
   /** The user answered in the terminal instead. */
   dismissClaudePrompts: (cardId: string) => Promise<void>;
+  claudeCommands: (cwd: string) => Promise<{ name: string; description: string }[]>;
+  readClaudeChat: (
+    cardId: string,
+    sessionId: string,
+    rev: string
+  ) => Promise<import("../src/shared/claude-chat-core").ChatSnapshot | null>;
   onClaudeHook: (
     cb: (payload: {
       cardId: string;
@@ -1065,9 +1071,6 @@ export type DesktopApi = {
   inbox: InboxBridge;
   handoff: HandoffBridge;
   subagent: SubagentBridge;
-  verify: VerifyBridge;
-  review: ReviewBridge;
-  race: RaceBridge;
   permissions: {
     status: () => Promise<PermissionStatus>;
     request: (kind: "screen" | "accessibility") => Promise<PermissionStatus>;
@@ -1093,60 +1096,6 @@ export type SubagentBridge = {
   childSummary: (input: { cardId: string; includeDiff?: boolean }) => Promise<
     { ok: true; summary: string; diffStat: string } | { error: string }
   >;
-};
-
-// 로컬 검증 게이트 (electron/verify-runner.ts 와 짝)
-// 여럿이 같이 풀기 (electron/race.ts 와 짝)
-export type RaceBridge = {
-  /** Repo root + HEAD commit the race worktrees start from. */
-  base: (input: { cwd: string }) => Promise<{ root: string; head: string } | { error: string }>;
-  /** Confirm (native dialog with diff stat), then apply a racer's result to target. */
-  adopt: (input: {
-    worktree: string;
-    target: string;
-    base: string;
-    label: string;
-  }) => Promise<{ ok: true } | { error: string }>;
-};
-
-// Codex 리뷰 (electron/codex-review.ts 와 짝)
-export type ReviewBridge = {
-  /** Decide whether a review runs now (config, changed files, Codex installed). */
-  prepare: (input: {
-    cardId: string;
-    cwd: string;
-    trigger: import("../src/shared/codex-review-core").ReviewTrigger;
-  }) => Promise<
-    | { ok: true; changedFiles: string[] }
-    | { skip: import("../src/shared/codex-review-core").ReviewSkipReason; message?: string }
-  >;
-  run: (input: { cardId: string }) => Promise<import("../src/shared/codex-review-core").ReviewResult>;
-  cancel: (input: { cardId: string }) => Promise<{ ok: true }>;
-};
-
-export type VerifyBridge = {
-  getConfig: (input: { cwd: string }) => Promise<
-    import("../src/shared/verify-core").VerifyConfigView | { error: string }
-  >;
-  setConfig: (input: {
-    cwd: string;
-    commands?: string[] | null;
-    autoRun?: boolean;
-    autoRetry?: boolean;
-    codexReview?: boolean;
-  }) => Promise<
-    import("../src/shared/verify-core").VerifyConfigView | { error: string }
-  >;
-  /** A Claude turn started: remember which files were already dirty. */
-  turnStart: (input: {
-    cardId: string;
-    cwd: string;
-  }) => Promise<{ ok: true } | { error: string }>;
-  run: (input: {
-    cardId?: string;
-    cwd: string;
-    trigger?: "auto" | "manual";
-  }) => Promise<import("../src/shared/verify-core").VerifyRunResult>;
 };
 
 // 수신함 (electron/inbox/service.ts 와 짝). 상태는 onEvent("state") 로 통째로 온다.
@@ -1275,6 +1224,8 @@ const api: DesktopApi = {
   },
   answerClaudePrompt: (id, answer) => ipcRenderer.invoke("claude:prompt-answer", id, answer),
   dismissClaudePrompts: (cardId) => ipcRenderer.invoke("claude:prompt-dismiss", cardId),
+  claudeCommands: (cwd) => ipcRenderer.invoke("claude:commands", cwd),
+  readClaudeChat: (cardId, sessionId, rev) => ipcRenderer.invoke("claude:chat", cardId, sessionId, rev),
   onClaudeHook: (cb) => {
     const listener = (
       _e: Electron.IpcRendererEvent,
@@ -1716,21 +1667,6 @@ const api: DesktopApi = {
       ipcRenderer.invoke("subagent:parent-context", cardId),
     childSummary: (input) =>
       ipcRenderer.invoke("subagent:child-summary", input),
-  },
-  verify: {
-    getConfig: (input) => ipcRenderer.invoke("verify:get-config", input),
-    setConfig: (input) => ipcRenderer.invoke("verify:set-config", input),
-    turnStart: (input) => ipcRenderer.invoke("verify:turn-start", input),
-    run: (input) => ipcRenderer.invoke("verify:run", input),
-  },
-  race: {
-    base: (input) => ipcRenderer.invoke("race:base", input),
-    adopt: (input) => ipcRenderer.invoke("race:adopt", input),
-  },
-  review: {
-    prepare: (input) => ipcRenderer.invoke("review:prepare", input),
-    run: (input) => ipcRenderer.invoke("review:run", input),
-    cancel: (input) => ipcRenderer.invoke("review:cancel", input),
   },
   permissions: {
     status: () => ipcRenderer.invoke("permissions:status"),

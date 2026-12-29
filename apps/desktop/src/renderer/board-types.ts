@@ -1,11 +1,4 @@
 import type { SubagentRoleId } from "../shared/subagent-core.js";
-import type { ReviewInfo } from "../shared/codex-review-core.js";
-import type { RaceInfo } from "../shared/race-core.js";
-import type {
-  VerifySkipReason,
-  VerifyStatus,
-  VerifyTrigger,
-} from "../shared/verify-core.js";
 
 export type BoardCardBase = {
   id: string;
@@ -83,19 +76,6 @@ export type ClaudeUsageSnapshot = {
   updatedAt: number;
 };
 
-export type ClaudeVerifyInfo = {
-  status: VerifyStatus | "verifying";
-  at: number;
-  trigger?: VerifyTrigger;
-  summary?: string;
-  errorSummary?: string;
-  logTail?: string;
-  commands?: string[];
-  changedFiles?: string[];
-  reason?: VerifySkipReason;
-  message?: string;
-};
-
 /** Other agent CLIs a "claude" card can run instead of Claude Code. */
 export type CliAgent = "codex" | "gemini";
 
@@ -142,12 +122,6 @@ export type ClaudeCard = BoardCardBase & {
   /** Worktree folder / branch when spawned with worktree separation. */
   subagentWorktree?: string;
   subagentBranch?: string;
-  /** Local verify gate badge / last result. */
-  verify?: ClaudeVerifyInfo;
-  /** Last Codex review of this card's changes. */
-  review?: ReviewInfo;
-  /** One racer of "여럿이 같이 풀기" (runs in its own worktree). */
-  race?: RaceInfo;
 };
 
 export type FlowCardRunStatus =

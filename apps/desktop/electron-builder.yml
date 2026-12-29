@@ -30,7 +30,8 @@ mac:
   hardenedRuntime: false
   gatekeeperAssess: false
   extendInfo:
-    NSMicrophoneUsageDescription: "Drift records meeting audio from your microphone for local transcripts and summaries."
+    NSMicrophoneUsageDescription: "Drift records meeting audio from your microphone for local transcripts and summaries, and lets sites you allow in web cards use it."
+    NSCameraUsageDescription: "Sites you allow in Drift web cards can use your camera."
     NSAudioCaptureUsageDescription: "Drift records system audio during meetings so the other people on a call are in the transcript."
   files:
     - "!**/@pyannote-cpp-node/win32-*/**"

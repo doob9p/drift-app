@@ -107,6 +107,9 @@ import { createFlowsStore } from "./flows-store";
 import { encodeFlowShare, decodeFlowShare } from "./flow-share";
 import { createWebAi } from "./web-ai";
 import { createPdfOcr } from "./pdf-ocr";
+import { isDevToolsKey, toggleDevTools, webCardMenuTemplate } from "./web-card-menu";
+import { guardWebCardPermissions, type AskKind } from "./web-card-permissions";
+import { guardAppWindowNavigation } from "./main-window-guard";
 import { createModel3dEngine } from "./model3d-engine";
 import { createModel3dHost } from "./model3d-host";
 import { buildGlb, parseBuildSpec } from "./model3d-build";
@@ -124,6 +127,8 @@ import {
   type ClaudeHost,
   type ClaudeSessionRecord,
 } from "./claude-host";
+import { readClaudeChat } from "./claude-chat";
+import { queryClaudeCliCommands, type ClaudeCommand } from "./claude-models";
 import type { ClaudePromptAnswer } from "../src/shared/claude-prompts-core";
 import { AGENT_LABEL, detectAgentCli, isAgentKind } from "./agent-cli";
 import { deleteAgentTranscript, listCodexTranscripts, listGeminiTranscripts } from "./agent-transcripts";
@@ -174,9 +179,6 @@ import { createPotomonService, registerPotomonIpc } from "./potomon/service";
 import { createInboxService, registerInboxIpc, type InboxService } from "./inbox/service";
 import { registerHandoffIpc } from "./handoff";
 import { registerSubagentIpc } from "./subagent-ipc";
-import { registerVerifyIpc } from "./verify-runner";
-import { registerCodexReviewIpc } from "./codex-review";
-import { registerRaceIpc } from "./race";
 
 // Dev builds can run beside the installed Drift without touching its board:
 // DRIFT_USER_DATA=/some/dir points userData elsewhere (ignored when packaged).
@@ -411,6 +413,10 @@ const webAi = createWebAi({
   },
 });
 
+/** cardId → the session id its latest hook named. */
+const claudeLiveSessions = new Map<string, string>();
+const claudeCommandCache = new Map<string, Promise<ClaudeCommand[]>>();
+
 function ensureClaudeHost(): ClaudeHost {
   if (claudeHost) return claudeHost;
   claudeHost = createClaudeHost({
@@ -422,6 +428,9 @@ function ensureClaudeHost(): ClaudeHost {
       const rec = claudeSessions.get(payload.cardId);
       const prev = rec?.status;
       if (rec) rec.status = payload.status;
+      // /clear and /resume move a card to another session id.
+      const session = (payload.raw as { session_id?: unknown } | null)?.session_id;
+      if (!payload.agent && typeof session === "string") claudeLiveSessions.set(payload.cardId, session);
       mainWindow?.webContents.send("claude:hook", payload);
       nextSteps.onHook(payload);
       notifyClaudeStatus({
@@ -1101,6 +1110,36 @@ function stepWebZoom(current: number, dir: 1 | -1): number {
   return lower ?? WEB_ZOOM_LEVELS[0];
 }
 
+async function askWebCardPermission(origin: string, kinds: AskKind[]): Promise<boolean> {
+  if (!mainWindow) return false;
+  const ko = appSettings.locale === "ko";
+  const names: Record<AskKind, [string, string]> = {
+    camera: ["카메라", "camera"],
+    microphone: ["마이크", "microphone"],
+    geolocation: ["위치", "location"],
+    notifications: ["알림", "notifications"],
+    clipboard: ["클립보드 읽기", "clipboard reading"],
+    external: ["다른 앱 열기", "opening another app"],
+  };
+  const what = kinds.map((k) => names[k][ko ? 0 : 1]).join(", ");
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: "question",
+    buttons: ko ? ["거부", "허용"] : ["Deny", "Allow"],
+    defaultId: 0,
+    cancelId: 0,
+    message: ko ? `웹 카드에서 ${what} 권한을 요청합니다` : `A web card is asking for ${what}`,
+    detail: origin,
+  });
+  if (response !== 1) return false;
+  if (process.platform === "darwin") {
+    for (const k of kinds) {
+      if (k !== "camera" && k !== "microphone") continue;
+      if (!(await systemPreferences.askForMediaAccess(k))) return false;
+    }
+  }
+  return true;
+}
+
 function createWindow(): void {
   const icon = loadAppIcon();
   // Match renderer --chrome so the caption overlay blends with the titlebar.
@@ -1144,11 +1183,27 @@ function createWindow(): void {
           },
         };
       });
+      contents.on("context-menu", (_e, params) => {
+        const template = webCardMenuTemplate(contents, params, {
+          ko: appSettings.locale === "ko",
+          openInCard: (url) => {
+            mainWindow?.webContents.send("web:open-tab", { webContentsId: contents.id, url });
+          },
+          copyText: (text) => clipboard.writeText(text),
+        });
+        Menu.buildFromTemplate(template).popup({ window: mainWindow ?? undefined });
+      });
       // Page zoom keys while focus is inside a web card's page (Cmd/Ctrl + = - 0).
       contents.on("before-input-event", (event, input) => {
         if (input.type !== "keyDown") return;
-        // Browser history keys: Cmd+[ / Cmd+] (macOS), Alt+← / Alt+→ (Windows/Linux).
         const isMac = process.platform === "darwin";
+        // Developer tools for this page, not the app window (which the View menu targets).
+        if (isDevToolsKey(input, isMac)) {
+          event.preventDefault();
+          toggleDevTools(contents);
+          return;
+        }
+        // Browser history keys: Cmd+[ / Cmd+] (macOS), Alt+← / Alt+→ (Windows/Linux).
         const navBack = isMac
           ? input.meta && !input.alt && input.key === "["
           : input.alt && !input.control && input.key === "ArrowLeft";
@@ -1263,6 +1318,8 @@ function createWindow(): void {
     (_wc, permission) => permission === "media"
   );
 
+  guardWebCardPermissions(session.fromPartition("persist:drift-web"), askWebCardPermission);
+
   // A reload (dev HMR, Cmd+R in dev, crash) starts a fresh renderer that
   // restores cards by spawning new PTYs — it can't reattach to the old ones.
   // Kill them, or every reload leaves the previous Claude/shell running.
@@ -1274,6 +1331,8 @@ function createWindow(): void {
   mainWindow.webContents.on("render-process-gone", () => {
     disposeAllTabs();
   });
+
+  guardAppWindowNavigation(mainWindow.webContents, (url) => void shell.openExternal(url));
 
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
@@ -2535,6 +2594,20 @@ function registerIpc(): void {
   ipcMain.handle("claude:prompt-answer", (_e, id: string, answer: ClaudePromptAnswer) =>
     ensureClaudeHost().prompts.answer(id, answer)
   );
+  ipcMain.handle("claude:chat", (_e, cardId: string, sessionId: string, rev: string) =>
+    readClaudeChat(claudeLiveSessions.get(cardId) ?? sessionId, rev)
+  );
+  ipcMain.handle("claude:commands", (_e, cwd: string) => {
+    if (typeof cwd !== "string" || !path.isAbsolute(cwd) || !existsSync(cwd)) return [];
+    let list = claudeCommandCache.get(cwd);
+    if (!list) {
+      list = queryClaudeCliCommands(cwd);
+      claudeCommandCache.set(cwd, list);
+      // A failed lookup is asked again next time.
+      void list.then((found) => !found.length && claudeCommandCache.delete(cwd));
+    }
+    return list;
+  });
   ipcMain.handle("claude:prompt-dismiss", (_e, cardId: string) =>
     ensureClaudeHost().prompts.dismissCard(cardId)
   );
@@ -4061,13 +4134,6 @@ app.whenReady().then(async () => {
   });
   registerSubagentIpc(ipcMain, {
     listClaudeSessions: () => [...claudeSessions.values()],
-  });
-  const verifyIpc = registerVerifyIpc(ipcMain, { dataDir });
-  registerCodexReviewIpc(ipcMain, { reviewTarget: verifyIpc.reviewTarget });
-  registerRaceIpc(ipcMain, {
-    getWindow: () => mainWindow,
-    locale: () => (appSettings.locale === "ko" ? "ko" : "en"),
-    showMessageBox: (win, opts) => dialog.showMessageBox(win, opts),
   });
   registerAutomations();
   registerPotomonIpc(
