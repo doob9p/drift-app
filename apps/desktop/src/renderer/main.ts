@@ -4679,6 +4679,9 @@ inboxPane = mountInboxPane({
   show: () => setNav("inbox"),
   openExternal: (url) => void api.openExternal(url),
   focusCard: (id) => board.focusCard(id),
+  chatOpen: (id) => claudeChat.isOpen(id),
+  // The new line keeps what is typed next apart from the pasted brief.
+  insertChat: (id, text) => claudeChat.insert(id, `${text}\n`),
   readFile: (p) => api.readFile(p),
 });
 inboxPane.mountSettings(document.getElementById("settings-inbox")!);

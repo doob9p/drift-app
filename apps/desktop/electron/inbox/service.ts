@@ -680,7 +680,8 @@ export function createInboxService(opts: {
       ...e.parts.map((p) => `===== ${p.ch}: ${p.name} =====\n\n${p.text.trim()}`)].join("\n\n")
     : e.parts[0].text;
 
-  function deliver(id: string, cardId: string, run: boolean): { ok: true } | { error: string } {
+  /** intoChat: the card shows its chat, so the text goes back to be put in that box instead. */
+  function deliver(id: string, cardId: string, run: boolean, intoChat = false): { ok: true; text?: string } | { error: string } {
     const e = entries.find((x) => x.id === id);
     if (!e) return { error: "지시서를 찾지 못했습니다. 목록을 새로 고쳐 주세요" };
     const s = opts.listClaudeSessions().find((x) => x.cardId === cardId);
@@ -688,7 +689,8 @@ export function createInboxService(opts: {
     const top = prefs.prefix.trim().replaceAll("{채널}", e.chs.join(", "));
     const msg = top ? `${top}\n\n${entryText(e).trim()}` : entryText(e).trim();
     // 여러 줄을 한 덩어리로 넣으려고 붙여넣기(bracketed paste)로 보내고, Enter 는 따로 보낸다
-    if (!opts.writeToTab(s.tabId, `\x1b[200~${msg.replace(/\r?\n/g, "\r")}\x1b[201~`)) return { error: "세션 터미널에 쓸 수 없습니다" };
+    const inChat = intoChat && !run;
+    if (!inChat && !opts.writeToTab(s.tabId, `\x1b[200~${msg.replace(/\r?\n/g, "\r")}\x1b[201~`)) return { error: "세션 터미널에 쓸 수 없습니다" };
     if (run) setTimeout(() => opts.writeToTab(s.tabId, "\r"), 300);
     const done = e.parts.map((p) => ({ channel: p.ch, name: p.name, how: run ? "run" : "put" }));
     if (conn === "hidden") void brief(async (bs) => { for (const d of done) bs.emit("inbox:done", d); await new Promise((r) => setTimeout(r, 300)); });
@@ -700,7 +702,7 @@ export function createInboxService(opts: {
     for (const ch of e.chs) prefs.lastCwdByChannel[ch] = s.cwd;
     savePrefs();
     pushState();
-    return { ok: true };
+    return inChat ? { ok: true, text: msg } : { ok: true };
   }
 
   /** 아무 글이나 Claude 카드 입력칸에 (질문·답 탭의 "세션에 넣기") */
@@ -1040,7 +1042,7 @@ export function registerInboxIpc(ipcMain: Electron.IpcMain, svc: InboxService) {
   ipcMain.handle("inbox:reconnect", async () => { await svc.reconnect(); return svc.state(); });
   ipcMain.handle("inbox:mark-read", (_e, id: string) => svc.markRead(String(id)));
   ipcMain.handle("inbox:mark-all-read", () => svc.markAllRead());
-  ipcMain.handle("inbox:deliver", (_e, id: string, cardId: string, run: boolean) => svc.deliver(String(id), String(cardId), run === true));
+  ipcMain.handle("inbox:deliver", (_e, id: string, cardId: string, run: boolean, intoChat?: boolean) => svc.deliver(String(id), String(cardId), run === true, intoChat === true));
   ipcMain.handle("inbox:sessions", () => svc.sessions());
   ipcMain.handle("inbox:upload", (_e, req: any) => svc.upload(req ?? {}));
   ipcMain.handle("inbox:set-prefs", (_e, p: any) => svc.setPrefs(p ?? {}));

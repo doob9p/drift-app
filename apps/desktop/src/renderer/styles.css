@@ -14774,6 +14774,10 @@ button.git-session:hover {
   flex: 1;
   min-width: 0;
   resize: none;
+  /* Grows with what is in it, so a dropped brief can be read. */
+  field-sizing: content;
+  min-height: 3.6em;
+  max-height: 12rem;
   padding: 0.35rem 0.6rem;
   border: 0;
   outline: none;

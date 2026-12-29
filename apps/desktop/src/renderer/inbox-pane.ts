@@ -79,6 +79,9 @@ export function mountInboxPane(opts: {
   openExternal: (url: string) => void;
   /** 보드에서 그 카드로 옮겨 포커스 */
   focusCard: (cardId: string) => void;
+  /** The card shows its chat: text typed into its terminal would not be seen. */
+  chatOpen: (cardId: string) => boolean;
+  insertChat: (cardId: string, text: string) => void;
   readFile: (p: string) => Promise<{ kind: string; content?: string } | { error: string }>;
 }): InboxPane {
   const api = window.cursorTerm.inbox;
@@ -637,8 +640,11 @@ export function mountInboxPane(opts: {
     if (put && q && pick) put.onclick = async () => {
       const card = pick.value;
       const text = `[${q.to} 채널 답변 · ${q.by ?? "?"}] 질문: ${firstLine(q.question)}\n\n${q.answer ?? ""}`;
-      const r = await api.deliverText(card, text, false);
-      if ("error" in r) return showToast("세션에 넣지 못했습니다", "error", { detail: r.error });
+      if (opts.chatOpen(card)) opts.insertChat(card, text);
+      else {
+        const r = await api.deliverText(card, text, false);
+        if ("error" in r) return showToast("세션에 넣지 못했습니다", "error", { detail: r.error });
+      }
       showToast("답을 세션 입력칸에 넣었습니다", "ok");
       setOpen(false);
       opts.focusCard(card);
@@ -654,8 +660,9 @@ export function mountInboxPane(opts: {
   }
   async function deliverTo(entryId: string, card: string, run: boolean) {
     if (!sessions.some((s) => s.cardId === card)) sessions = await api.sessions();
-    const r = await api.deliver(entryId, card, run);
+    const r = await api.deliver(entryId, card, run, opts.chatOpen(card));
     if ("error" in r) return showToast("지시서를 넣지 못했습니다", "error", { detail: r.error });
+    if (r.text) opts.insertChat(card, r.text);
     const name = sessions.find((s) => s.cardId === card)?.title ?? "세션";
     showToast(`${name} 세션에 ${run ? "넣고 실행했습니다" : "넣었습니다"}`, "ok", { detail: "팀에 처리했다고 알렸습니다" });
     setOpen(false);
