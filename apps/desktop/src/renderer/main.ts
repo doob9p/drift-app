@@ -44,6 +44,7 @@ import { isSubagentHook } from "../shared/claude-subagents-core.js";
 import { createClaudePromptsUi, type ClaudePromptsUi } from "./claude-prompts-ui.js";
 import { createClaudeChatUi, type ClaudeChatUi } from "./claude-chat-ui.js";
 import { codexInputShown, codexTrustFolder } from "./codex-screen.js";
+import { claudeInputShown, claudeTrust } from "./claude-screen.js";
 import { geminiInputShown } from "./gemini-screen.js";
 import { agentCommands } from "./agent-commands.js";
 import { isPromptAnswerKey } from "../shared/claude-prompts-core.js";
@@ -76,6 +77,7 @@ import {
   type TerminalOverflowAction,
   type OpenInTarget,
 } from "./board-pane.js";
+import { SHEET_FILE_RE } from "./sheet-path.js";
 import {
   createProjectsRail,
   folderFor,
@@ -2782,7 +2784,7 @@ board = createBoardPane(els.boardStage, {
       filesFollowTabId = null;
       void syncFilesPanel();
     }
-    if (focus.kind === "artifact" || focus.kind === "pdf") {
+    if (focus.kind === "artifact" || focus.kind === "pdf" || focus.kind === "sheet") {
       void showFileCardInFiles(focus.cardId);
     }
     refreshStatusStrip();
@@ -2823,6 +2825,7 @@ board = createBoardPane(els.boardStage, {
       card.kind === "journal" ||
       card.kind === "web" ||
       card.kind === "pdf" ||
+      card.kind === "sheet" ||
       card.kind === "model3d"
     ) {
       board.setMinimized(cardId, !card.minimized);
@@ -2917,6 +2920,20 @@ board = createBoardPane(els.boardStage, {
   onDropPdfFiles(files, at) {
     absolutePathsFromFiles(files).forEach((path, i) => {
       board.addPdf({ path, x: at.x + i * 32, y: at.y + i * 32, activate: true });
+    });
+  },
+  async readSheet(path) {
+    const res = await api.readSheet(path);
+    return "error" in res ? res : { data: res.data };
+  },
+  onSheetOpenEditor(path) {
+    void editorPane.openLocal(path).then((result) => {
+      if (!result.ok && result.error === "too_large") void openLargeFileInPager("local", path);
+    });
+  },
+  onDropSheetFiles(files, at) {
+    absolutePathsFromFiles(files).forEach((path, i) => {
+      board.addSheet({ path, x: at.x + i * 32, y: at.y + i * 32, activate: true });
     });
   },
   onPdfAsk(pdfCardId, quote) {
@@ -6848,11 +6865,6 @@ function terminalScreen(term: Terminal): string {
   return screen;
 }
 
-/** Claude Code's input box is drawn and no menu or dialog is up over it. */
-function claudeInputShown(screen: string): boolean {
-  return /^\s*❯/m.test(screen) && !/Enter to confirm|Esc to cancel/.test(screen);
-}
-
 /**
  * Resolves true once a Claude card's prompt can take typing, false if it never
  * does (closed, CLI missing, a trust prompt left unanswered). Claude Code sends
@@ -7336,6 +7348,10 @@ const filesBrowser = createFilesBrowser({
       board.addPdf({ path: filePath });
       return;
     }
+    if (SHEET_FILE_RE.test(filePath)) {
+      board.addSheet({ path: filePath });
+      return;
+    }
     const result = await editorPane.openLocal(filePath);
     if (!result.ok && result.error === "too_large") {
       await openLargeFileInPager("local", filePath);
@@ -7557,6 +7573,18 @@ async function pinArtifact(opts: {
   }
   const fromSsh =
     !!opts.sourceTabId && state.tabs.get(opts.sourceTabId)?.kind === "ssh";
+  if (SHEET_FILE_RE.test(path) && !fromSsh) {
+    const src = opts.sourceCardId
+      ? board.findCard(opts.sourceCardId)
+      : opts.sourceTabId
+        ? ptyCardForTab(opts.sourceTabId)
+        : undefined;
+    board.addSheet({
+      path,
+      sourceCardId: src?.kind === "claude" ? src.id : undefined,
+    });
+    return;
+  }
   if (/\.pdf$/i.test(path) && !fromSsh) {
     const src = opts.sourceCardId
       ? board.findCard(opts.sourceCardId)
@@ -7758,7 +7786,7 @@ async function revealActiveEditorFile(): Promise<void> {
  */
 async function showFileCardInFiles(cardId: string): Promise<void> {
   const card = board.findCard(cardId);
-  if (!card || (card.kind !== "artifact" && card.kind !== "pdf")) return;
+  if (!card || (card.kind !== "artifact" && card.kind !== "pdf" && card.kind !== "sheet")) return;
   const source = card.kind === "artifact" ? card.sourceTabId : undefined;
   if (!filesFollowTabId && source && state.tabs.get(source) && ptyCardForTab(source)) {
     filesFollowTabId = source;
@@ -7981,6 +8009,21 @@ function handleClaudeHook(payload: ClaudeHookEvent): void {
   projectsRail?.scheduleRefresh();
 }
 api.onClaudeHook(handleClaudeHook);
+/** The "trust this folder?" screen a Claude or Codex card is showing, if any. */
+function trustQuestion(cardId: string): { tabId: string; folder: string; key: string } | null {
+  const card = board.findCard(cardId);
+  if (card?.kind !== "claude") return null;
+  const tab = state.tabs.get(card.tabId);
+  if (!tab) return null;
+  const screen = terminalScreen(tab.term);
+  if (!card.agent) {
+    const ask = claudeTrust(screen);
+    return ask && { tabId: card.tabId, ...ask };
+  }
+  const folder = card.agent === "codex" ? codexTrustFolder(screen) : null;
+  return folder ? { tabId: card.tabId, folder, key: "\r" } : null;
+}
+
 /** Chat view over a Claude card's terminal. */
 const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
   focusCard: (cardId) => {
@@ -8019,16 +8062,16 @@ const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
     const shown = agent === "codex" ? codexInputShown : agent === "gemini" ? geminiInputShown : claudeInputShown;
     return shown(terminalScreen(tab.term));
   },
-  trustFolder: (cardId) => {
-    const card = board.findCard(cardId);
-    const tab = card?.kind === "claude" && card.agent === "codex" ? state.tabs.get(card.tabId) : undefined;
-    return tab ? codexTrustFolder(terminalScreen(tab.term)) : null;
-  },
-  acceptTrust: (cardId) => {
-    const card = board.findCard(cardId);
-    const tab = card?.kind === "claude" && card.agent === "codex" ? state.tabs.get(card.tabId) : undefined;
-    // Read again: Enter must not land on whatever replaced the question.
-    if (card?.kind === "claude" && tab && codexTrustFolder(terminalScreen(tab.term))) void api.writeTerminal(card.tabId, "\r");
+  trustFolder: (cardId) => trustQuestion(cardId)?.folder ?? null,
+  acceptTrust: async (cardId) => {
+    // Read again before each key: Enter must not land on "No" or on whatever replaced the question.
+    for (let i = 0; i < 4; i++) {
+      const ask = trustQuestion(cardId);
+      if (!ask) return;
+      await api.writeTerminal(ask.tabId, ask.key);
+      if (ask.key === "\r") return;
+      await new Promise((resolve) => window.setTimeout(resolve, 200));
+    }
   },
   preview: async (file) => {
     const res = await api.readFile(file);

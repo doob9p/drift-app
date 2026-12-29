@@ -240,6 +240,23 @@ export type PdfCard = BoardCardBase & {
 };
 
 /**
+ * Spreadsheet (xlsx / xls / csv) opened on the board, read-only. Only the path,
+ * active sheet and zoom are persisted; the file is read again on restore.
+ */
+export type SheetCard = BoardCardBase & {
+  kind: "sheet";
+  path: string;
+  title: string;
+  /** Sheet the user was looking at; omitted = the first one. */
+  sheet?: string;
+  /** Zoom factor; omitted = 100%. */
+  zoom?: number;
+  /** Claude card this file was opened from (draws a soft link). */
+  sourceCardId?: string;
+  minimized?: boolean;
+};
+
+/**
  * 3D model card (three.js viewer). The model lives in userData/drift/models3d/<modelId>
  * (electron/model3d-engine.ts); only the id is persisted here.
  */
@@ -295,6 +312,7 @@ export type BoardCard =
   | JournalCard
   | WebCard
   | PdfCard
+  | SheetCard
   | Model3dCard;
 
 export type BoardCamera = {
@@ -318,6 +336,7 @@ export type BoardFocus = {
     | "journal"
     | "web"
     | "pdf"
+    | "sheet"
     | "model3d";
   cardId: string;
   tabId?: string;

@@ -58,6 +58,7 @@ import type {
   FlowInspectCard,
   JournalCard,
   PdfCard,
+  SheetCard,
   Model3dCard,
   PdfCardNote,
   PdfCardRef,
@@ -83,6 +84,8 @@ import {
   type PdfViewer,
 } from "./pdf-view.js";
 import { diffPdfs } from "./pdf-diff.js";
+import { mountSheetViewer, type SheetViewer } from "./sheet-view.js";
+import { SHEET_FILE_RE } from "./sheet-path.js";
 import { SUBAGENT_ROLE_PRESETS } from "../shared/subagent-core.js";
 
 /** Extensible overflow actions on each terminal card (⋯ menu). */
@@ -207,6 +210,12 @@ export type BoardPaneHandlers = {
   pathForFile?: (file: File) => string;
   /** OCR a rendered PDF page; null when OCR isn't available (non-macOS). */
   ocrPdfPage?: (path: string, page: number, png: string) => Promise<OcrLine[] | null>;
+  /** Spreadsheet bytes for a sheet card (main process reads the file). */
+  readSheet?: (path: string) => Promise<{ data: Uint8Array } | { error: string }>;
+  /** Open a CSV / TSV card's file in the text editor. */
+  onSheetOpenEditor?: (path: string) => void;
+  /** Spreadsheet files dropped on empty board space (world coords). */
+  onDropSheetFiles?: (files: File[], at: { x: number; y: number }) => void;
   /** PDF files dropped on empty board space (world coords). */
   onDropPdfFiles?: (files: File[], at: { x: number; y: number }) => void;
   /** Talk to Claude about this PDF: focus the linked Claude card or open one. quote = selected text. */
@@ -607,6 +616,14 @@ export type BoardPane = {
     y?: number;
     activate?: boolean;
   }) => PdfCard;
+  /** Open (or focus) a sheet card for a local spreadsheet file. */
+  addSheet: (input: {
+    path: string;
+    sourceCardId?: string;
+    x?: number;
+    y?: number;
+    activate?: boolean;
+  }) => SheetCard;
   /** Link a PDF card to a Claude card (soft link + pdf_view default). */
   linkPdf: (pdfCardId: string, claudeCardId: string) => void;
   /** Mark a Claude card as created by another Claude card (link line; spawn grows it out of the source). */
@@ -841,6 +858,8 @@ const PDF_W = 560;
 const MODEL3D_W = 560;
 const MODEL3D_H = 520;
 const PDF_H = 720;
+const SHEET_W = 720;
+const SHEET_H = 480;
 const WEB_W = 640;
 const WEB_H = 460;
 const CHIP_W = 200;
@@ -906,6 +925,8 @@ function cardScrollSurface(target: Element): HTMLElement | null {
   if (flowInspect instanceof HTMLElement) return flowInspect;
   const artifactBody = target.closest(".artifact-body");
   if (artifactBody instanceof HTMLElement) return artifactBody;
+  const sheetBody = target.closest(".sheet-body");
+  if (sheetBody instanceof HTMLElement) return sheetBody;
   const pdfBody = target.closest(".pdf-body, .pdf-side, .pdf-list");
   if (pdfBody instanceof HTMLElement) return pdfBody;
   const journalEdit =
@@ -1035,6 +1056,7 @@ function cardTitle(card: BoardCard): string {
     card.kind === "journal" ||
     card.kind === "web" ||
     card.kind === "pdf" ||
+    card.kind === "sheet" ||
     card.kind === "model3d"
   ) {
     return card.title;
@@ -1050,6 +1072,7 @@ function cardSize(card: BoardCard): { w: number; h: number } {
     (card.kind === "journal" && card.minimized) ||
     (card.kind === "web" && card.minimized) ||
     (card.kind === "pdf" && card.minimized) ||
+    (card.kind === "sheet" && card.minimized) ||
     (card.kind === "model3d" && card.minimized)
   ) {
     return { w: CHIP_W, h: CHIP_H };
@@ -1064,6 +1087,7 @@ function isMinimizedCard(card: BoardCard): boolean {
     (card.kind === "journal" && Boolean(card.minimized)) ||
     (card.kind === "web" && Boolean(card.minimized)) ||
     (card.kind === "pdf" && Boolean(card.minimized)) ||
+    (card.kind === "sheet" && Boolean(card.minimized)) ||
     (card.kind === "model3d" && Boolean(card.minimized))
   );
 }
@@ -1126,6 +1150,7 @@ export function createBoardPane(
       shared?: PdfSelection;
     }
   >();
+  const sheetViewers = new Map<string, SheetViewer>();
   /** PDF card id → card-level actions for Claude's pdf_* tools. */
   const pdfCardHooks = new Map<
     string,
@@ -2262,7 +2287,7 @@ export function createBoardPane(
     }
     // PDF card linked to a Claude card.
     for (const pdf of cards) {
-      if ((pdf.kind !== "pdf" && pdf.kind !== "model3d") || pdf.minimized || !pdf.sourceCardId) continue;
+      if ((pdf.kind !== "pdf" && pdf.kind !== "sheet" && pdf.kind !== "model3d") || pdf.minimized || !pdf.sourceCardId) continue;
       const source = cards.find((c) => c.id === pdf.sourceCardId);
       if (!source || source.id === pdf.id) continue;
       if (
@@ -2842,7 +2867,7 @@ export function createBoardPane(
       }
       for (const card of cards) {
         if (
-          (card.kind === "artifact" || card.kind === "web" || card.kind === "pdf" || card.kind === "model3d") &&
+          (card.kind === "artifact" || card.kind === "web" || card.kind === "pdf" || card.kind === "sheet" || card.kind === "model3d") &&
           card.sourceCardId &&
           ids.has(card.sourceCardId)
         ) {
@@ -2935,8 +2960,8 @@ export function createBoardPane(
         });
         const units = ptys.map((pty) => unitLayout(pty));
         const extras = cards.filter(
-          (c): c is ArtifactCard | WebCard | PdfCard | Model3dCard =>
-            (c.kind === "artifact" || c.kind === "web" || c.kind === "pdf" || c.kind === "model3d") &&
+          (c): c is ArtifactCard | WebCard | PdfCard | SheetCard | Model3dCard =>
+            (c.kind === "artifact" || c.kind === "web" || c.kind === "pdf" || c.kind === "sheet" || c.kind === "model3d") &&
             !!c.sourceCardId &&
             find(c.id) === root
         );
@@ -2989,7 +3014,7 @@ export function createBoardPane(
         const anchorIdx = Math.max(
           0,
           group.findIndex(
-            (c) => c.kind !== "artifact" && c.kind !== "web" && c.kind !== "pdf" && c.kind !== "model3d"
+            (c) => c.kind !== "artifact" && c.kind !== "web" && c.kind !== "pdf" && c.kind !== "sheet" && c.kind !== "model3d"
           )
         );
         const anchor = group[anchorIdx]!;
@@ -3155,7 +3180,7 @@ export function createBoardPane(
     // Skip DOM reparent while clicking inside a memo editor — moving the card
     // node clears the caret / selection mid-edit.
     // PDF too: reparenting resets the scroller's scrollTop (page jumps back).
-    if (opts?.skipDomMove || card.kind === "web" || card.kind === "pdf") return;
+    if (opts?.skipDomMove || card.kind === "web" || card.kind === "pdf" || card.kind === "sheet") return;
     // Defer reparent — synchronous surface.append during pointerdown cancels
     // the following click, so mode/model chrome chips appear dead.
     if (el && el.parentElement === surface && surface.lastElementChild !== el) {
@@ -3215,6 +3240,8 @@ export function createBoardPane(
       setFocus({ kind: "web", cardId: card.id });
     } else if (card.kind === "pdf") {
       setFocus({ kind: "pdf", cardId: card.id });
+    } else if (card.kind === "sheet") {
+      setFocus({ kind: "sheet", cardId: card.id });
     } else if (card.kind === "model3d") {
       setFocus({ kind: "model3d", cardId: card.id });
     } else if (card.kind === "flowInspect") {
@@ -3318,6 +3345,8 @@ export function createBoardPane(
       setFocus({ kind: "web", cardId: best.id });
     } else if (best.kind === "pdf") {
       setFocus({ kind: "pdf", cardId: best.id });
+    } else if (best.kind === "sheet") {
+      setFocus({ kind: "sheet", cardId: best.id });
     } else if (best.kind === "model3d") {
       setFocus({ kind: "model3d", cardId: best.id });
     } else {
@@ -3351,6 +3380,7 @@ export function createBoardPane(
       card.kind === "journal" ||
       card.kind === "web" ||
       card.kind === "pdf" ||
+      card.kind === "sheet" ||
       card.kind === "model3d"
     ) {
       const minBtn = el.querySelector(
@@ -3460,6 +3490,8 @@ export function createBoardPane(
         setFocus({ kind: "web", cardId: card.id });
       } else if (card.kind === "pdf") {
         setFocus({ kind: "pdf", cardId: card.id });
+      } else if (card.kind === "sheet") {
+        setFocus({ kind: "sheet", cardId: card.id });
       } else if (card.kind === "model3d") {
         setFocus({ kind: "model3d", cardId: card.id });
       } else if (card.kind === "flowInspect") {
@@ -3569,6 +3601,7 @@ export function createBoardPane(
     if (card.kind === "journal") return { minW: 300, minH: 260 };
     if (card.kind === "web") return { minW: 320, minH: 220 };
     if (card.kind === "pdf") return { minW: 300, minH: 260 };
+    if (card.kind === "sheet") return { minW: 300, minH: 220 };
     if (card.kind === "model3d") return { minW: 300, minH: 260 };
     return { minW: 280, minH: 200 };
   }
@@ -6465,6 +6498,149 @@ export function createBoardPane(
     return card;
   }
 
+  /** Open a sheet card for path, or focus the existing card for the same file. */
+  function openSheetCard(input: {
+    path: string;
+    sourceCardId?: string;
+    x?: number;
+    y?: number;
+    activate?: boolean;
+  }): SheetCard {
+    const key = normalizeArtifactPath(input.path);
+    const existing = cards.find(
+      (c): c is SheetCard => c.kind === "sheet" && normalizeArtifactPath(c.path) === key
+    );
+    if (existing) {
+      if (existing.minimized) {
+        existing.minimized = false;
+        layoutCard(existing);
+      }
+      if (input.sourceCardId && !existing.sourceCardId) {
+        existing.sourceCardId = input.sourceCardId;
+        updateLinks();
+      }
+      // Opening the file again shows what is on disk now.
+      void sheetViewers.get(existing.id)?.load();
+      bringToFront(existing.id);
+      if (input.activate !== false) {
+        setFocus({ kind: "sheet", cardId: existing.id });
+        ensureCardVisible(existing);
+      }
+      schedulePersist();
+      return existing;
+    }
+    const origin = cascadeOrigin(SHEET_W, SHEET_H);
+    const card: SheetCard = {
+      id: uid("sheet"),
+      kind: "sheet",
+      path: input.path,
+      title: basenamePath(input.path),
+      sourceCardId: input.sourceCardId,
+      x: input.x ?? origin.x,
+      y: input.y ?? origin.y,
+      w: SHEET_W,
+      h: SHEET_H,
+      z: nextZ(),
+    };
+    clampCardInWorld(card);
+    cards = [...cards, card];
+    mountCard(card);
+    playSpawn(card);
+    if (input.activate !== false) {
+      setFocus({ kind: "sheet", cardId: card.id });
+      ensureCardVisible(card);
+    }
+    syncEmpty();
+    updateLinks();
+    schedulePersist();
+    return card;
+  }
+
+  function buildSheetCard(card: SheetCard): HTMLElement {
+    const el = document.createElement("article");
+    el.className = "board-card board-card-sheet";
+    el.tabIndex = -1;
+    el.dataset.cardId = card.id;
+    const editable = /\.(csv|tsv)$/i.test(card.path);
+    el.innerHTML = `
+      <header class="board-card-head">
+        <span class="board-card-ico" aria-hidden="true">${icons.table(13)}</span>
+        <span class="board-card-title"></span>
+        <div class="board-card-actions">
+          <button type="button" class="icon ghost sheet-zoom-out" title="${t("board.pdf.zoomOut")}" aria-label="${t("board.pdf.zoomOut")}">${icons.minus(12)}</button>
+          <button type="button" class="ghost sheet-zoom-level" title="100%" aria-label="100%"></button>
+          <button type="button" class="icon ghost sheet-zoom-in" title="${t("board.pdf.zoomIn")}" aria-label="${t("board.pdf.zoomIn")}">${icons.plus(12)}</button>
+          <button type="button" class="icon ghost board-card-refresh" title="${t("board.artifactRefresh")}" aria-label="${t("board.artifactRefresh")}">${icons.refresh(12)}</button>
+          ${editable ? `<button type="button" class="icon ghost board-card-open-editor" title="${t("board.artifactOpenEditor")}" aria-label="${t("board.artifactOpenEditor")}">${icons.pencil(12)}</button>` : ""}
+          <button type="button" class="icon ghost board-card-min" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
+          <button type="button" class="icon ghost board-card-close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
+        </div>
+      </header>
+      <div class="board-card-body sheet-body"></div>
+      <div class="sheet-tabs" hidden></div>
+      ${CARD_RESIZE_EDGES_HTML}
+    `;
+    const titleEl = el.querySelector(".board-card-title") as HTMLElement;
+    titleEl.textContent = card.title;
+    titleEl.title = card.path;
+    const zoomLevel = el.querySelector(".sheet-zoom-level") as HTMLButtonElement;
+    const showZoom = (zoom: number): void => {
+      zoomLevel.textContent = `${Math.round(zoom * 100)}%`;
+    };
+    const viewer = mountSheetViewer(
+      el.querySelector(".sheet-body") as HTMLElement,
+      el.querySelector(".sheet-tabs") as HTMLElement,
+      {
+        path: card.path,
+        sheet: card.sheet,
+        zoom: card.zoom,
+        read: (path) =>
+          handlers.readSheet?.(path) ?? Promise.resolve({ error: "unavailable" }),
+        onSheet: (name) => {
+          card.sheet = name;
+          schedulePersist();
+        },
+        onZoom: (zoom) => {
+          card.zoom = zoom === 1 ? undefined : zoom;
+          showZoom(zoom);
+          schedulePersist();
+        },
+        text: {
+          loading: t("board.artifactLoading"),
+          empty: t("board.sheet.empty"),
+          error: (code) =>
+            code === "too_large"
+              ? t("board.sheet.tooLarge")
+              : code === "not_found"
+                ? t("board.sheet.notFound")
+                : t("board.sheet.failed", { error: code }),
+          truncated: (rows, cols) =>
+            t("board.sheet.truncated", { rows: String(rows), cols: String(cols) }),
+        },
+      }
+    );
+    sheetViewers.set(card.id, viewer);
+    showZoom(viewer.getZoom());
+    void viewer.load();
+
+    const onClick = (selector: string, run: () => void): void => {
+      el.querySelector(selector)?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        run();
+      });
+    };
+    onClick(".sheet-zoom-out", () => viewer.setZoom(viewer.getZoom() / 1.15));
+    onClick(".sheet-zoom-in", () => viewer.setZoom(viewer.getZoom() * 1.15));
+    onClick(".sheet-zoom-level", () => viewer.setZoom(1));
+    onClick(".board-card-refresh", () => void viewer.load());
+    onClick(".board-card-open-editor", () => handlers.onSheetOpenEditor?.(card.path));
+    onClick(".board-card-min", () => handlers.onToggleMinimize(card.id));
+    onClick(".board-card-close", () => handlers.onCloseCard(card.id));
+    wireDrag(el, card.id);
+    wireResize(el, card.id);
+    return el;
+  }
+
   function openModel3dCard(input: { title: string; sourceCardId?: string; modelId?: string }): Model3dCard {
     // Beside the Claude card that asked for it, else beside the newest 3D card, so cards never stack.
     const anchor =
@@ -7944,6 +8120,8 @@ export function createBoardPane(
                   ? buildWebCard(card)
                   : card.kind === "pdf"
                     ? buildPdfCard(card)
+                    : card.kind === "sheet"
+                      ? buildSheetCard(card)
                     : card.kind === "model3d"
                       ? buildModel3dCard(card)
                       : buildFlowCard(card);
@@ -7986,6 +8164,7 @@ export function createBoardPane(
     model3dBodies.delete(cardId);
     pdfViewers.get(cardId)?.viewer.destroy();
     pdfViewers.delete(cardId);
+    sheetViewers.delete(cardId);
     pdfZoomHooks.delete(cardId);
     pdfCardHooks.delete(cardId);
     pdfQuoteSenders.delete(cardId);
@@ -8320,6 +8499,18 @@ export function createBoardPane(
           pdfZoomHooks.get(focus!.cardId)?.(Math.exp(-d * k));
           return;
         }
+        const sheetViewer =
+          focus?.kind === "sheet" &&
+          e.target instanceof Element &&
+          cardEls.get(focus.cardId)?.contains(e.target.closest(".sheet-body"))
+            ? sheetViewers.get(focus.cardId)
+            : undefined;
+        if (sheetViewer) {
+          const d = wheelDeltaY(e);
+          const k = Math.abs(d) < 12 ? 0.014 : 0.0032;
+          sheetViewer.setZoom(sheetViewer.getZoom() * Math.exp(-d * k));
+          return;
+        }
         if (viewLocked) return;
         const dy = wheelDeltaY(e);
         // Trackpad pinch sends tiny deltas; mouse notches are ~100.
@@ -8575,17 +8766,19 @@ export function createBoardPane(
     });
   });
 
-  // PDF files from Finder dropped on empty board space → PDF cards.
-  const isPdfFileDrag = (dt: DataTransfer | null): boolean =>
+  // PDF / spreadsheet files from Finder dropped on empty board space → cards.
+  const isCardFileDrag = (dt: DataTransfer | null): boolean =>
     !!dt &&
     [...dt.types].includes("Files") &&
     [...dt.items].some(
-      (it) => it.kind === "file" && (it.type === "application/pdf" || it.type === "")
+      (it) =>
+        it.kind === "file" &&
+        (it.type === "" || /pdf|spreadsheet|ms-excel|csv|tab-separated/i.test(it.type))
     );
   const overCard = (target: EventTarget | null): boolean =>
     target instanceof Element && Boolean(target.closest(".board-card"));
   viewport.addEventListener("dragover", (e) => {
-    if (isHandoffDrag(e.dataTransfer) || !isPdfFileDrag(e.dataTransfer)) return;
+    if (isHandoffDrag(e.dataTransfer) || !isCardFileDrag(e.dataTransfer)) return;
     if (overCard(e.target)) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
@@ -8595,13 +8788,16 @@ export function createBoardPane(
     if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
     // Never let a file dropped on the board navigate the window.
     e.preventDefault();
-    const files = [...e.dataTransfer.files].filter((f) => /\.pdf$/i.test(f.name));
-    if (!files.length) return;
+    const files = [...e.dataTransfer.files];
+    const pdfs = files.filter((f) => /\.pdf$/i.test(f.name));
+    const sheets = files.filter((f) => SHEET_FILE_RE.test(f.name));
     const rect = viewport.getBoundingClientRect();
-    handlers.onDropPdfFiles?.(files, {
+    const at = {
       x: (e.clientX - rect.left - camera.x) / camera.zoom,
       y: (e.clientY - rect.top - camera.y) / camera.zoom,
-    });
+    };
+    if (pdfs.length) handlers.onDropPdfFiles?.(pdfs, at);
+    if (sheets.length) handlers.onDropSheetFiles?.(sheets, at);
   });
 
   window.addEventListener("keyup", (e) => {
@@ -9245,6 +9441,9 @@ export function createBoardPane(
     },
     addPdf(input) {
       return openPdfCard(input);
+    },
+    addSheet(input) {
+      return openSheetCard(input);
     },
     linkPdf(pdfCardId, claudeCardId) {
       const pdf = cards.find((c): c is PdfCard => c.kind === "pdf" && c.id === pdfCardId);
@@ -9914,6 +10113,16 @@ export function createBoardPane(
           cards.push(card);
           continue;
         }
+        if (raw.kind === "sheet") {
+          if (!raw.path?.trim()) continue;
+          cards.push({
+            ...raw,
+            title: raw.title || basenamePath(raw.path),
+            minimized: Boolean(raw.minimized),
+            z: nextZ(),
+          });
+          continue;
+        }
         if (raw.kind === "journal") {
           if (!raw.noteId?.trim()) continue;
           const card: JournalCard = {
@@ -9961,7 +10170,7 @@ export function createBoardPane(
           mountCard(card);
         } else if (card.kind === "journal") {
           mountCard(card);
-        } else if (card.kind === "web" || card.kind === "pdf" || card.kind === "model3d") {
+        } else if (card.kind === "web" || card.kind === "pdf" || card.kind === "sheet" || card.kind === "model3d") {
           mountCard(card);
         }
       }
@@ -10094,6 +10303,7 @@ export function createBoardPane(
         card.kind === "journal" ||
         card.kind === "web" ||
         card.kind === "pdf" ||
+        card.kind === "sheet" ||
         card.kind === "model3d"
       ) {
         card.minimized = minimized;
@@ -10226,6 +10436,8 @@ export function createBoardPane(
           setFocus({ kind: "web", cardId: next.id });
         } else if (next.kind === "pdf") {
           setFocus({ kind: "pdf", cardId: next.id });
+        } else if (next.kind === "sheet") {
+          setFocus({ kind: "sheet", cardId: next.id });
         } else if (next.kind === "model3d") {
           setFocus({ kind: "model3d", cardId: next.id });
         } else {

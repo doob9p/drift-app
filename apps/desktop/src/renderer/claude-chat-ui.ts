@@ -208,7 +208,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     trust.append(
       make("strong", "", t("chat.view.trustTitle")),
       make("code", "claude-chat-trust-path"),
-      make("p", "", t("chat.view.trustBody")),
+      make("p", ""),
       choices
     );
     const row = make("div", "claude-chat-compose");
@@ -653,7 +653,10 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const trust = panel.querySelector<HTMLElement>(".claude-chat-trust")!;
     const folder = ready ? null : deps.trustFolder(id);
     trust.classList.toggle("is-hidden", !folder);
-    if (folder) trust.querySelector(".claude-chat-trust-path")!.textContent = folder;
+    if (folder) {
+      trust.querySelector(".claude-chat-trust-path")!.textContent = folder;
+      trust.querySelector("p")!.textContent = t(cardEl(id)?.dataset.agent === "codex" ? "chat.view.trustBody" : "chat.view.trustBodyClaude");
+    }
     else trust.querySelector<HTMLButtonElement>(".claude-chat-trust-accept")!.disabled = false;
     if (folder) notice.classList.add("is-hidden");
     else if ((waiting && !prompt) || deps.unreadable(id) || (v.stuckAt && Date.now() - v.stuckAt > STUCK_MS)) {

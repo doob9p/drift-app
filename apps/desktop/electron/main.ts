@@ -2069,6 +2069,29 @@ async function readLocalPdf(
   }
 }
 
+/** Parsed in the renderer, so keep it small enough not to freeze the board. */
+const SHEET_MAX_BYTES = 20 * 1024 * 1024;
+
+async function readLocalSheet(
+  filePath?: string
+): Promise<{ path: string; data: Uint8Array } | { error: string }> {
+  const raw = (filePath || "").trim();
+  if (!raw) return { error: "No path" };
+  const target = path.resolve(raw);
+  if (!/\.(xlsx|xlsm|xls|csv|tsv)$/i.test(target)) return { error: "Not a spreadsheet" };
+  try {
+    const st = await stat(target);
+    if (!st.isFile()) return { error: "Not a file" };
+    if (st.size > SHEET_MAX_BYTES) return { error: "too_large" };
+    const buf = await readFile(target);
+    return { path: target, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") return { error: "not_found" };
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 async function readLocalTextFile(
   filePath?: string
 ): Promise<EditorReadResult> {
@@ -3651,6 +3674,10 @@ function registerIpc(): void {
 
   ipcMain.handle("fs:read-pdf", async (_e, filePath?: string) => {
     return readLocalPdf(filePath);
+  });
+
+  ipcMain.handle("fs:read-sheet", async (_e, filePath?: string) => {
+    return readLocalSheet(filePath);
   });
 
   // 3D card: model bytes, versions, export (electron/model3d-*.ts).

@@ -12186,6 +12186,104 @@ button.git-session:hover {
   text-align: center;
 }
 
+/* ── Sheet card (xlsx / csv) ───────────────────────────────────── */
+.board-card-sheet {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.board-card-sheet > .sheet-body.board-card-body {
+  flex: 1;
+  min-height: 0;
+  display: block;
+  position: relative;
+  overflow: auto;
+  padding: 0;
+  background: var(--panel);
+}
+.board-card-sheet .sheet-table {
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.75rem;
+  color: var(--text);
+  user-select: text;
+}
+.board-card-sheet .sheet-table :is(th, td) {
+  box-sizing: border-box;
+  height: 22px;
+  padding: 2px 6px;
+  border-right: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line-strong);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+  vertical-align: middle;
+}
+.board-card-sheet .sheet-table td.is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.board-card-sheet .sheet-table th {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-weight: 500;
+  text-align: center;
+}
+.board-card-sheet .sheet-table thead th {
+  top: 0;
+  left: auto;
+  z-index: 2;
+}
+.board-card-sheet .sheet-table thead th:first-child {
+  left: 0;
+  z-index: 3;
+}
+.board-card-sheet .sheet-status {
+  margin: 0;
+  padding: 0.8rem;
+  color: var(--text-2);
+  font-size: 0.78rem;
+}
+.board-card-sheet .sheet-status.is-error {
+  color: var(--danger, #e5534b);
+}
+.board-card-sheet .sheet-tabs {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 4px 6px;
+  overflow-x: auto;
+  border-top: 1px solid var(--line-strong);
+}
+.board-card-sheet .sheet-tabs[hidden] {
+  display: none;
+}
+.board-card-sheet .sheet-tab {
+  flex: none;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 0.72rem;
+}
+.board-card-sheet .sheet-tab.is-active {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text);
+}
+.board-card-sheet .sheet-zoom-level {
+  min-width: 3.2em;
+  font-size: 0.7rem;
+}
+.board-card-sheet.is-minimized :is(.sheet-body, .sheet-tabs, .sheet-zoom-out, .sheet-zoom-level, .sheet-zoom-in, .board-card-refresh, .board-card-open-editor) {
+  display: none !important;
+}
+
 /* ── PDF card (pdf.js) ─────────────────────────────────────────── */
 .board-card-pdf {
   display: flex;
