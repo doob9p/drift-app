@@ -403,10 +403,11 @@ function setShowHidden(on: boolean): void {
   for (const fn of showHiddenListeners) fn();
 }
 
+// VS Code·Cursor 의 files.exclude 기본값과 같다. 그 밖의 점 파일(.gitignore, .env 등)은 항상 보인다.
+const HIDDEN_NAMES = new Set([".git", ".svn", ".hg", ".DS_Store", "Thumbs.db"]);
+
 function isHiddenName(name: string): boolean {
-  // .env 계열은 개발자가 자주 여는 파일이라 숨김 토글과 무관하게 항상 보인다.
-  if (name === ".env" || name.startsWith(".env.")) return false;
-  return name.startsWith(".");
+  return HIDDEN_NAMES.has(name);
 }
 
 function createPane(
