@@ -494,6 +494,54 @@ function ensureClaudeHost(): ClaudeHost {
   return claudeHost;
 }
 
+/** The CLI is gone and sent no hook: its turn is over, and not well. */
+function endLostTurn(cardId: string): void {
+  const rec = claudeSessions.get(cardId);
+  if (!rec || (rec.status !== "running" && rec.status !== "waiting")) return;
+  const prev = rec.status;
+  rec.status = "error";
+  claudeHost?.noteStatus(cardId, "error");
+  mainWindow?.webContents.send("claude:hook", {
+    cardId,
+    event: "ProcessExit",
+    status: "error",
+    ...(rec.agent ? { agent: rec.agent } : {}),
+  });
+  notifyClaudeStatus({
+    win: mainWindow,
+    locale: appSettings.locale,
+    cardId,
+    title: rec.title,
+    prev,
+    status: "error",
+  });
+}
+
+/**
+ * A killed `claude` leaves its card's shell running, so no PTY exit follows.
+ * The shell that runs it names the card's settings file for exactly as long as
+ * the CLI lives. Not on Windows: -NoExit keeps the command line.
+ */
+const lostClaude = new Set<string>();
+function watchClaudeProcesses(): void {
+  if (process.platform === "win32") return;
+  setInterval(() => {
+    for (const [cardId, rec] of claudeSessions) {
+      if (rec.agent || (rec.status !== "running" && rec.status !== "waiting")) {
+        lostClaude.delete(cardId);
+        continue;
+      }
+      execFile("pgrep", ["-f", `claude-hooks/${cardId}.json`], { timeout: 2000 }, (err) => {
+        // Exit 1 is "no match"; anything else says nothing about the CLI.
+        if (err?.code !== 1) lostClaude.delete(cardId);
+        // Twice in a row, so a SessionEnd still on its way gets there first.
+        else if (lostClaude.delete(cardId)) endLostTurn(cardId);
+        else lostClaude.add(cardId);
+      });
+    }
+  }, 5000);
+}
+
 function unregisterClaudeByTab(tabId: string): void {
   const cardId = claudeTabToCard.get(tabId);
   if (!cardId) return;
@@ -1493,6 +1541,8 @@ function attachBackend(tabId: string, backend: Backend): void {
     flushOut();
   };
   const unsubExit = backend.onExit(({ exitCode, signal }) => {
+    const exited = claudeTabToCard.get(tabId);
+    if (exited) endLostTurn(exited);
     const msg =
       `\r\n\x1b[90m[session ended: exit ${exitCode}` +
       (signal != null ? `, signal ${signal}` : "") +
@@ -2595,8 +2645,8 @@ function registerIpc(): void {
   ipcMain.handle("claude:prompt-answer", (_e, id: string, answer: ClaudePromptAnswer) =>
     ensureClaudeHost().prompts.answer(id, answer)
   );
-  ipcMain.handle("claude:chat", (_e, cardId: string, sessionId: string, rev: string, agent?: "codex" | "gemini") =>
-    readClaudeChat(claudeLiveSessions.get(cardId) ?? sessionId, rev, agent, cardId)
+  ipcMain.handle("claude:chat", (_e, cardId: string, sessionId: string, rev: string, agent?: "codex" | "gemini", pages?: number) =>
+    readClaudeChat(claudeLiveSessions.get(cardId) ?? sessionId, rev, agent, cardId, pages)
   );
   ipcMain.handle("claude:commands", (_e, cwd: string) => {
     if (typeof cwd !== "string" || !path.isAbsolute(cwd) || !existsSync(cwd)) return [];
@@ -2637,6 +2687,7 @@ function registerIpc(): void {
         cardId: string;
         title?: string;
         status?: ClaudeAgentStatus;
+        local?: boolean;
       }
     ) => {
       const rec = claudeSessions.get(payload.cardId);
@@ -2644,7 +2695,10 @@ function registerIpc(): void {
       if (typeof payload.title === "string" && payload.title.trim()) {
         rec.title = payload.title.trim();
       }
-      if (payload.status) rec.status = payload.status;
+      if (payload.status) {
+        rec.status = payload.status;
+        if (payload.local) claudeHost?.noteStatus(payload.cardId, payload.status);
+      }
       return { ok: true as const };
     }
   );
@@ -4154,6 +4208,7 @@ app.whenReady().then(async () => {
   }
   buildApplicationMenu();
   createWindow();
+  watchClaudeProcesses();
   initAutoUpdater(() => mainWindow);
   void maybeRunScheduledJournalBackup();
   void watchJournal(() => {

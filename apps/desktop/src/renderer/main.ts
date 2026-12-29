@@ -7874,6 +7874,9 @@ let claudeSubagents: ClaudeSubagentsUi | undefined;
 /** Claude's questions and approvals as buttons on the card. */
 let claudePrompts: ClaudePromptsUi | undefined;
 
+/** When each card last started working: older interruptions in its transcript are past turns. */
+const runningSince = new Map<string, number>();
+
 function handleClaudeHook(payload: ClaudeHookEvent): void {
   // Guessed from terminal output (no hook yet): update the badge only — no
   // alerts, since a quiet CLI may just be asking for approval.
@@ -7900,6 +7903,9 @@ function handleClaudeHook(payload: ClaudeHookEvent): void {
     else clearAgentStall(payload.cardId);
   }
   const prevCard = board.findCard(payload.cardId);
+  if (payload.status === "running" && !(prevCard?.kind === "claude" && prevCard.agentStatus === "running")) {
+    runningSince.set(payload.cardId, Date.now());
+  }
   const prevStatus = prevCard?.kind === "claude" ? prevCard.agentStatus : undefined;
   board.setClaudeAgentStatus(payload.cardId, payload.status);
   // Codex / Gemini: keep the CLI's session id so a restart resumes it.
@@ -7966,16 +7972,18 @@ function handleClaudeHook(payload: ClaudeHookEvent): void {
   void api.updateClaudeSession({
     cardId: payload.cardId,
     status: payload.status,
+    // Decided here, not by a hook: the hook server has to learn of it.
+    local: fromActivity,
   });
   projectsRail?.scheduleRefresh();
 }
 api.onClaudeHook(handleClaudeHook);
 /** Chat view over a Claude card's terminal. */
 const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
-  read: (cardId, rev) => {
+  read: (cardId, rev, pages) => {
     const card = board.findCard(cardId);
     return card?.kind === "claude"
-      ? api.readClaudeChat(cardId, card.sessionId, rev, card.agent)
+      ? api.readClaudeChat(cardId, card.sessionId, rev, card.agent, pages)
       : Promise.resolve(null);
   },
   status: (cardId) => {
@@ -7984,6 +7992,14 @@ const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
     // Without hooks, "waiting" only means the output went quiet (the turn is over).
     const quiet = card.agent && card.agentStatus === "waiting" && !agentActivity.isHooked(cardId);
     return quiet ? "done" : card.agentStatus;
+  },
+  turnEnded: (cardId, ended) => {
+    const card = board.findCard(cardId);
+    const since = runningSince.get(cardId);
+    // Codex / Gemini report their own ends.
+    if (card?.kind !== "claude" || card.agent || !since || Date.parse(ended.at) < since) return;
+    const status = ended.kind === "error" ? "error" : "idle";
+    handleClaudeHook({ cardId, event: "activity", status });
   },
   unreadable: (cardId) => {
     const card = board.findCard(cardId);
@@ -8023,8 +8039,9 @@ const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
     const card = board.findCard(cardId);
     if (card?.kind !== "claude") return;
     void api.writeTerminal(card.tabId, "\x1b");
-    // Codex / Gemini send no hook for a cancelled turn: it would stay "running".
-    if (card.agent) handleClaudeHook({ cardId, event: "activity", status: "idle", agent: card.agent });
+    // No CLI sends a hook for a cancelled turn: it would stay "running". A turn
+    // that did not stop says so with its next hook.
+    handleClaudeHook({ cardId, event: "activity", status: "idle", agent: card.agent });
   },
   commands: async (cardId) => {
     const card = board.findCard(cardId);

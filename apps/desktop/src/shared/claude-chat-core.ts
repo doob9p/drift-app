@@ -8,16 +8,25 @@ export type ChatTodo = { id: string; text: string; status: "pending" | "in_progr
 
 export type ChatItem = { id: string; at?: string } & (
   | { kind: "user"; text: string; images?: string[] }
-  | { kind: "assistant"; text: string }
-  | { kind: "tool"; name: string; summary: string; done: boolean; description?: string; diff?: ChatDiff }
+  /** `error`: the CLI's own notice that an API error ended the turn. */
+  | { kind: "assistant"; text: string; error?: boolean }
+  | { kind: "tool"; name: string; summary: string; done: boolean; description?: string; diff?: ChatDiff; error?: string }
   | { kind: "interrupted" }
 );
 
-export type ChatSnapshot = { rev: string; items: ChatItem[]; todos: ChatTodo[] };
+/** The transcript says the last turn was cut off. */
+export type TurnEnd = { kind: "interrupted" | "error"; at: string };
+
+/** `more`: older messages were left out. */
+export type ChatSnapshot = { rev: string; items: ChatItem[]; todos: ChatTodo[]; more?: boolean; ended?: TurnEnd };
 
 export const MAX_DIFF_LINES = 80;
 
-const MAX_ITEMS = 200;
+export const MAX_ITEMS = 200;
+const ERROR_LINES = 8;
+const ERROR_CHARS = 800;
+/** The CLI reports these as errors, but it is the user who stopped the tool. */
+const DECLINED = /^(The user doesn't want|\[Tool call interrupted|\[Request interrupted)/;
 
 type Block = {
   type?: string;
@@ -26,6 +35,8 @@ type Block = {
   input?: Record<string, unknown>;
   id?: string;
   tool_use_id?: string;
+  content?: unknown;
+  is_error?: boolean;
 };
 
 /** Text the CLI injects as a "user" turn that the user never typed. */
@@ -48,6 +59,22 @@ export function toolSummary(input: Record<string, unknown> | undefined): string 
   if (typeof pick !== "string") return "";
   const line = pick.split("\n")[0]!;
   return line.length > 120 ? `${line.slice(0, 120)}…` : line;
+}
+
+/** The end of a failed tool's output: that is where the reason usually is. */
+export function errorTail(output: unknown): string {
+  const text = Array.isArray(output)
+    ? (output as { text?: unknown }[]).map((part) => (typeof part?.text === "string" ? part.text : "")).join("\n")
+    : typeof output === "string" ? output : "";
+  const lines = text.replace(/<\/?tool_use_error>/g, "").replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n");
+  return lines.slice(-ERROR_LINES).join("\n").slice(-ERROR_CHARS);
+}
+
+/** A tool that did not run through: its edit was not applied either. */
+export function failTool(tool: Extract<ChatItem, { kind: "tool" }>, output: unknown): void {
+  delete tool.diff;
+  const text = errorTail(output);
+  if (!DECLINED.test(text)) tool.error = text;
 }
 
 /** Lines that differ between two versions of a snippet (common edges dropped). */
@@ -106,7 +133,8 @@ export function parseClaudeChat(jsonl: string): ChatItem[] {
   return readClaudeTranscript(jsonl).items;
 }
 
-export function readClaudeTranscript(jsonl: string): { items: ChatItem[]; todos: ChatTodo[] } {
+export function readClaudeTranscript(jsonl: string, limit = MAX_ITEMS): { items: ChatItem[]; todos: ChatTodo[]; more: boolean; ended?: TurnEnd } {
+  let ended: TurnEnd | undefined;
   const items: ChatItem[] = [];
   let todos: ChatTodo[] = [];
   let created = 0;
@@ -163,6 +191,7 @@ export function readClaudeTranscript(jsonl: string): { items: ChatItem[]; todos:
       isMeta?: boolean;
       isSidechain?: boolean;
       isCompactSummary?: boolean;
+      isApiErrorMessage?: boolean;
       message?: { content?: unknown };
       attachment?: { type?: string; prompt?: unknown };
     };
@@ -188,20 +217,33 @@ export function readClaudeTranscript(jsonl: string): { items: ChatItem[]; todos:
     const content = row.message?.content;
     const blocks: Block[] =
       typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : [];
+    // Only the latest message row says how the turn stands.
+    const cut = row.isApiErrorMessage
+      ? "error"
+      : row.type === "user" && blocks.some((b) => b.text?.startsWith("[Request interrupted"))
+        ? "interrupted"
+        : undefined;
+    ended = cut && when ? { kind: cut, at: when } : undefined;
     for (const [at, b] of blocks.entries()) {
       id = `${rowId}:${at}`;
       if (b.type === "tool_result") {
         const tool = running.get(b.tool_use_id ?? "");
-        if (tool) tool.done = true;
+        if (tool) {
+          tool.done = true;
+          if (b.is_error) failTool(tool, b.content);
+        }
       } else if (b.type === "text" && b.text?.trim()) {
         if (row.type === "user") addUser(b.text.trim());
-        else items.push({ id, at: when, kind: "assistant", text: b.text.trim() });
+        else items.push({ id, at: when, kind: "assistant", text: b.text.trim(), ...(row.isApiErrorMessage ? { error: true } : {}) });
       } else if (b.type === "tool_use" && row.type === "assistant" && b.name === "AskUserQuestion") {
         // What was asked is part of the conversation, not a tool run.
         const asked = (b.input?.questions as { question?: unknown }[] | undefined) ?? [];
         for (const [i, q] of asked.entries()) {
           if (typeof q.question === "string") items.push({ id: `${id}:${i}`, kind: "assistant", text: q.question });
         }
+      } else if (b.type === "tool_use" && row.type === "assistant" && b.name === "ExitPlanMode" && typeof b.input?.plan === "string") {
+        // The plan is what the user is asked to approve.
+        items.push({ id, at: when, kind: "assistant", text: b.input.plan.trim() });
       } else if (b.type === "tool_use" && row.type === "assistant") {
         const name = b.name ?? "";
         if (b.input) noteTodo(name, b.input);
@@ -223,5 +265,5 @@ export function readClaudeTranscript(jsonl: string): { items: ChatItem[]; todos:
       }
     }
   }
-  return { items: items.slice(-MAX_ITEMS), todos };
+  return { items: items.slice(-limit), todos, more: items.length > limit, ...(ended ? { ended } : {}) };
 }

@@ -98,6 +98,7 @@ export type DesktopApi = {
     cardId: string;
     title?: string;
     status?: "idle" | "running" | "waiting" | "done" | "error";
+    local?: boolean;
   }) => Promise<{ ok: boolean }>;
   listClaudeProjects: (input?: { extraCwds?: string[] }) => Promise<{
     folders: Array<{
@@ -306,7 +307,8 @@ export type DesktopApi = {
     cardId: string,
     sessionId: string,
     rev: string,
-    agent?: "codex" | "gemini"
+    agent?: "codex" | "gemini",
+    pages?: number
   ) => Promise<import("../src/shared/claude-chat-core").ChatSnapshot | null>;
   onClaudeHook: (
     cb: (payload: {
@@ -1226,7 +1228,7 @@ const api: DesktopApi = {
   answerClaudePrompt: (id, answer) => ipcRenderer.invoke("claude:prompt-answer", id, answer),
   dismissClaudePrompts: (cardId) => ipcRenderer.invoke("claude:prompt-dismiss", cardId),
   claudeCommands: (cwd) => ipcRenderer.invoke("claude:commands", cwd),
-  readClaudeChat: (cardId, sessionId, rev, agent) => ipcRenderer.invoke("claude:chat", cardId, sessionId, rev, agent),
+  readClaudeChat: (cardId, sessionId, rev, agent, pages) => ipcRenderer.invoke("claude:chat", cardId, sessionId, rev, agent, pages),
   onClaudeHook: (cb) => {
     const listener = (
       _e: Electron.IpcRendererEvent,

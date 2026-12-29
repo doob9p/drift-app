@@ -1,7 +1,6 @@
 /** Turns a Codex rollout (JSONL) into the messages a chat card shows. */
-import { MAX_DIFF_LINES, type ChatDiff, type ChatItem, type ChatTodo, type DiffLine } from "./claude-chat-core";
+import { failTool, MAX_DIFF_LINES, MAX_ITEMS, type ChatDiff, type ChatItem, type ChatTodo, type DiffLine } from "./claude-chat-core";
 
-const MAX_ITEMS = 200;
 /** Context Codex adds as a "user" message that the user never typed. */
 const INJECTED =
   /^(<(environment_context|user_instructions|turn_aborted|user_action|skill|subagent_notification|recommended_plugins|permissions|hook_prompt)\b|# AGENTS\.md instructions)/;
@@ -16,6 +15,7 @@ type Payload = {
   input?: unknown;
   arguments?: unknown;
   call_id?: string;
+  output?: unknown;
   action?: { query?: string };
   item?: { type?: string; status?: string; changes?: Record<string, Change> };
 };
@@ -42,6 +42,21 @@ function quoted(source: string, key: string): string {
     return JSON.parse(found) as string;
   } catch {
     return found.slice(1, -1);
+  }
+}
+
+/** The output of a call that failed (a command, a patch or an exec script), else null. */
+function failure(output: unknown): string | null {
+  const text = Array.isArray(output)
+    ? (output as { text?: string }[]).map((part) => part?.text ?? "").join("\n")
+    : typeof output === "string" ? output : "";
+  if (/^(Exit code: [1-9]|Script (failed|error))/.test(text)) return text;
+  if (!text.startsWith("{")) return null;
+  try {
+    const result = JSON.parse(text) as { output?: unknown; metadata?: { exit_code?: number } };
+    return result.metadata?.exit_code ? String(result.output ?? "") : null;
+  } catch {
+    return null;
   }
 }
 
@@ -108,7 +123,7 @@ function planTodos(source: string): ChatTodo[] {
   }));
 }
 
-export function readCodexTranscript(jsonl: string): { items: ChatItem[]; todos: ChatTodo[] } {
+export function readCodexTranscript(jsonl: string, limit = MAX_ITEMS): { items: ChatItem[]; todos: ChatTodo[]; more: boolean } {
   const items: ChatItem[] = [];
   const running = new Map<string, Tool>();
   let todos: ChatTodo[] = [];
@@ -165,12 +180,15 @@ export function readCodexTranscript(jsonl: string): { items: ChatItem[]; todos: 
       items.push(tool);
     } else if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
       const tool = running.get(p.call_id ?? "");
-      if (tool) tool.done = true;
-      for (const patch of patching.get(p.call_id ?? "") ?? []) patch.done = true;
+      const failed = failure(p.output);
+      for (const called of [...(tool ? [tool] : []), ...(patching.get(p.call_id ?? "") ?? [])]) {
+        called.done = true;
+        if (failed !== null) failTool(called, failed);
+      }
       patching.delete(p.call_id ?? "");
     } else if (p.type === "web_search_call") {
       items.push({ id, kind: "tool", name: "WebSearch", summary: clip(p.action?.query ?? ""), done: true });
     }
   }
-  return { items: items.slice(-MAX_ITEMS), todos };
+  return { items: items.slice(-limit), todos, more: items.length > limit };
 }

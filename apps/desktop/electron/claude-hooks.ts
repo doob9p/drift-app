@@ -14,6 +14,8 @@ export function mapHookToStatus(eventName: string): ClaudeAgentStatus {
   if (e.includes("notification") || e.includes("permission") || e.includes("elicitation") || e.includes("needs_input")) {
     return "waiting";
   }
+  // Claude Code sends this instead of Stop when an API error ends the turn.
+  if (e === "stopfailure") return "error";
   // AfterAgent: Gemini CLI's end of turn.
   if (e === "stop" || e === "sessionend" || e === "afteragent") return "done";
   if (e === "subagentstart" || e === "userpromptsubmit" || e === "sessionstart" || e === "pretooluse") {
@@ -69,6 +71,11 @@ export function isStrayHookAfterStop(
     e !== "beforeagent" &&
     e !== "beforetool"
   );
+}
+
+/** Claude Code quit (or /clear): a turn cannot outlive it, a finished one stays finished. */
+export function sessionEndStatus(prev: ClaudeAgentStatus | undefined): ClaudeAgentStatus {
+  return prev === "done" || prev === "error" ? prev : "idle";
 }
 
 export { isSubagentHook } from "../src/shared/claude-subagents-core";

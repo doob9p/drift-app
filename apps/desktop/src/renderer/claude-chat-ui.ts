@@ -35,7 +35,9 @@ export type ClaudeChatDeps = Pick<ComposeDeps, "commands" | "files" | "saveImage
   showChanges: (cardId: string) => void;
   /** The last thing Claude said, for the folded card. */
   lastReply: (cardId: string, text: string) => void;
-  read: (cardId: string, rev: string) => Promise<ChatSnapshot | null>;
+  read: (cardId: string, rev: string, pages: number) => Promise<ChatSnapshot | null>;
+  /** The transcript shows a turn that was cut off while the card still says working. */
+  turnEnded: (cardId: string, ended: NonNullable<ChatSnapshot["ended"]>) => void;
   status: (cardId: string) => string | undefined;
   /** The CLI's input box is on screen (no menu or trust dialog over it). */
   canType: (cardId: string) => boolean;
@@ -82,11 +84,20 @@ type View = {
   rev: string;
   items: ChatItem[];
   todos: ChatTodo[];
+  /** Older messages were left out; `pages` is how many were asked for. */
+  more: boolean;
+  pages: number;
+  /** Pages in `items`, and whether older ones were just added above. */
+  shown: number;
+  prepended: boolean;
   find?: { open: () => void };
   /** Sent, not in the transcript yet. */
   pending: { text: string; images: string[]; seen: number }[];
   box?: ReturnType<typeof wireCompose>;
   reading: boolean;
+  /** How the transcript says the last turn was cut off, and the read `watch` is at. */
+  ended?: ChatSnapshot["ended"];
+  endRev: string;
   /** The transcript was asked for once: an empty chat is really empty. */
   loaded: boolean;
   el?: HTMLElement;
@@ -135,7 +146,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
   function view(id: string): View {
     let v = views.get(id);
     if (!v) {
-      views.set(id, (v = { rev: "", items: [], pending: [], reading: false, loaded: false, drawn: "", nodes: new Map(), todos: [], stuckAt: 0, step: "", stepAt: 0 }));
+      views.set(id, (v = { rev: "", endRev: "", items: [], pending: [], reading: false, loaded: false, drawn: "", nodes: new Map(), todos: [], stuckAt: 0, step: "", stepAt: 0, more: false, pages: 1, shown: 1, prepended: false }));
     }
     return v;
   }
@@ -184,7 +195,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     input.placeholder = t("chat.view.placeholder");
     const stop = make("button", "claude-chat-stop is-hidden", t("chat.view.stop"));
     stop.type = "button";
-    stop.addEventListener("click", () => deps.interrupt(id));
+    stop.addEventListener("click", () => interrupt(id));
     const strip = make("div", "claude-chat-attachments is-hidden");
     v.box = wireCompose(id, input, menu, strip, {
       preview: deps.preview,
@@ -194,7 +205,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       history: () => v.items.flatMap((i) => (i.kind === "user" && i.text ? [i.text] : [])),
       submit: () => void submit(id, input, notice),
       interrupt: () => {
-        if (deps.status(id) === "running") deps.interrupt(id);
+        if (deps.status(id) === "running") interrupt(id);
       },
       jump: (step) => jump(list, step),
       find: () => v.find?.open(),
@@ -213,6 +224,12 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     v.el = list.parentElement!;
     if (cardEl(id)?.classList.contains("is-focused")) input.focus();
     return v.el;
+  }
+
+  function interrupt(id: string): void {
+    deps.interrupt(id);
+    // Not at the next poll: a second press would be a second Esc in the CLI.
+    draw(id);
   }
 
   async function submit(id: string, input: HTMLTextAreaElement, notice: HTMLElement): Promise<void> {
@@ -344,7 +361,9 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
 
   function headline(run: Tool[], total: ToolRun): (string | HTMLElement)[] {
     // One command: what it was for says more than its count.
-    if (run.length === 1 && run[0]!.description) return [run[0]!.description];
+    const errors = run.filter((r) => r.error !== undefined).length;
+    const failed = errors ? [make("span", "claude-chat-failed", t("chat.view.sum.failed", { n: String(errors) }))] : [];
+    if (run.length === 1 && run[0]!.description) return [run[0]!.description, ...failed];
     const n = (key: string, count: number) => (count ? [t(key, { n: String(count) })] : []);
     const edited = total.edit === 1
       ? [t("chat.view.sum.editedOne", { name: total.files[0]!.split(/[\\/]/).pop()! })]
@@ -356,7 +375,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       ...n("chat.view.sum.run", total.run),
       ...n("chat.view.sum.other", total.other),
     ].join(", ");
-    return total.edit ? [text, counts(total.add, total.del)] : [text];
+    return [text, ...(total.edit ? [counts(total.add, total.del)] : []), ...failed];
   }
 
   /** "파일 3개 변경 +42 −17" after a turn that edited files. */
@@ -411,7 +430,11 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const line = make("div", "claude-chat-tool");
     line.append(make("span", "claude-chat-tool-name", item.name), make("span", "claude-chat-tool-arg", item.summary));
     line.title = item.summary;
-    return line;
+    if (item.error === undefined) return line;
+    const box = make("div", "claude-chat-tool-failed");
+    box.append(line);
+    if (item.error) box.append(make("pre", "", item.error));
+    return box;
   }
 
   function message(className: string, text: string, images: string[] = []): HTMLElement {
@@ -437,11 +460,23 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     return box;
   }
 
+  function earlier(id: string): HTMLElement {
+    const b = make("button", "claude-chat-earlier", t("chat.view.earlier"));
+    b.type = "button";
+    b.addEventListener("click", () => {
+      const v = view(id);
+      v.pages = v.shown + 1;
+      void refresh(id);
+    });
+    return b;
+  }
+
   /** What should be on screen, in order. `sig` changes when an entry must update. */
   function entries(id: string, v: View): Entry[] {
     const out: Entry[] = [];
     const add = (key: string, make_: () => HTMLElement, sig = "", reply = false, update?: (el: HTMLElement) => void) =>
       out.push({ key, sig, make: make_, reply, update });
+    if (v.more) add("earlier", () => earlier(id));
     for (let i = 0; i < v.items.length; i++) {
       const item = v.items[i]!;
       if (item.kind === "user") {
@@ -452,6 +487,13 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       }
       else if (item.kind === "interrupted") {
         add(item.id, () => make("div", "claude-chat-note", t("chat.view.interrupted")));
+      } else if (item.kind === "assistant" && item.error) {
+        add(item.id, () => {
+          const box = make("div", "claude-chat-error");
+          box.setAttribute("role", "alert");
+          box.append(make("strong", "", t("chat.view.apiError")), make("div", "", item.text));
+          return box;
+        });
       } else if (item.kind === "assistant") {
         add(item.id, () => reply(id, item.text), "", true);
       } else {
@@ -468,7 +510,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
           group.append(make("summary", ""));
           fill(group);
           return group;
-        }, String(run.length), false, fill);
+        }, `${run.length}:${run.filter((r) => r.error !== undefined).length}:${run.filter((r) => r.diff).length}`, false, fill);
       }
     }
     const turn = v.items.slice(v.items.map((i) => i.kind).lastIndexOf("user") + 1);
@@ -512,6 +554,10 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const follow = atEnd(list);
     const wanted = entries(id, v);
     const keys = new Set(wanted.map((e) => e.key));
+    // Older messages go in above: what is on screen stays where it is.
+    const older = v.prepended;
+    const fromEnd = list.scrollHeight - list.scrollTop;
+    v.prepended = false;
     for (const [key, have] of v.nodes) {
       if (keys.has(key)) continue;
       have.node.remove();
@@ -524,8 +570,11 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       if (!have) {
         have = { node: e.make(), sig: e.sig };
         v.nodes.set(e.key, have);
-        if (!first) {
-          have.node.classList.add("is-new");
+        if (!first && !older) {
+          const node = have.node;
+          node.classList.add("is-new");
+          // Left on, it plays again each time the card is raised: a blink.
+          node.addEventListener("animationend", () => node.classList.remove("is-new"), { once: true });
           if (e.reply) fresh ??= have.node;
         }
       } else if (have.sig !== e.sig) {
@@ -541,7 +590,8 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       if (have.node === at) at = at.nextElementSibling;
       else list.insertBefore(have.node, at);
     }
-    if (first) list.scrollTop = list.scrollHeight;
+    if (older) list.scrollTop = list.scrollHeight - fromEnd;
+    else if (first) list.scrollTop = list.scrollHeight;
     else if (!follow) {
       const more = v.el?.querySelector(".claude-chat-more");
       if (fresh && more) more.textContent = t("chat.view.newReply");
@@ -614,22 +664,51 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     if (v.reading) return;
     v.reading = true;
     try {
-      const snap = await deps.read(id, v.rev);
+      const pages = v.pages;
+      const snap = await deps.read(id, v.rev, pages);
       if (snap) {
+        v.more = !!snap.more;
+        v.prepended = pages > v.shown;
+        v.shown = pages;
         v.rev = snap.rev;
         v.items = snap.items;
         v.todos = snap.todos;
-        const last = [...v.items].reverse().find((i) => i.kind === "assistant");
+        v.ended = snap.ended;
+        const last = [...v.items].reverse().find((i) => i.kind === "assistant" && !i.error);
         if (last?.kind === "assistant") deps.lastReply(id, last.text);
         v.pending = v.pending.filter((p) => userCount(v.items, p.text) <= p.seen);
         draw(id);
       }
+      checkEnded(id, v);
     } finally {
       v.reading = false;
       if (!v.loaded) {
         v.loaded = true;
         draw(id);
       }
+    }
+  }
+
+  /** A turn the transcript shows as cut off must not keep spinning. */
+  function checkEnded(id: string, v: View): void {
+    if (v.ended && deps.status(id) === "running") deps.turnEnded(id, v.ended);
+  }
+
+  /** The card shows its terminal: the transcript is read only for how the turn stands. */
+  async function watch(id: string): Promise<void> {
+    if (deps.status(id) !== "running") return;
+    const v = view(id);
+    if (v.reading) return;
+    v.reading = true;
+    try {
+      const snap = await deps.read(id, v.endRev, 1);
+      if (snap) {
+        v.endRev = snap.rev;
+        v.ended = snap.ended;
+      }
+      checkEnded(id, v);
+    } finally {
+      v.reading = false;
     }
   }
 
@@ -683,7 +762,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     if (document.hidden) return;
     for (const el of root.querySelectorAll<HTMLElement>(".board-card-claude")) {
       const id = el.dataset.cardId!;
-      if (!inTerminal.has(id)) void refresh(id);
+      void (inTerminal.has(id) ? watch(id) : refresh(id));
     }
   }, POLL_MS);
 

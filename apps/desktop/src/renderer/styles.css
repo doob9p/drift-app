@@ -14577,7 +14577,13 @@ button.git-session:hover {
 /* Claude card chat view: drawn over the terminal, which keeps its size. */
 .claude-term-wrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .board-card-claude.is-chat .board-term-host { visibility: hidden; }
-.claude-chat { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--panel); }
+.claude-chat {
+  /* Three sizes for the whole chat: what is read, what is around it, labels. */
+  --chat-fs: 1.05rem;
+  --chat-fs-sub: 0.92rem;
+  --chat-fs-small: 0.84rem;
+  position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--panel);
+}
 .claude-chat.is-hidden { display: none; }
 .claude-chat-list {
   position: relative;
@@ -14589,12 +14595,14 @@ button.git-session:hover {
   gap: 0.85rem;
   /* A readable column however wide the card is. */
   padding: 1rem max(1.1rem, calc((100% - 46rem) / 2));
-  font-size: 0.95rem;
+  font-size: var(--chat-fs);
   line-height: 1.75;
   word-break: keep-all;
   overflow-wrap: anywhere;
   user-select: text;
   cursor: auto;
+  /* On a zoomed board, scrolled text shows in a sliver above the pinned question. */
+  clip-path: inset(2px 0 0);
 }
 .claude-chat-list > * { flex: 0 0 auto; min-width: 0; }
 .claude-chat-user {
@@ -14609,19 +14617,25 @@ button.git-session:hover {
 .claude-chat-user.is-pending { opacity: 0.6; }
 /* Two classes: .msg-body.md would otherwise shrink the reply. */
 .claude-chat-md.msg-body { color: var(--text); font-size: inherit; line-height: inherit; letter-spacing: 0; }
-.claude-chat-md.msg-body :is(table, th, td) { font-size: 0.9rem; line-height: 1.6; }
+.claude-chat-md.msg-body :is(table, th, td) { font-size: var(--chat-fs-sub); line-height: 1.6; }
 .claude-chat-md.msg-body :is(p, ul, ol, pre, table) { margin-block: 0.55rem; }
 .claude-chat-md li + li { margin-top: 0.25rem; }
 .claude-chat-md.msg-body > :first-child { margin-top: 0; }
 .claude-chat-md.msg-body > :last-child { margin-bottom: 0; }
 .claude-chat-md pre { overflow-x: auto; }
-.claude-chat-tools { font-size: 0.85rem; color: var(--text-3); }
+.claude-chat-tools { font-size: var(--chat-fs-sub); color: var(--text-3); }
 .claude-chat-tools > summary:hover { color: var(--text-2); }
 .claude-chat-tools > summary { cursor: pointer; }
 .claude-chat-tool { display: flex; gap: 0.5rem; min-width: 0; }
 .claude-chat-tool-name { flex: 0 0 auto; }
 .claude-chat-tool-arg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
-.claude-chat-note { font-size: 0.74rem; color: var(--text-3); }
+.claude-chat-note { font-size: var(--chat-fs-small); color: var(--text-3); }
+.claude-chat-error { flex: 0 0 auto; padding: 0.5rem 0.7rem; border: 1px solid var(--danger); border-radius: 8px; color: var(--danger); overflow-wrap: anywhere; }
+.claude-chat-failed { margin-left: 0.5rem; color: var(--danger); }
+.claude-chat-tool-failed .claude-chat-tool-name { color: var(--danger); }
+.claude-chat-tool-failed pre { margin: 0.2rem 0 0.4rem; max-height: 10rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: var(--chat-fs-small); }
+.claude-chat-earlier { flex: 0 0 auto; align-self: center; border: 0; background: none; padding: 0.2rem 0.5rem; font: inherit; font-size: var(--chat-fs-small); color: var(--text-3); cursor: pointer; }
+.claude-chat-earlier:hover { color: var(--text); }
 /* Always in view, under the list: what is happening right now. */
 .claude-chat-working {
   flex: 0 0 auto;
@@ -14629,7 +14643,7 @@ button.git-session:hover {
   align-items: center;
   gap: 0.45rem;
   padding: 0.3rem max(1.1rem, calc((100% - 46rem) / 2));
-  font-size: 0.8rem;
+  font-size: var(--chat-fs-small);
   color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
@@ -14654,10 +14668,11 @@ button.git-session:hover {
   padding: 0.35rem max(1.1rem, calc((100% - 46rem) / 2));
   border: 0;
   border-bottom: 1px solid var(--line-strong);
+  border-radius: 0;
   background: var(--panel-2);
   color: var(--text-2);
   font: inherit;
-  font-size: 0.82rem;
+  font-size: var(--chat-fs-sub);
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -14677,7 +14692,7 @@ button.git-session:hover {
   background: var(--panel-2);
   color: var(--text);
   font: inherit;
-  font-size: 0.74rem;
+  font-size: var(--chat-fs-small);
   cursor: pointer;
 }
 .claude-chat-more.is-hidden { display: none; }
@@ -14686,7 +14701,7 @@ button.git-session:hover {
 .claude-chat-welcome .crew-ch { width: clamp(56px, 22cqi, 104px); aspect-ratio: 1; animation: claude-chat-hop 2.4s ease-in-out infinite; }
 .claude-chat-welcome .crew-ch:hover .cr-s-run { display: none; }
 .claude-chat-welcome .crew-ch:hover .cr-s-hi { display: inline; }
-.claude-chat-welcome-text { padding: 0.35rem 0.95rem; border-radius: 999px; background: var(--panel-2); color: var(--text-2); font-size: 0.88rem; }
+.claude-chat-welcome-text { padding: 0.35rem 0.95rem; border-radius: 999px; background: var(--panel-2); color: var(--text-2); font-size: var(--chat-fs-sub); }
 @keyframes claude-chat-hop { 0%, 40%, 100% { transform: translateY(0) rotate(0); } 12% { transform: translateY(-12px) rotate(-5deg); } 24% { transform: translateY(0) rotate(0); } 32% { transform: translateY(-5px) rotate(4deg); } }
 .claude-chat-list > .is-new { animation: claude-chat-in 0.18s ease-out; }
 @keyframes claude-chat-in { from { opacity: 0; transform: translateY(6px); } }
@@ -14718,7 +14733,7 @@ button.git-session:hover {
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 0.95rem;
+  font-size: var(--chat-fs);
 }
 .claude-chat-attachments { display: flex; flex-wrap: wrap; gap: 0.5rem; flex: 0 0 100%; padding: 0.35rem 0.4rem 0; }
 .claude-chat-attachments.is-hidden { display: none; }
@@ -14733,7 +14748,7 @@ button.git-session:hover {
   border: 1px solid var(--line-strong);
   border-radius: 8px;
   color: var(--text-3);
-  font-size: 0.74rem;
+  font-size: var(--chat-fs-small);
 }
 .claude-chat-thumb img { display: block; height: 100%; max-width: 8rem; object-fit: cover; }
 .claude-chat-attachment button {
@@ -14774,7 +14789,7 @@ button.git-session:hover {
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 0.74rem;
+  font-size: var(--chat-fs-small);
   cursor: pointer;
 }
 .claude-chat-stop.is-hidden,
@@ -14791,7 +14806,7 @@ button.git-session:hover {
   background: transparent;
   color: var(--text-3);
   font: inherit;
-  font-size: 0.74rem;
+  font-size: var(--chat-fs-small);
   cursor: pointer;
 }
 .claude-chat-actions button:hover,
@@ -14809,7 +14824,7 @@ button.git-session:hover {
   border: 1px solid var(--line);
   border-radius: 8px;
   font-family: var(--mono);
-  font-size: 0.78rem;
+  font-size: var(--chat-fs-small);
   line-height: 1.7;
   white-space: pre;
   color: var(--text-2);
@@ -14825,7 +14840,7 @@ button.git-session:hover {
   padding: 0.5rem 0.8rem;
   border: 1px solid var(--line-strong);
   border-radius: 12px;
-  font-size: 0.85rem;
+  font-size: var(--chat-fs-sub);
 }
 .claude-chat-grow { flex: 1; }
 .claude-chat-changes button {
@@ -14835,7 +14850,7 @@ button.git-session:hover {
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 0.78rem;
+  font-size: var(--chat-fs-small);
   cursor: pointer;
 }
 .claude-chat-todos {
@@ -14846,7 +14861,7 @@ button.git-session:hover {
   padding: 0.35rem 0.8rem;
   border: 1px solid var(--line);
   border-radius: 12px;
-  font-size: 0.8rem;
+  font-size: var(--chat-fs-small);
 }
 .claude-chat-todos.is-hidden { display: none; }
 .claude-chat-todos > summary { cursor: pointer; color: var(--text-3); }
@@ -14874,7 +14889,7 @@ button.git-session:hover {
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 0.82rem;
+  font-size: var(--chat-fs-sub);
   text-align: left;
   cursor: pointer;
 }
@@ -14893,7 +14908,7 @@ button.git-session:hover {
   border: 1px solid var(--line-strong);
   border-radius: 10px;
   background: var(--panel-2);
-  font-size: 0.78rem;
+  font-size: var(--chat-fs-small);
 }
 .claude-chat-find.is-hidden { display: none; }
 .claude-chat-find input { width: 11rem; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; }

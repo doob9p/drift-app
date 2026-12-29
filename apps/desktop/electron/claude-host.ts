@@ -8,6 +8,7 @@ import {
   isSubagentHook,
   mapAgentHookToStatus,
   mapHookToStatus,
+  sessionEndStatus,
   subagentHookStatus,
   type ClaudeAgentStatus,
 } from "./claude-hooks";
@@ -872,6 +873,9 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
           SessionStart: [{ hooks: hook }],
           UserPromptSubmit: [{ hooks: hook }],
           Stop: [{ hooks: hook }],
+          // An API error ends the turn without Stop.
+          StopFailure: [{ hooks: hook }],
+          SessionEnd: [{ hooks: hook }],
           Notification: [
             {
               matcher: "permission_prompt|elicitation_dialog|agent_needs_input",
@@ -927,7 +931,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       }
       const event = extractHookEvent(raw);
       const agent = agentByCard.get(cardId);
-      if (/^(Stop|SubagentStop|UserPromptSubmit|SessionStart)$/.test(event)) {
+      if (/^(Stop|StopFailure|SessionEnd|SubagentStop|UserPromptSubmit|SessionStart)$/.test(event)) {
         prompts.turnChanged(cardId, raw);
       }
       const prev = lastStatus.get(cardId);
@@ -938,7 +942,9 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         ? mapAgentHookToStatus(event)
         : subagentHook
           ? subagentHookStatus(prev, mapHookToStatus(event))
-          : mapHookToStatus(event);
+          : event === "SessionEnd"
+            ? sessionEndStatus(prev)
+            : mapHookToStatus(event);
       if (!subagentHook && isStrayHookAfterStop(prev, status, event)) {
         try {
           appendFileSync(
@@ -1364,6 +1370,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
 
   return {
     startServer,
+    /** The app ended a turn no hook reported: later hooks build on that. */
+    noteStatus: (cardId: string, status: ClaudeAgentStatus) => void lastStatus.set(cardId, status),
     openSession,
     prompts,
     detectClaudeCli,

@@ -1,7 +1,6 @@
 /** Turns a Gemini CLI chat file (JSONL) into the messages a chat card shows. */
-import { toolDiff, toolSummary, type ChatItem, type ChatTodo } from "./claude-chat-core";
+import { errorTail, MAX_ITEMS, toolDiff, toolSummary, type ChatItem, type ChatTodo } from "./claude-chat-core";
 
-const MAX_ITEMS = 200;
 /** Context the CLI adds to a "user" message that the user never typed. */
 const INJECTED = /^<(session_context|loaded_context|hook_context|state_snapshot)\b/;
 /** Everything from here on is the text of @-mentioned files. */
@@ -20,7 +19,7 @@ const NAMES: Record<string, string> = {
   web_fetch: "WebFetch",
 };
 
-type ToolCall = { id?: string; name?: string; args?: Record<string, unknown>; status?: string };
+type ToolCall = { id?: string; name?: string; args?: Record<string, unknown>; status?: string; result?: unknown; resultDisplay?: unknown };
 type Message = { id: string; type?: string; timestamp?: string; content?: unknown; toolCalls?: ToolCall[] };
 type Patch = { id?: string; content?: unknown };
 type Row = Partial<Message> & {
@@ -66,6 +65,12 @@ function replay(jsonl: string): Message[] {
   return [...messages.values()];
 }
 
+/** What a failed call returned. */
+function errorText(call: ToolCall): string {
+  const first = Array.isArray(call.result) ? (call.result[0] as { functionResponse?: { response?: { error?: unknown } } }) : undefined;
+  return errorTail(first?.functionResponse?.response?.error ?? call.resultDisplay);
+}
+
 function messageText(content: unknown): string {
   if (typeof content === "string") return content.trim();
   if (!Array.isArray(content)) return "";
@@ -79,7 +84,7 @@ function messageText(content: unknown): string {
   return out.join("\n");
 }
 
-export function readGeminiTranscript(jsonl: string): { items: ChatItem[]; todos: ChatTodo[] } {
+export function readGeminiTranscript(jsonl: string, limit = MAX_ITEMS): { items: ChatItem[]; todos: ChatTodo[]; more: boolean } {
   const items: ChatItem[] = [];
   let todos: ChatTodo[] = [];
   for (const message of replay(jsonl)) {
@@ -114,9 +119,10 @@ export function readGeminiTranscript(jsonl: string): { items: ChatItem[]; todos:
           done: failed || call.status === "success",
           ...(typeof description === "string" && description ? { description } : {}),
           ...(diff ? { diff } : {}),
+          ...(call.status === "error" ? { error: errorText(call) } : {}),
         });
       }
     }
   }
-  return { items: items.slice(-MAX_ITEMS), todos };
+  return { items: items.slice(-limit), todos, more: items.length > limit };
 }
