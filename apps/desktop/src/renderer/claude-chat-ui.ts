@@ -41,6 +41,10 @@ export type ClaudeChatDeps = Pick<ComposeDeps, "commands" | "files" | "saveImage
   status: (cardId: string) => string | undefined;
   /** The CLI's input box is on screen (no menu or trust dialog over it). */
   canType: (cardId: string) => boolean;
+  /** The folder the CLI is asking to trust on its screen, if it is. */
+  trustFolder: (cardId: string) => string | null;
+  /** Answers that question with yes, if it is still on screen. */
+  acceptTrust: (cardId: string) => void;
   /** The CLI ran a turn but never said which session it is: nothing to draw. */
   unreadable: (cardId: string) => boolean;
   send: (cardId: string, text: string, images: string[]) => Promise<void>;
@@ -185,6 +189,24 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const notice = make("button", "claude-chat-notice is-hidden", t("chat.view.answerInTerminal"));
     notice.type = "button";
     notice.addEventListener("click", () => toggle(id));
+    const trust = make("div", "claude-chat-trust is-hidden");
+    const accept = make("button", "claude-chat-trust-accept", t("chat.view.trustAccept"));
+    accept.type = "button";
+    accept.addEventListener("click", () => {
+      accept.disabled = true;
+      deps.acceptTrust(id);
+    });
+    const look = make("button", "claude-chat-stop", t("chat.view.showTerminal"));
+    look.type = "button";
+    look.addEventListener("click", () => toggle(id));
+    const choices = make("div", "claude-chat-trust-actions");
+    choices.append(look, accept);
+    trust.append(
+      make("strong", "", t("chat.view.trustTitle")),
+      make("code", "claude-chat-trust-path"),
+      make("p", "", t("chat.view.trustBody")),
+      choices
+    );
     const row = make("div", "claude-chat-compose");
     const menu = make("div", "claude-chat-menu is-hidden");
     menu.setAttribute("role", "listbox");
@@ -217,7 +239,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       if (getSelection()?.isCollapsed && !(e.target as HTMLElement).closest("a, button, summary, .is-file")) input.focus();
     });
     row.append(strip, input, stop);
-    foot.append(notice, menu, row);
+    foot.append(trust, notice, menu, row);
     const working = make("div", "claude-chat-working is-hidden");
     host.append(pin, list, dock, todos, working, foot);
     v.find = createChatFind(host, list);
@@ -621,7 +643,13 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const notice = panel.querySelector(".claude-chat-notice")!;
     const ready = deps.canType(id);
     v.stuckAt = ready || prompt || status === "running" ? 0 : v.stuckAt || Date.now();
-    if ((waiting && !prompt) || deps.unreadable(id) || (v.stuckAt && Date.now() - v.stuckAt > STUCK_MS)) {
+    const trust = panel.querySelector<HTMLElement>(".claude-chat-trust")!;
+    const folder = ready ? null : deps.trustFolder(id);
+    trust.classList.toggle("is-hidden", !folder);
+    if (folder) trust.querySelector(".claude-chat-trust-path")!.textContent = folder;
+    else trust.querySelector<HTMLButtonElement>(".claude-chat-trust-accept")!.disabled = false;
+    if (folder) notice.classList.add("is-hidden");
+    else if ((waiting && !prompt) || deps.unreadable(id) || (v.stuckAt && Date.now() - v.stuckAt > STUCK_MS)) {
       notice.classList.remove("is-hidden");
     } else if (ready || prompt) notice.classList.add("is-hidden");
 

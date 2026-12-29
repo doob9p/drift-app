@@ -43,7 +43,7 @@ import { createClaudeSubagentsUi, type ClaudeSubagentsUi } from "./claude-subage
 import { isSubagentHook } from "../shared/claude-subagents-core.js";
 import { createClaudePromptsUi, type ClaudePromptsUi } from "./claude-prompts-ui.js";
 import { createClaudeChatUi, type ClaudeChatUi } from "./claude-chat-ui.js";
-import { codexInputShown } from "./codex-screen.js";
+import { codexInputShown, codexTrustFolder } from "./codex-screen.js";
 import { geminiInputShown } from "./gemini-screen.js";
 import { agentCommands } from "./agent-commands.js";
 import { isPromptAnswerKey } from "../shared/claude-prompts-core.js";
@@ -8012,6 +8012,17 @@ const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
     const agent = card?.kind === "claude" ? card.agent : undefined;
     const shown = agent === "codex" ? codexInputShown : agent === "gemini" ? geminiInputShown : claudeInputShown;
     return shown(terminalScreen(tab.term));
+  },
+  trustFolder: (cardId) => {
+    const card = board.findCard(cardId);
+    const tab = card?.kind === "claude" && card.agent === "codex" ? state.tabs.get(card.tabId) : undefined;
+    return tab ? codexTrustFolder(terminalScreen(tab.term)) : null;
+  },
+  acceptTrust: (cardId) => {
+    const card = board.findCard(cardId);
+    const tab = card?.kind === "claude" && card.agent === "codex" ? state.tabs.get(card.tabId) : undefined;
+    // Read again: Enter must not land on whatever replaced the question.
+    if (card?.kind === "claude" && tab && codexTrustFolder(terminalScreen(tab.term))) void api.writeTerminal(card.tabId, "\r");
   },
   preview: async (file) => {
     const res = await api.readFile(file);

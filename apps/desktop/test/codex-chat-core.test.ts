@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readCodexTranscript } from "../src/shared/codex-chat-core";
-import { codexInputShown } from "../src/renderer/codex-screen";
+import { codexInputShown, codexTrustFolder } from "../src/renderer/codex-screen";
 
 let ordinal = 0;
 const row = (type: string, payload: object) => JSON.stringify({ ordinal: ++ordinal, type, payload });
@@ -86,5 +86,30 @@ describe("codex edits and plans", () => {
     const { todos, items } = readCodexTranscript(item({ type: "custom_tool_call", name: "exec", input: script }));
     expect(todos.map((t) => [t.text, t.status])).toEqual([["읽기", "completed"], ["고치기", "in_progress"]]);
     expect(items).toEqual([]);
+  });
+});
+
+describe("codexTrustFolder", () => {
+  const screen = [
+    "  Folder access",
+    "  /Users/me/work/app",
+    "",
+    "  Trust this folder? Codex can read, edit, and run files here, subject to your",
+    "  permission settings.",
+    "",
+    "› 1. Trust and continue",
+    "  2. Back to Agent Command Center",
+    "",
+    "  enter continue · esc back · ^c quit",
+  ].join("\n");
+
+  it("reads the folder while Enter would accept it", () => {
+    expect(codexTrustFolder(screen)).toBe("/Users/me/work/app");
+  });
+
+  it("is off when the other choice is selected or the screen moved on", () => {
+    const other = screen.replace("› 1.", "  1.").replace("  2.", "› 2.");
+    expect(codexTrustFolder(other)).toBeNull();
+    expect(codexTrustFolder(`${screen}\n› Ask Codex\n  GPT · ~/x\n  ? for shortcuts`)).toBeNull();
   });
 });
