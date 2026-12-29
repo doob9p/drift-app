@@ -6827,9 +6827,9 @@ async function askClaudeAboutPdf(
   scheduleBoardSave();
   if (await waitClaudePromptReady(card.id)) {
     const title = pdf.title.replace(/["\r\n]+/g, " ").trim();
-    const livePdf = board.findCard(pdf.id);
-    const page = quote?.page ?? (livePdf?.kind === "pdf" ? livePdf.page : undefined) ?? 1;
-    const ref = `[pdf "${title}" "${pdf.path}" p.${page}] ${quoted}`;
+    // No page without a pick: the whole file is what is meant.
+    const at = quote ? ` p.${quote.page}` : "";
+    const ref = `[pdf "${title}" "${pdf.path}"${at}] ${quoted}`;
     const live = board.findCard(card.id);
     if (live?.kind === "claude") {
       if (claudeChat.isOpen(live.id)) claudeChat.insert(live.id, ref + imagePaste);
@@ -7983,6 +7983,9 @@ function handleClaudeHook(payload: ClaudeHookEvent): void {
 api.onClaudeHook(handleClaudeHook);
 /** Chat view over a Claude card's terminal. */
 const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
+  focusCard: (cardId) => {
+    if (board.findCard(cardId)) board.focusCard(cardId);
+  },
   read: (cardId, rev, pages) => {
     const card = board.findCard(cardId);
     return card?.kind === "claude"

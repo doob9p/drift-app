@@ -5,7 +5,9 @@
 import { summarizeTools, type ChatItem, type ChatSnapshot, type ChatTodo, type ToolRun } from "../shared/claude-chat-core.js";
 import { mascotSvg } from "./agent-mascot.js";
 import { createChatFind } from "./claude-chat-find.js";
-import { loadImages, saveImages, splitImages, thumbnail } from "./claude-chat-images.js";
+import { splitRefs } from "../shared/claude-chat-refs-core.js";
+import { loadImages, loadRefs, saveImages, saveRefs, splitImages, thumbnail } from "./claude-chat-images.js";
+import { refChip } from "./claude-chat-ref-chip.js";
 import { loadDraft, saveDraft, wireCompose, type ComposeDeps } from "./claude-chat-compose.js";
 import { copyText } from "./clipboard.js";
 import { showToast } from "./toast.js";
@@ -27,6 +29,8 @@ const FILE_REF = /^((?:~|\.{1,2})?\/?[\w@.\-\/]*[\w\-]\.[A-Za-z]\w{0,5})(?::(\d+
 export type ClaudeChatDeps = Pick<ComposeDeps, "commands" | "files" | "saveImage" | "preview"> & {
   openFile: (cardId: string, path: string, line?: number) => void;
   openUrl: (cardId: string, url: string) => void;
+  /** A click on the chip of a dropped PDF or web card. */
+  focusCard: (cardId: string) => void;
   saveNote: (cardId: string, text: string) => void;
   /** A reply dragged onto another card. */
   handOff: (targetCardId: string, text: string) => void;
@@ -255,18 +259,20 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
   }
 
   async function submit(id: string, input: HTMLTextAreaElement, notice: HTMLElement): Promise<void> {
-    const text = input.value.replace(/\x1b/g, "").trim();
+    const typed = input.value.replace(/\x1b/g, "").trim();
     const v = view(id);
-    if ((!text && !loadImages(id).length) || input.readOnly) return;
+    if ((!typed && !loadImages(id).length && !loadRefs(id).length) || input.readOnly) return;
     if (!deps.canType(id)) {
       notice.classList.remove("is-hidden");
       return;
     }
-    const images = v.box?.take() ?? [];
+    const { images, refs } = v.box?.take() ?? { images: [], refs: [] };
+    // A command has to stay at the start of the line.
+    const command = typed.startsWith("/");
+    const text = (command ? [typed, ...refs] : [...refs, typed]).filter(Boolean).join(" ");
     input.value = "";
     saveDraft(id, "");
     // Slash commands may leave nothing in the transcript (/config, /model…).
-    const command = text.startsWith("/");
     if (!command) v.pending.push({ text, images, seen: userCount(v.items, text) });
     draw(id);
     const list = v.el?.querySelector<HTMLElement>(".claude-chat-list");
@@ -466,7 +472,8 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       pictures.append(...images.map((token) => thumbnail(token, deps.preview)));
       box.append(pictures);
     }
-    box.append(text);
+    const body = splitRefs(text);
+    box.append(...body.refs.map((ref) => refChip(ref, deps.focusCard)), body.text);
     return box;
   }
 
@@ -753,16 +760,21 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
   }
 
   function insert(id: string, text: string): void {
-    const { text: clean, images } = splitImages(text);
+    const split = splitImages(text);
+    const images = split.images;
+    const { text: clean, refs } = splitRefs(split.text);
+    const raws = refs.map((r) => r.raw);
     const v = view(id);
     const input = v.el?.querySelector<HTMLTextAreaElement>(".claude-chat-input");
     if (!input?.isConnected) {
       // Kept with the draft until the panel is built.
       saveDraft(id, loadDraft(id) + clean);
       if (images.length) saveImages(id, [...loadImages(id), ...images]);
+      if (raws.length) saveRefs(id, [...loadRefs(id), ...raws]);
       return;
     }
     if (images.length) v.box?.attach(images);
+    if (raws.length) v.box?.attachRefs(raws);
     input.value += clean;
     saveDraft(id, input.value);
     input.focus();

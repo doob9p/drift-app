@@ -1,5 +1,7 @@
 /** The chat view's message box: commands, files, pasted images, history, draft. */
-import { loadImages, saveImages, thumbnail } from "./claude-chat-images.js";
+import { splitRefs } from "../shared/claude-chat-refs-core.js";
+import { loadImages, loadRefs, saveImages, saveRefs, thumbnail } from "./claude-chat-images.js";
+import { refChip } from "./claude-chat-ref-chip.js";
 import { t } from "./i18n.js";
 
 const DRAFT_KEY = "drift.claudeDraft.";
@@ -45,7 +47,11 @@ export function wireCompose(
   menu: HTMLElement,
   strip: HTMLElement,
   deps: ComposeDeps
-): { attach: (tokens: string[]) => void; take: () => string[] } {
+): {
+  attach: (tokens: string[]) => void;
+  attachRefs: (raws: string[]) => void;
+  take: () => { images: string[]; refs: string[] };
+} {
   type Choice = { value: string; label: string; detail: string };
   let choices: Choice[] = [];
   let picked = 0;
@@ -61,35 +67,45 @@ export function wireCompose(
   };
 
   let images = loadImages(cardId);
+  let refs = loadRefs(cardId);
 
-  function paintImages(): void {
+  function removable(chip: HTMLElement, remove: () => void): HTMLElement {
+    const item = document.createElement("span");
+    item.className = "claude-chat-attachment";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "×";
+    button.setAttribute("aria-label", t("chat.view.removeAttachment"));
+    button.addEventListener("click", () => {
+      remove();
+      paintAttached();
+      input.focus();
+    });
+    item.append(chip, button);
+    return item;
+  }
+
+  function paintAttached(): void {
     saveImages(cardId, images);
-    strip.classList.toggle("is-hidden", !images.length);
+    saveRefs(cardId, refs);
+    strip.classList.toggle("is-hidden", !images.length && !refs.length);
     strip.replaceChildren(
-      ...images.map((token, i) => {
-        const chip = thumbnail(token, deps.preview);
-        const item = document.createElement("span");
-        item.className = "claude-chat-attachment";
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.textContent = "×";
-        remove.setAttribute("aria-label", t("chat.view.removeImage"));
-        remove.addEventListener("click", () => {
-          images.splice(i, 1);
-          paintImages();
-          input.focus();
-        });
-        item.append(chip, remove);
-        return item;
-      })
+      ...refs.flatMap((raw, i) =>
+        splitRefs(raw).refs.map((ref) => removable(refChip(ref), () => refs.splice(i, 1)))
+      ),
+      ...images.map((token, i) => removable(thumbnail(token, deps.preview), () => images.splice(i, 1)))
     );
   }
 
   const attach = (tokens: string[]) => {
     images = [...images, ...tokens];
-    paintImages();
+    paintAttached();
   };
-  paintImages();
+  const attachRefs = (raws: string[]) => {
+    refs = [...refs, ...raws];
+    paintAttached();
+  };
+  paintAttached();
 
   function paint(): void {
     menu.classList.toggle("is-hidden", !choices.length);
@@ -230,10 +246,12 @@ export function wireCompose(
   input.setAttribute("aria-label", t("chat.view.placeholder"));
   return {
     attach,
+    attachRefs,
     take: () => {
-      const taken = images;
+      const taken = { images, refs };
       images = [];
-      paintImages();
+      refs = [];
+      paintAttached();
       return taken;
     },
   };

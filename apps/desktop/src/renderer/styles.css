@@ -14819,6 +14819,35 @@ button.git-session:hover {
 }
 .claude-chat-attachment:hover button,
 .claude-chat-attachment button:focus-visible { opacity: 1; }
+.claude-chat-ref {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 0.3rem;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--chat-fs-small);
+  font-weight: 500;
+  text-align: left;
+  white-space: normal;
+}
+.claude-chat-attachment .claude-chat-ref { margin: 0; max-width: 18rem; }
+.claude-chat-ref-name { display: flex; align-items: center; gap: 0.35rem; overflow-wrap: anywhere; }
+.claude-chat-ref-name svg { flex: none; }
+.claude-chat-ref-quote {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--text-2);
+}
 .claude-chat-pictures { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.3rem; }
 .claude-chat-pictures .claude-chat-thumb { height: 6rem; }
 .claude-chat-pictures .claude-chat-thumb img { max-width: 14rem; }

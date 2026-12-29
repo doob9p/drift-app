@@ -70,3 +70,20 @@ export function thumbnail(token: string, preview: (path: string) => Promise<stri
     });
   return box;
 }
+
+const REFS_KEY = "drift.claudeRefs.";
+
+/** References waiting in the message box, as the text they are sent as. */
+export function loadRefs(cardId: string): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(REFS_KEY + cardId) ?? "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRefs(cardId: string, refs: string[]): void {
+  if (refs.length) localStorage.setItem(REFS_KEY + cardId, JSON.stringify(refs));
+  else localStorage.removeItem(REFS_KEY + cardId);
+}

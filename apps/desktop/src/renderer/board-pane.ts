@@ -7667,11 +7667,10 @@ export function createBoardPane(
     return el;
   }
 
-  /** `[pdf:id "title" "path" p.N]` reference typed into a Claude prompt. */
+  /** `[pdf:id "title" "path"]` reference typed into a Claude prompt: the whole file. */
   function pdfReference(pdf: PdfCard): string {
     const title = pdf.title.replace(/["\r\n]+/g, " ").trim();
-    const page = pdfViewers.get(pdf.id)?.viewer.getPage() ?? pdf.page ?? 1;
-    return `[pdf:${pdf.id} "${title}" "${pdf.path}" p.${page}] `;
+    return `[pdf:${pdf.id} "${title}" "${pdf.path}"] `;
   }
 
   function buildArtifactCard(card: ArtifactCard): HTMLElement {
