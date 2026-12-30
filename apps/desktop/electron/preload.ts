@@ -742,6 +742,8 @@ export type DesktopApi = {
     cb: (req: { reqId: string; type: string; payload: any }) => void
   ) => () => void;
   webAiReply: (reqId: string, result: unknown) => void;
+  /** Developer tools for a web card's page, or for the app window when null. */
+  toggleDevTools: (webContentsId: number | null) => void;
   /** Bounce the Dock icon (macOS) / flash the taskbar when the app is in the background. */
   requestAttention: () => void;
 
@@ -1535,6 +1537,9 @@ const api: DesktopApi = {
   },
   webAiReply: (reqId, result) => {
     ipcRenderer.send("web:ai-reply", { reqId, result });
+  },
+  toggleDevTools: (webContentsId) => {
+    ipcRenderer.send("app:toggle-devtools", webContentsId);
   },
   requestAttention: () => {
     ipcRenderer.send("app:request-attention");

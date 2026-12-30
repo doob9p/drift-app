@@ -2756,6 +2756,9 @@ board = createBoardPane(els.boardStage, {
     if (!dims) return;
     showToast(t("board.arrangeGrew", { size: `${dims.w}×${dims.h}` }), "info");
   },
+  onToggleWebDevTools(webContentsId: number) {
+    api.toggleDevTools(webContentsId);
+  },
   onOpenExternal(url: string) {
     void api.openExternal(url).then((res) => {
       if (!res.ok) showToast(t("files.openFolderFail"), "error");
@@ -5226,6 +5229,9 @@ function handleShortcut(payload: {
       break;
     case "broadcast-input":
       toggleBroadcastInput();
+      break;
+    case "toggle-devtools":
+      api.toggleDevTools(board.focusedWebContentsId());
       break;
     default:
       break;

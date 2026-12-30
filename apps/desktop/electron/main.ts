@@ -14,6 +14,7 @@ import {
   session,
   shell,
   systemPreferences,
+  webContents,
   type MenuItemConstructorOptions,
   type NativeImage,
 } from "electron";
@@ -244,6 +245,17 @@ ipcMain.on("app:request-attention", () => {
   if (process.platform === "darwin") app.dock?.bounce("informational");
   else win.flashFrame(true);
 });
+ipcMain.on("app:toggle-devtools", (e, webContentsId: unknown) => {
+  const app = mainWindow?.webContents;
+  if (!app || e.sender !== app) return;
+  if (typeof webContentsId !== "number") {
+    app.toggleDevTools();
+    return;
+  }
+  const guest = webContents.fromId(webContentsId);
+  if (guest?.getType() === "webview" && guest.hostWebContents === app) toggleDevTools(guest);
+});
+
 ipcMain.on("web:ai-reply", (_e, msg: { reqId?: string; result?: unknown }) => {
   const resolve = msg?.reqId ? webAiPending.get(msg.reqId) : undefined;
   if (!resolve) return;
@@ -1076,7 +1088,18 @@ function buildApplicationMenu(): void {
             { role: "forceReload" as const },
           ] as const)
         : []),
-      { role: "toggleDevTools" },
+      // Not role "toggleDevTools": that ignores which board card is focused.
+      {
+        label: "Toggle Developer Tools",
+        accelerator: isMac ? "Alt+Command+I" : "Ctrl+Shift+I",
+        click: (_item, win) => {
+          const wc = mainWindow?.webContents;
+          // Popups, the app's own open devtools and a crashed board need no lookup.
+          if (win && win !== mainWindow) (win as BrowserWindow).webContents.toggleDevTools();
+          else if (wc?.isDevToolsFocused() || wc?.isCrashed()) wc.toggleDevTools();
+          else sendShortcut("toggle-devtools");
+        },
+      },
       { type: "separator" },
       { role: "togglefullscreen" },
     ],

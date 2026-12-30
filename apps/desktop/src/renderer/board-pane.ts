@@ -210,6 +210,8 @@ export type BoardPaneHandlers = {
   pathForFile?: (file: File) => string;
   /** OCR a rendered PDF page; null when OCR isn't available (non-macOS). */
   ocrPdfPage?: (path: string, page: number, png: string) => Promise<OcrLine[] | null>;
+  /** Open or close a web card page's own developer tools. */
+  onToggleWebDevTools: (webContentsId: number) => void;
   /** Spreadsheet bytes for a sheet card (main process reads the file). */
   readSheet?: (path: string) => Promise<{ data: Uint8Array } | { error: string }>;
   /** Open a CSV / TSV card's file in the text editor. */
@@ -462,6 +464,7 @@ export type BoardPane = {
   /** True while the card's finished-glow is on, i.e. the user hasn't looked at it yet. */
   isUnseenDone: (cardId: string) => boolean;
   getFocus: () => BoardFocus;
+  focusedWebContentsId: () => number | null;
   setFocus: (focus: BoardFocus) => void;
   upsertTerminal: (input: {
     tabId: string;
@@ -6015,6 +6018,46 @@ export function createBoardPane(
     return undefined;
   }
 
+  /** Guest webContents id of a web card; null before its webview attaches. */
+  function webContentsIdForCard(cardId: string): number | null {
+    const view = webZoomSync.get(cardId)?.view;
+    if (!view?.isConnected) return null;
+    try {
+      return view.getWebContentsId();
+    } catch {
+      return null;
+    }
+  }
+
+  function openWebOverflowMenu(anchor: HTMLElement, cardId: string): void {
+    closeTerminalOverflowMenu();
+    const menu = document.createElement("div");
+    menu.className = "board-overflow-menu";
+    menu.setAttribute("role", "menu");
+    menu.innerHTML = `
+      <button type="button" class="board-overflow-item" role="menuitem" data-action="devtools">
+        <span class="board-overflow-ico" aria-hidden="true">${icons.terminal(14)}</span>
+        <span class="board-overflow-label">${t("board.web.devtools")}</span>
+      </button>`;
+    document.body.append(menu);
+    overflowMenuEl = menu;
+    const rect = anchor.getBoundingClientRect();
+    const mw = menu.offsetWidth;
+    const mh = menu.offsetHeight;
+    let top = rect.bottom + 4;
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, rect.top - mh - 4);
+    menu.style.left = `${Math.max(8, Math.min(rect.right - mw, window.innerWidth - mw - 8))}px`;
+    menu.style.top = `${top}px`;
+    menu.addEventListener("click", (e) => {
+      if (!(e.target as HTMLElement).closest('[data-action="devtools"]')) return;
+      closeTerminalOverflowMenu();
+      const id = webContentsIdForCard(cardId);
+      if (id != null) handlers.onToggleWebDevTools(id);
+    });
+    document.addEventListener("pointerdown", onOverflowOutside, true);
+    document.addEventListener("keydown", onOverflowKeydown, true);
+  }
+
   /** Address bar input → URL. Bare words go to a web search, like a browser. */
   function resolveWebAddress(input: string): string {
     const v = input.trim();
@@ -6036,6 +6079,7 @@ export function createBoardPane(
         <div class="board-card-actions">
           <button type="button" class="icon ghost board-card-web-ai" title="${t("board.webAi.toggle")}" aria-label="${t("board.webAi.toggle")}" aria-pressed="false">${icons.bot(12)}</button>
           <button type="button" class="icon ghost board-card-web-unlink" title="${t("board.web.unlink")}" aria-label="${t("board.web.unlink")}"${card.sourceCardId ? "" : " hidden"}>${icons.unlink(12)}</button>
+          <button type="button" class="icon ghost board-card-more" data-i18n-title="board.menu.more" title="${t("board.menu.more")}" aria-label="${t("board.menu.more")}" aria-haspopup="menu">${icons.more(13)}</button>
           <button type="button" class="icon ghost board-card-min" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
           <button type="button" class="icon ghost board-card-close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
         </div>
@@ -6441,6 +6485,10 @@ export function createBoardPane(
       e.stopPropagation();
       if (el.classList.contains("is-loading")) view.stop();
       else view.reload();
+    });
+    el.querySelector(".board-card-more")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openWebOverflowMenu(e.currentTarget as HTMLElement, card.id);
     });
     el.querySelector(".board-card-web-external")!.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -8963,6 +9011,11 @@ export function createBoardPane(
     getCards: () => cards,
     isUnseenDone: (cardId) => !!cardEls.get(cardId)?.classList.contains("is-unseen-done"),
     getFocus: () => focus,
+    /** Guest id of the focused web card while the board is on screen. */
+    focusedWebContentsId: () =>
+      focus?.kind === "web" && root.isConnected && !root.closest(".hidden")
+        ? webContentsIdForCard(focus.cardId)
+        : null,
     setFocus,
     upsertTerminal({
       tabId,
