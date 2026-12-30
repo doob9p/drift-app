@@ -16,6 +16,9 @@ import {
 import { createDesktopAi } from "../electron/desktop-ai";
 import type { AppControlPolicy } from "../electron/app-control-policy";
 
+// The fake CLI is a shell script, which Windows cannot run.
+const noShell = process.platform === "win32";
+
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -151,10 +154,10 @@ describe("buildActionArgs", () => {
   });
 
   it("requires app for press and never passes --force", () => {
-    expect(buildActionArgs({ action: "press", combo: "cmd+s" }).ok).toBe(false);
-    const r = buildActionArgs({ action: "press", combo: "cmd+s", app: "Notes" });
-    expect(r.ok && r.argv).toEqual(["press", "cmd+s", "--app", "Notes"]);
-    expect((buildActionArgs({ action: "press", combo: "cmd+q", app: "Notes", force: true }) as { argv: string[] }).argv).not.toContain("--force");
+    expect(buildActionArgs({ action: "press", combo: "ctrl+s" }).ok).toBe(false);
+    const r = buildActionArgs({ action: "press", combo: "ctrl+s", app: "Notes" });
+    expect(r.ok && r.argv).toEqual(["press", "ctrl+s", "--app", "Notes"]);
+    expect((buildActionArgs({ action: "press", combo: "ctrl+q", app: "Notes", force: true }) as { argv: string[] }).argv).not.toContain("--force");
   });
 
   it("builds scroll and timeout flags", () => {
@@ -274,7 +277,7 @@ describe("createDesktopAi", () => {
     expect(() => readFileSync(log, "utf8")).toThrow();
   });
 
-  it("snapshots, records sensitive refs, refuses typing into a secure field, then allows a regular click", async () => {
+  it.skipIf(noShell)("snapshots, records sensitive refs, refuses typing into a secure field, then allows a regular click", async () => {
     const dir = tmp();
     const { bin, log } = fakeAgentDesktop(dir);
     const policy = policyFor();
@@ -309,7 +312,7 @@ describe("createDesktopAi", () => {
     expect(calls).not.toContain("type @sabc123:e2");
   });
 
-  it("serves status, surfaces and find", async () => {
+  it.skipIf(noShell)("serves status, surfaces and find", async () => {
     const dir = tmp();
     const { bin } = fakeAgentDesktop(dir);
     const ai = createDesktopAi({

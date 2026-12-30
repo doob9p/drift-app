@@ -64,7 +64,9 @@ describe("desktop press", () => {
 
   it("does not enter text", () => {
     for (const c of ["a", "shift+a", "option+2", "1", "-", "+", "shift+minus"]) expect(press(c), c).toBe(false);
-    for (const c of ["return", "tab", "escape", "space", "cmd+s", "ctrl+a", "cmd+-", "shift+tab", "f5"]) {
+    // Outside macOS a cmd combo is the Windows key, which belongs to the shell.
+    const mod = process.platform === "darwin" ? "cmd" : "ctrl";
+    for (const c of ["return", "tab", "escape", "space", `${mod}+s`, "ctrl+a", `${mod}+-`, "shift+tab", "f5"]) {
       expect(press(c), c).toBe(true);
     }
   });

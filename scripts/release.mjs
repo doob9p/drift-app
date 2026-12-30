@@ -118,6 +118,13 @@ if (spawnSync("git", ["merge-base", "--is-ancestor", head, "origin/main"], { cwd
   fail(`HEAD ${head.slice(0, 7)} is not on origin/main — push first.`);
 }
 
+// Nothing is drafted or uploaded from code that fails its checks.
+for (const a of [["run", "typecheck"], ["test"]]) {
+  step(`Checking: npm ${a.join(" ")}`);
+  const r = spawnSync("npm", a, { cwd: root, stdio: "inherit" });
+  if (r.status !== 0) fail(`npm ${a.join(" ")} failed — nothing was released.`);
+}
+
 // ── 2. Draft release (reuse an existing draft from a previous failed run) ──
 let release = await findRelease();
 if (release && !release.draft) {

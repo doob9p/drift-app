@@ -98,6 +98,7 @@ describe("working tree flow (real git repo)", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "drift-gc-"));
     dirs.push(dir);
     sh(dir, "init", "-q", "-b", "main");
+    sh(dir, "config", "core.autocrlf", "false");
     sh(dir, "config", "user.email", "t@example.com");
     sh(dir, "config", "user.name", "t");
     sh(dir, "config", "commit.gpgsign", "false");
@@ -140,6 +141,7 @@ describe("working tree flow (real git repo)", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "drift-gc-"));
     dirs.push(dir);
     sh(dir, "init", "-q", "-b", "main");
+    sh(dir, "config", "core.autocrlf", "false");
     sh(dir, "config", "user.email", "t@example.com");
     sh(dir, "config", "user.name", "t");
     sh(dir, "config", "commit.gpgsign", "false");
@@ -174,11 +176,13 @@ describe("working tree flow (real git repo)", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "drift-gc-"));
     dirs.push(dir);
     sh(dir, "init", "-q", "-b", "main");
+    sh(dir, "config", "core.autocrlf", "false");
     mkdirSync(path.join(dir, "newdir"));
     writeFileSync(path.join(dir, "newdir", "y.txt"), "y\n");
     const nested = path.join(dir, ".claude", "worktrees", "x");
     mkdirSync(nested, { recursive: true });
     sh(nested, "init", "-q");
+    sh(nested, "config", "core.autocrlf", "false");
     writeFileSync(path.join(nested, "z.txt"), "z\n");
     const ch = await readChanges(dir);
     if (!ch.repo) throw new Error("not a repo");
@@ -222,6 +226,7 @@ describe("merge conflicts in a real repo", () => {
     dirs.push(dir);
     const g = (...a: string[]) => execFileSync("git", ["-C", dir, ...a], { stdio: "pipe" });
     g("init", "-q", "-b", "main");
+    g("config", "core.autocrlf", "false");
     g("config", "user.email", "t@t");
     g("config", "user.name", "t");
     writeFileSync(path.join(dir, "f.txt"), "one\n");
