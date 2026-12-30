@@ -10272,10 +10272,6 @@ button.mcp-pick:focus-visible {
   background: var(--danger);
 }
 
-[data-state="builtin"] > .mcp-dot {
-  background: var(--accent);
-}
-
 [data-state="checking"] > .mcp-dot {
   animation: mcp-pulse 1.1s ease-in-out infinite;
 }
