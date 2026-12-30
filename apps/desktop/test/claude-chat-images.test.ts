@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { splitImages, unquotePath } from "../src/renderer/claude-chat-images.js";
+import { leadingVideos, splitImages, unquotePath } from "../src/renderer/claude-chat-images.js";
 import { parseClaudeChat } from "../src/shared/claude-chat-core.js";
 
 describe("splitImages", () => {
@@ -20,6 +20,24 @@ describe("splitImages", () => {
 
   it("unquotes a shell-quoted path", () => {
     expect(unquotePath("'/a/it'\\''s.png'")).toBe("/a/it's.png");
+  });
+});
+
+describe("videos", () => {
+  it("are attached like pictures", () => {
+    expect(splitImages("'/a b/demo.MOV' ")).toEqual({ text: "", images: ["'/a b/demo.MOV'"] });
+  });
+
+  it("are taken back out of the start of a sent message", () => {
+    expect(leadingVideos("[Image #1] '/a b/demo.mov' /c/d.mp4  look at this")).toEqual({
+      text: "[Image #1] look at this",
+      videos: ["'/a b/demo.mov'", "/c/d.mp4"],
+    });
+  });
+
+  it("stay as text in the middle of a sentence", () => {
+    expect(leadingVideos("convert /c/d.mp4 to gif")).toEqual({ text: "convert /c/d.mp4 to gif", videos: [] });
+    expect(leadingVideos("/a/x.png is wrong")).toEqual({ text: "/a/x.png is wrong", videos: [] });
   });
 });
 

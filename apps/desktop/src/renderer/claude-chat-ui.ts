@@ -6,7 +6,7 @@ import { summarizeTools, type ChatItem, type ChatSnapshot, type ChatTodo, type T
 import { mascotSvg } from "./agent-mascot.js";
 import { createChatFind } from "./claude-chat-find.js";
 import { splitRefs } from "../shared/claude-chat-refs-core.js";
-import { loadImages, loadRefs, saveImages, saveRefs, splitImages, thumbnail } from "./claude-chat-images.js";
+import { leadingVideos, loadImages, loadRefs, saveImages, saveRefs, splitImages, thumbnail } from "./claude-chat-images.js";
 import { refChip } from "./claude-chat-ref-chip.js";
 import { loadDraft, saveDraft, wireCompose, type ComposeDeps } from "./claude-chat-compose.js";
 import { copyText } from "./clipboard.js";
@@ -467,12 +467,14 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
 
   function message(className: string, text: string, images: string[] = []): HTMLElement {
     const box = make("div", className);
-    if (images.length) {
+    const sent = className.includes("claude-chat-user") ? leadingVideos(text) : { text, videos: [] };
+    const media = [...new Set([...images, ...sent.videos])];
+    if (media.length) {
       const pictures = make("div", "claude-chat-pictures");
-      pictures.append(...images.map((token) => thumbnail(token, deps.preview)));
+      pictures.append(...media.map((token) => thumbnail(token, deps.preview, true)));
       box.append(pictures);
     }
-    const body = splitRefs(text);
+    const body = splitRefs(sent.text);
     box.append(...body.refs.map((ref) => refChip(ref, deps.focusCard)), body.text);
     return box;
   }

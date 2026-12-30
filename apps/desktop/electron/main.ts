@@ -18,6 +18,7 @@ import {
   type NativeImage,
 } from "electron";
 import path from "node:path";
+import { serveMedia } from "./media-protocol.js";
 import { execFile, spawn } from "node:child_process";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync } from "node:fs";
 import {
@@ -4135,6 +4136,7 @@ protocol.registerSchemesAsPrivileged([
       stream: true,
     },
   },
+  { scheme: "drift-media", privileges: { standard: true, secure: true, stream: true } },
 ]);
 
 app.whenReady().then(async () => {
@@ -4166,6 +4168,8 @@ app.whenReady().then(async () => {
       return new Response("Bad request", { status: 400 });
     }
   });
+
+  protocol.handle("drift-media", serveMedia);
 
   configureWinOpenSsh();
   sessionStore = new SessionStore(dataDir());
