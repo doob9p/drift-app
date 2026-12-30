@@ -140,7 +140,51 @@ export function createClaudePromptsUi(
         send(box, prompt.id, { kind: "permission", allow: true })
       )
     );
-    box.append(title, detail, actions);
+    box.append(title, detail);
+    const { always } = prompt;
+    if (always) {
+      const option = button("claude-prompt-option", t("claude.prompt.always"), () =>
+        send(box, prompt.id, { kind: "permission", allow: true, always: true })
+      );
+      const what = document.createElement("span");
+      what.className = "claude-prompt-desc";
+      what.textContent = [
+        ...(always.acceptEdits ? [t("claude.prompt.alwaysEdits")] : []),
+        ...always.grants,
+        t(always.saved ? "claude.prompt.alwaysSaved" : "claude.prompt.alwaysSession"),
+      ].join(" · ");
+      option.append(what);
+      box.append(option);
+    }
+    box.append(actions);
+  }
+
+  function renderPlan(box: HTMLElement, id: string): void {
+    const title = document.createElement("div");
+    title.className = "claude-prompt-title";
+    title.textContent = t("claude.prompt.plan");
+    const approve = document.createElement("div");
+    approve.className = "claude-prompt-actions";
+    approve.append(
+      button("claude-prompt-btn", t("claude.prompt.planManual"), () =>
+        send(box, id, { kind: "plan", mode: "default" })
+      ),
+      button("claude-prompt-btn is-primary", t("claude.prompt.planAuto"), () =>
+        send(box, id, { kind: "plan", mode: "auto" })
+      )
+    );
+    const own = document.createElement("input");
+    own.className = "claude-prompt-input";
+    own.placeholder = t("claude.prompt.planChange");
+    own.setAttribute("aria-label", t("claude.prompt.planChange"));
+    own.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      // Enter also ends a Korean/Japanese composition.
+      if (e.key !== "Enter" || e.isComposing || !own.value.trim()) return;
+      e.preventDefault();
+      send(box, id, { kind: "plan", feedback: own.value });
+    });
+    box.append(title, approve, own);
   }
 
   function render(cardId: string): void {
@@ -154,6 +198,7 @@ export function createClaudePromptsUi(
     box.dataset.promptId = prompt?.id ?? "";
     box.replaceChildren();
     if (prompt?.kind === "question") renderQuestions(box, prompt);
+    else if (prompt?.kind === "plan") renderPlan(box, prompt.id);
     else if (prompt) renderPermission(box, prompt);
   }
 

@@ -12,14 +12,26 @@ export type ClaudeQuestion = {
 
 export type ClaudePromptBody =
   | { kind: "question"; questions: ClaudeQuestion[] }
-  | { kind: "permission"; tool: string; detail: string };
+  | { kind: "permission"; tool: string; detail: string; always?: ClaudeAlways }
+  /** The plan itself is in the conversation; only the decision is asked here. */
+  | { kind: "plan" };
+
+/** What "don't ask again" would allow, as Claude Code suggested it. */
+export type ClaudeAlways = {
+  grants: string[];
+  acceptEdits: boolean;
+  /** Written to the project's settings, not only this session. */
+  saved: boolean;
+};
 
 export type ClaudePrompt = ClaudePromptBody & { id: string; cardId: string };
 
 export type ClaudePromptAnswer =
   /** Chosen labels per question, in question order; `typed` is the user's own answer. */
   | { kind: "question"; choices: string[][]; typed?: string[] }
-  | { kind: "permission"; allow: boolean };
+  | { kind: "permission"; allow: boolean; always?: boolean }
+  /** Approve and continue in `mode`, or send `feedback` and keep planning. */
+  | { kind: "plan"; mode?: "auto" | "default"; feedback?: string };
 
 /** Longer requests are left to the terminal rather than cut short. */
 const MAX_DETAIL = 4000;
@@ -56,6 +68,36 @@ function parseQuestions(input: Obj): ClaudeQuestion[] | null {
   return out;
 }
 
+/** null when any part of the suggestion cannot be shown for what it is. */
+function parseAlways(raw: unknown): ClaudeAlways | null {
+  if (!Array.isArray(raw) || !raw.length) return null;
+  const grants: string[] = [];
+  let acceptEdits = false;
+  let saved = false;
+  for (const s of raw) {
+    if (!isObj(s) || (s.destination !== "session" && s.destination !== "localSettings")) return null;
+    saved ||= s.destination === "localSettings";
+    if (s.type === "setMode" && s.mode === "acceptEdits") {
+      acceptEdits = true;
+    } else if (s.type === "addRules" && s.behavior === "allow" && Array.isArray(s.rules)) {
+      for (const r of s.rules) {
+        if (!isObj(r) || typeof r.toolName !== "string") return null;
+        grants.push(
+          typeof r.ruleContent === "string" ? `${r.toolName}(${r.ruleContent})` : r.toolName
+        );
+      }
+    } else if (s.type === "addDirectories" && Array.isArray(s.directories)) {
+      if (!s.directories.every((d) => typeof d === "string")) return null;
+      grants.push(...(s.directories as string[]));
+    } else {
+      return null;
+    }
+  }
+  if (!grants.length && !acceptEdits) return null;
+  if (grants.join("").length > MAX_DETAIL) return null;
+  return { grants: grants.map(revealHidden), acceptEdits, saved };
+}
+
 /** What to show for a PermissionRequest hook; null = leave it to the terminal. */
 export function parseClaudePrompt(raw: unknown): ClaudePromptBody | null {
   if (!isObj(raw) || typeof raw.tool_name !== "string" || !isObj(raw.tool_input)) return null;
@@ -65,21 +107,22 @@ export function parseClaudePrompt(raw: unknown): ClaudePromptBody | null {
     const questions = parseQuestions(input);
     return questions && { kind: "question", questions };
   }
-  // Plan approval has choices of its own (which mode to continue in).
-  if (tool === "ExitPlanMode") return null;
+  if (tool === "ExitPlanMode") return { kind: "plan" };
   const main = [input.command, input.file_path, input.notebook_path, input.url].find(
     (v): v is string => typeof v === "string" && v !== ""
   );
   const detail = revealHidden(main ?? JSON.stringify(input, null, 1));
   if (detail.length > MAX_DETAIL) return null;
-  return { kind: "permission", tool, detail };
+  const always = parseAlways(raw.permission_suggestions);
+  return { kind: "permission", tool, detail, ...(always ? { always } : {}) };
 }
 
 /** Hook response for an answer; null when it does not fit the prompt. */
 export function claudePromptResponse(
   body: ClaudePromptBody,
   toolInput: unknown,
-  answer: ClaudePromptAnswer
+  answer: ClaudePromptAnswer,
+  suggestions?: unknown
 ): object | null {
   let decision: object;
   if (body.kind === "question" && answer?.kind === "question") {
@@ -101,9 +144,25 @@ export function claudePromptResponse(
     decision = { behavior: "allow", updatedInput: { ...(toolInput as Obj), answers } };
   } else if (body.kind === "permission" && answer?.kind === "permission") {
     decision =
-      answer.allow === true
-        ? { behavior: "allow" }
-        : { behavior: "deny", message: "The user declined this request." };
+      answer.allow !== true
+        ? { behavior: "deny", message: "The user declined this request." }
+        : answer.always === true && body.always
+          ? { behavior: "allow", updatedPermissions: suggestions }
+          : { behavior: "allow" };
+  } else if (body.kind === "plan" && answer?.kind === "plan") {
+    const feedback = typeof answer.feedback === "string" ? answer.feedback.trim() : "";
+    if (feedback) {
+      decision = { behavior: "deny", message: `The user wants changes to the plan: ${feedback}` };
+    } else if (answer.mode === "auto" || answer.mode === "default") {
+      // Where auto mode is disabled, Claude Code ignores it and asks for each edit.
+      decision = {
+        behavior: "allow",
+        updatedInput: toolInput,
+        updatedPermissions: [{ type: "setMode", mode: answer.mode, destination: "session" }],
+      };
+    } else {
+      return null;
+    }
   } else {
     return null;
   }

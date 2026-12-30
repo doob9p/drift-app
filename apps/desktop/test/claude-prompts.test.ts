@@ -36,7 +36,6 @@ describe("parseClaudePrompt", () => {
     expect(body).toMatchObject({ detail: "ls \\u202e#\\u000d" });
   });
   it.each([
-    ["plan approval", { tool_name: "ExitPlanMode", tool_input: { plan: "x" } }],
     ["a command too long to show", { tool_name: "Bash", tool_input: { command: "x".repeat(5000) } }],
     ["a malformed question", { tool_name: "AskUserQuestion", tool_input: { questions: [{}] } }],
     ["no tool", {}],
@@ -157,4 +156,87 @@ describe("isPromptAnswerKey", () => {
   it.each(["\r", "\x1b", "1", " "])("%j answers", (k) => expect(isPromptAnswerKey(k)).toBe(true));
   it.each(["\x1b[A", "\x1b[I", "\x1b[12;4R", "a"])("%j does not", (k) =>
     expect(isPromptAnswerKey(k)).toBe(false));
+});
+
+const plan = { tool_name: "ExitPlanMode", tool_input: { plan: "1. fix", planFilePath: "/p.md" } };
+const decision = (d: object) => ({
+  hookSpecificOutput: { hookEventName: "PermissionRequest", decision: d },
+});
+
+describe("plan approval", () => {
+  const body = parseClaudePrompt(plan)!;
+  const respond = (answer: object) => claudePromptResponse(body, plan.tool_input, answer as never);
+
+  it("is answered on the card", () => {
+    expect(body).toEqual({ kind: "plan" });
+  });
+  it.each(["auto", "default"])("approves and continues in %s mode", (mode) => {
+    expect(respond({ kind: "plan", mode })).toEqual(
+      decision({
+        behavior: "allow",
+        updatedInput: plan.tool_input,
+        updatedPermissions: [{ type: "setMode", mode, destination: "session" }],
+      })
+    );
+  });
+  it("sends the requested change back to Claude", () => {
+    expect(respond({ kind: "plan", feedback: " b.txt instead " })).toEqual(
+      decision({ behavior: "deny", message: "The user wants changes to the plan: b.txt instead" })
+    );
+  });
+  it("refuses other modes and an empty change", () => {
+    expect(respond({ kind: "plan", mode: "bypassPermissions" })).toBeNull();
+    expect(respond({ kind: "plan", feedback: "  " })).toBeNull();
+    expect(respond({ kind: "permission", allow: true })).toBeNull();
+  });
+  it("closes when answered in the terminal, even if the plan was edited there", () => {
+    const onClose = vi.fn();
+    const prompts = createClaudePrompts({ onOpen: () => {}, onClose });
+    prompts.open("card", plan, () => {});
+    prompts.toolSettled("card", { ...plan, tool_input: { plan: "edited" } });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe("don't ask again", () => {
+  const rule = (ruleContent: string, destination = "localSettings") => ({
+    type: "addRules",
+    rules: [{ toolName: "Bash", ruleContent }],
+    behavior: "allow",
+    destination,
+  });
+  const withSuggestions = (permission_suggestions: unknown) => ({ ...bash, permission_suggestions });
+
+  it("names what would be allowed from now on", () => {
+    expect(parseClaudePrompt(withSuggestions([rule("npm test *")]))).toMatchObject({
+      always: { grants: ["Bash(npm test *)"], acceptEdits: false, saved: true },
+    });
+    expect(
+      parseClaudePrompt(
+        withSuggestions([{ type: "setMode", mode: "acceptEdits", destination: "session" }])
+      )
+    ).toMatchObject({ always: { grants: [], acceptEdits: true, saved: false } });
+  });
+  it.each([
+    ["bypass mode", [{ type: "setMode", mode: "bypassPermissions", destination: "session" }]],
+    ["rules for every project", [rule("x", "userSettings")]],
+    ["an unknown change", [rule("x"), { type: "replaceRules" }]],
+    ["nothing", []],
+  ])("is not offered for %s", (_name, suggestions) => {
+    expect(parseClaudePrompt(withSuggestions(suggestions))).not.toHaveProperty("always");
+  });
+  it("applies Claude Code's own suggestion only when chosen", () => {
+    const reply = vi.fn();
+    let id = "";
+    const prompts = createClaudePrompts({ onOpen: (p) => (id = p.id), onClose: () => {} });
+    const suggestions = [rule("npm test *")];
+    prompts.open("card", withSuggestions(suggestions), reply);
+    prompts.answer(id, { kind: "permission", allow: true, always: true });
+    expect(reply).toHaveBeenCalledWith(
+      decision({ behavior: "allow", updatedPermissions: suggestions })
+    );
+    prompts.open("card", withSuggestions(suggestions), reply);
+    prompts.answer(id, { kind: "permission", allow: true });
+    expect(reply).toHaveBeenLastCalledWith(decision({ behavior: "allow" }));
+  });
 });

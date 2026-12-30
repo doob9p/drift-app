@@ -16,18 +16,22 @@ type Pending = {
   key: string;
   body: ClaudePromptBody;
   toolInput: unknown;
+  suggestions: unknown;
   reply: (response: object) => void;
 };
 
-function fields(raw: unknown): Pick<Pending, "agentId" | "key" | "toolInput"> {
+function fields(raw: unknown): Pick<Pending, "agentId" | "key" | "toolInput" | "suggestions"> {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   // The answer is added to AskUserQuestion's input, so match on the questions.
   const input = o.tool_input as { questions?: unknown } | undefined;
-  const same = o.tool_name === "AskUserQuestion" ? input?.questions : input;
+  // A plan can be edited before it is approved: a card has one at a time anyway.
+  const same =
+    o.tool_name === "ExitPlanMode" ? "" : o.tool_name === "AskUserQuestion" ? input?.questions : input;
   return {
     agentId: typeof o.agent_id === "string" ? o.agent_id : undefined,
     key: `${String(o.tool_name)}:${JSON.stringify(same)}`,
     toolInput: o.tool_input,
+    suggestions: o.permission_suggestions,
   };
 }
 
@@ -65,7 +69,7 @@ export function createClaudePrompts(deps: {
     },
     answer(id: string, answer: ClaudePromptAnswer): boolean {
       const p = pending.get(id);
-      const response = p && claudePromptResponse(p.body, p.toolInput, answer);
+      const response = p && claudePromptResponse(p.body, p.toolInput, answer, p.suggestions);
       if (!response) return false;
       finish(id, response);
       return true;
