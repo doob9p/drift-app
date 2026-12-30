@@ -3053,7 +3053,7 @@ board = createBoardPane(els.boardStage, {
     openCardHandoff(sourceCardId, target);
   },
   onClaudeOpenSubagent(cardId) {
-    openSubagentSpawner(subagentDeps, cardId);
+    void openSubagentSpawner(subagentDeps, cardId);
   },
   onClaudeReturnToParent(cardId) {
     void returnSubagentToParent(subagentDeps, cardId);
@@ -3164,8 +3164,6 @@ subagentDeps = {
     board.linkSubagent(childId, parentId, opts),
   freeSpotBeside: (parentId, w, h) => board.freeSpotBeside(parentId, w, h),
   parentContext: (parentId) => api.subagent.parentContext(parentId),
-  addWorktree: (input) => api.addWorktree(input),
-  removeWorktree: (worktreePath) => api.removeWorktree(worktreePath),
   saveBrief: (parentId, brief) =>
     api.handoff.save({ sourceCardId: parentId, brief }),
   updateClaude: (cardId, patch) => board.updateClaude(cardId, patch),
@@ -6184,6 +6182,8 @@ async function openClaudeSession(input: {
   title?: string;
   initialPrompt?: string;
   addDirs?: string[];
+  readDirs?: string[];
+  subagentBrief?: string;
   layout?: Partial<Pick<ClaudeCard, "x" | "y" | "w" | "h" | "minimized" | "z">>;
   activate?: boolean;
   /** Restored / spawned sub-agent fields. */
@@ -6222,6 +6222,8 @@ async function openClaudeSession(input: {
       rows,
       initialPrompt: input.initialPrompt,
       addDirs: input.addDirs,
+      readDirs: input.readDirs,
+      subagentBrief: input.subagentBrief,
       readOnly: input.meta?.subagentReadOnly,
       agent: input.agent,
       agentModel,
@@ -8342,7 +8344,7 @@ function openCardHandoff(
       const opened = await openClaudeSession({
         cwd: source.cwd,
         initialPrompt: t("handoff.prompt", { title: source.title, path: saved.path }),
-        addDirs: [saved.dir],
+        readDirs: [saved.dir],
         layout: { x: pos.x, y: pos.y },
       });
       return opened ? { ok: true as const } : { error: "open_failed" };

@@ -1,13 +1,12 @@
 import type { BoardCard, ClaudeCard } from "./board-types.js";
 import { t } from "./i18n.js";
-import { openSubagentSheet, type SubagentSheetInput } from "./subagent-sheet.js";
 import {
+  SUBAGENT_HARD_LIMIT,
   activeSubagentCount,
+  subagentLimitState,
   buildSubagentBrief,
-  buildSubagentInitialPrompt,
   buildSubagentTitle,
   formatSubagentReturnMessage,
-  subagentWorktreeBranch,
 } from "../shared/subagent-core.js";
 
 export type SubagentMetaPatch = Partial<
@@ -35,15 +34,15 @@ export type SubagentFlowDeps = {
     cwd: string;
     title: string;
     initialPrompt?: string;
-    addDirs?: string[];
+    /** Sub-agent brief the card is told to read with its first request. */
+    subagentBrief?: string;
+    readDirs?: string[];
     layout?: Partial<Pick<ClaudeCard, "x" | "y" | "w" | "h" | "minimized" | "z">>;
     meta?: SubagentMetaPatch;
   }) => Promise<ClaudeCard | null>;
   linkSubagent: (childId: string, parentId: string, opts?: { spawn?: boolean }) => void;
   freeSpotBeside: (parentId: string, w: number, h: number) => { x: number; y: number } | null;
   parentContext: (parentId: string) => Promise<{ ok: true; brief: string } | { error: string }>;
-  addWorktree: (input: { repo: string; branch: string }) => Promise<{ path: string } | { error: string }>;
-  removeWorktree?: (worktreePath: string) => Promise<{ ok: true } | { error: string }>;
   saveBrief: (
     parentId: string,
     brief: string
@@ -60,108 +59,63 @@ export type SubagentFlowDeps = {
 
 export async function spawnSubagent(
   deps: SubagentFlowDeps,
-  parentId: string,
-  /** useWorktree: a fresh branch in its own folder (the sheet doesn't offer it now). */
-  input: SubagentSheetInput & { useWorktree?: boolean }
+  parentId: string
 ): Promise<{ ok: true; cardId: string } | { error: string }> {
   const parent = deps.findCard(parentId);
   if (!parent || parent.kind !== "claude") return { error: "parent_missing" };
-  const instruction = input.instruction.trim();
   const ctx = await deps.parentContext(parentId);
-  const parentSummary = "ok" in ctx ? ctx.brief : "";
-  // Nothing to do and nothing to carry on from.
-  if (!instruction && !parentSummary.trim()) return { error: "instruction_required" };
-
-  let cwd = parent.cwd;
-  let worktreeBranch: string | undefined;
-  let createdWorktree: string | undefined;
-  const cleanupWorktree = async () => {
-    if (!createdWorktree || !deps.removeWorktree) return;
-    try {
-      await deps.removeWorktree(createdWorktree);
-    } catch {
-      /* best effort */
-    }
-  };
-  if (input.useWorktree) {
-    worktreeBranch = subagentWorktreeBranch(
-      "custom",
-      Date.now(),
-      Math.random().toString(36).slice(2, 6)
-    );
-    const wt = await deps.addWorktree({ repo: parent.cwd, branch: worktreeBranch });
-    if ("error" in wt) return { error: wt.error };
-    cwd = wt.path;
-    createdWorktree = wt.path;
-  }
 
   const brief = buildSubagentBrief({
-    instruction,
-    allowEdits: input.allowEdits,
     parentTitle: parent.title,
     parentCwd: parent.cwd,
-    parentSummary,
-    worktreeBranch,
-    worktreePath: input.useWorktree ? cwd : undefined,
+    parentSummary: "ok" in ctx ? ctx.brief : "",
   });
   const saved = await deps.saveBrief(parentId, brief);
-  if ("error" in saved) {
-    await cleanupWorktree();
-    return { error: saved.error };
-  }
+  if ("error" in saved) return { error: saved.error };
 
   const spot = deps.freeSpotBeside(parentId, parent.w, parent.h) ?? {
     x: parent.x + parent.w + 120,
     y: parent.y,
   };
-  const meta: SubagentMetaPatch = {
-    parentCardId: parentId,
-    ...(instruction ? { subagentTask: instruction } : {}),
-    ...(input.allowEdits ? {} : { subagentReadOnly: true }),
-    ...(worktreeBranch
-      ? { subagentWorktree: cwd, subagentBranch: worktreeBranch }
-      : {}),
-  };
+  const meta: SubagentMetaPatch = { parentCardId: parentId };
   const child = await deps.openClaude({
-    cwd,
-    title: buildSubagentTitle(
-      instruction,
-      parent.title,
-      t("subagent.titleWord")
-    ),
-    initialPrompt: buildSubagentInitialPrompt(saved.path),
-    addDirs: [saved.dir],
+    cwd: parent.cwd,
+    title: buildSubagentTitle(parent.title, t("subagent.titleWord")),
+    subagentBrief: saved.path,
+    readDirs: [saved.dir],
     layout: { x: spot.x, y: spot.y },
     meta,
   });
-  if (!child) {
-    await cleanupWorktree();
-    return { error: "open_failed" };
-  }
+  if (!child) return { error: "open_failed" };
   deps.updateClaude(child.id, meta);
   deps.linkSubagent(child.id, parentId, { spawn: true });
   return { ok: true, cardId: child.id };
 }
 
-/** "+ 서브" button → sheet → spawn. */
-export function openSubagentSpawner(
+/** Parents whose sub card is still opening, so a double click opens one. */
+const spawning = new Set<string>();
+
+/** "+ 서브" button: the sub card opens right away, ready to be typed into. */
+export async function openSubagentSpawner(
   deps: SubagentFlowDeps,
   parentId: string
-): void {
-  const parent = deps.findCard(parentId);
-  if (!parent || parent.kind !== "claude") return;
-  const children = deps.childrenOf(parentId);
-  openSubagentSheet({
-    activeCount: activeSubagentCount(children),
-    summaryReady: deps.parentContext(parentId),
-    onSubmit: async (input) => {
-      const result = await spawnSubagent(deps, parentId, input);
-      if ("ok" in result) {
-        deps.showToast(t("subagent.spawned"), "ok");
-      }
-      return result;
-    },
-  });
+): Promise<void> {
+  if (spawning.has(parentId)) return;
+  const active = activeSubagentCount(deps.childrenOf(parentId));
+  if (subagentLimitState(active).level === "blocked") {
+    deps.showToast(t("subagent.limitBlocked", { n: String(SUBAGENT_HARD_LIMIT) }), "info");
+    return;
+  }
+  spawning.add(parentId);
+  try {
+    const result = await spawnSubagent(deps, parentId);
+    // "open_failed" already showed its own toast.
+    if ("error" in result && result.error !== "open_failed") {
+      deps.showToast(t("subagent.spawnFailed"), "error", { detail: result.error });
+    }
+  } finally {
+    spawning.delete(parentId);
+  }
 }
 
 /** Child card: "결과 부모로 보내기" → summary + optional git diff --stat into the parent prompt. */

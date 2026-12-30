@@ -202,7 +202,7 @@ export type BoardPaneHandlers = {
   onClaudeInsertText?: (cardId: string, text: string) => void;
   /** 넘기기 아이콘을 다른 Claude 카드(cardId)나 빈 보드(world x/y)에 놓음 */
   onClaudeHandoff?: (sourceCardId: string, target: HandoffTarget) => void;
-  /** "+ 서브" button — open the sub-agent sheet for this Claude card. */
+  /** "+ 서브" button — open a sub-agent card beside this Claude card. */
   onClaudeOpenSubagent?: (cardId: string) => void;
   /** "작업 시작" card: open the PR sheet, or the PR once it exists. */
   /** Child sub-agent card: "결과 부모로 보내기". */
@@ -5143,7 +5143,7 @@ export function createBoardPane(
     const handoffBtn = el.querySelector(
       "[data-claude-handoff]"
     ) as HTMLButtonElement;
-    // "+ 서브" sub-agent sheet trigger.
+    // "+ 서브" trigger.
     const subagentBtn = el.querySelector(
       "[data-claude-subagent]"
     ) as HTMLButtonElement;

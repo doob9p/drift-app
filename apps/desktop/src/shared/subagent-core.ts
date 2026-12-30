@@ -69,29 +69,19 @@ export function activeSubagentCount(
   ).length;
 }
 
-/** `[서브] <first line of the instruction>`, or the parent's title without one. */
-export function buildSubagentTitle(
-  instruction: string,
-  parentTitle: string,
-  word = "서브"
-): string {
-  const task = instruction.trim().split(/[\r\n]/)[0].trim();
-  return `[${word}] ${task || parentTitle.trim() || "Claude"}`.slice(0, 60);
+/** `[서브] <parent's title>` */
+export function buildSubagentTitle(parentTitle: string, word = "서브"): string {
+  return `[${word}] ${parentTitle.trim() || "Claude"}`.slice(0, 60);
 }
 
 export type SubagentBriefInput = {
-  /** Empty = carry on from the parent conversation. */
-  instruction: string;
-  allowEdits: boolean;
   parentTitle: string;
   parentCwd: string;
   parentSummary?: string;
-  worktreeBranch?: string;
-  worktreePath?: string;
 };
 
 /**
- * Multi-line brief saved as a markdown file; the new Claude card reads it.
+ * Background saved as a markdown file for the new sub card to read.
  * Like the handoff sheet, nothing is invented — the parent summary is a
  * zero-token tail of the parent transcript attached by the caller.
  */
@@ -101,20 +91,10 @@ export function buildSubagentBrief(input: SubagentBriefInput): string {
     "",
     `- 부모 카드: ${input.parentTitle.trim() || "Claude"}`,
     `- 부모 폴더: ${input.parentCwd.trim()}`,
-  ];
-  if (input.worktreeBranch) lines.push(`- 작업 브랜치: ${input.worktreeBranch}`);
-  if (input.worktreePath) lines.push(`- 작업 폴더(worktree): ${input.worktreePath}`);
-  lines.push(
-    "",
-    "## 지시",
-    input.instruction.trim() ||
-      "아래 부모 세션 요약을 읽고, 하던 일을 이어서 진행해 줘.",
     "",
     "## 규칙",
-    input.allowEdits
-      ? "지시한 일만 하고, 파일을 고칠 때는 필요한 만큼만 고쳐 줘."
-      : "지시한 일만 하고, 파일은 만들거나 고치지 말아 줘. 터미널 명령으로도 바꾸지 말아 줘."
-  );
+    "할 일은 사용자가 이 카드에 직접 써. 아래 요약은 배경일 뿐이니, 거기 있는 일을 알아서 이어 하지 말고 요청한 일만 해 줘.",
+  ];
   const summary = input.parentSummary?.trim();
   if (summary) lines.push("", "## 부모 세션 요약", summary);
   lines.push(
@@ -125,9 +105,9 @@ export function buildSubagentBrief(input: SubagentBriefInput): string {
   return lines.join("\n") + "\n";
 }
 
-/** Single-line positional prompt for `claude ... -- <prompt>` (newlines are flattened there). */
-export function buildSubagentInitialPrompt(briefPath: string): string {
-  return `서브 에이전트로 일해 줘. 지시서 파일을 읽고 그대로 수행해: ${briefPath}`;
+/** Appended to the sub card's system prompt, so nothing shows up in its chat. */
+export function buildSubagentSystemPrompt(briefPath: string): string {
+  return `This card is a sub-agent of another Claude session. Before handling the user's first request, read ${briefPath} for the parent's context and your rules.`;
 }
 
 /** Local branch name for a sub-agent worktree, e.g. drift/sub/review-1223-091530-ab12 */

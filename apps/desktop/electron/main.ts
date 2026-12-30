@@ -2786,6 +2786,8 @@ function registerIpc(): void {
         rows?: number;
         initialPrompt?: string;
         addDirs?: string[];
+        readDirs?: string[];
+        subagentBrief?: string;
         readOnly?: boolean;
         agent?: string;
         agentModel?: string;
@@ -2808,6 +2810,11 @@ function registerIpc(): void {
         rows,
         initialPrompt:
           typeof payload.initialPrompt === "string" ? payload.initialPrompt : undefined,
+        subagentBrief:
+          typeof payload.subagentBrief === "string" ? payload.subagentBrief : undefined,
+        readDirs: Array.isArray(payload.readDirs)
+          ? payload.readDirs.filter((d): d is string => typeof d === "string")
+          : undefined,
         addDirs: Array.isArray(payload.addDirs)
           ? payload.addDirs.filter((d): d is string => typeof d === "string")
           : undefined,

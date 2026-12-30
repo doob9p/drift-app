@@ -8,6 +8,7 @@ import {
   agentHookCommand,
   agentNodeLauncherSource,
   buildAgentCommand,
+  readAllowRule,
   driftMcpServer,
   DRIFT_MCP_MARKER,
   mergeGeminiMcp,
@@ -220,5 +221,19 @@ describe("Drift MCP for Codex / Gemini cards", () => {
     const old = mergeGeminiMcp({}, driftMcpServer("/old-data/drift-node.sh", "/data/s.cjs"))!;
     const out = mergeGeminiMcp(old, server)!;
     expect((out.mcpServers as Record<string, { args: string[] }>).drift.args[0]).toBe("/data/drift-node.sh");
+  });
+});
+
+describe("readAllowRule", () => {
+  it("allows reading a POSIX folder, spaces included", () => {
+    expect(readAllowRule("/Users/a/Library/Application Support/Drift/handoffs")).toBe(
+      "Read(//Users/a/Library/Application Support/Drift/handoffs/**)"
+    );
+  });
+
+  it("writes a Windows folder the way Claude Code matches it", () => {
+    expect(readAllowRule("C:\\Users\\a\\AppData\\Roaming\\Drift\\handoffs\\")).toBe(
+      "Read(//c/Users/a/AppData/Roaming/Drift/handoffs/**)"
+    );
   });
 });

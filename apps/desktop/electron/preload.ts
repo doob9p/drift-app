@@ -80,6 +80,10 @@ export type DesktopApi = {
     initialPrompt?: string;
     /** Extra folders Claude may read/write (--add-dir). */
     addDirs?: string[];
+    /** Folders Claude may only read, without a folder-trust prompt. */
+    readDirs?: string[];
+    /** Sub-agent brief named in the card's system prompt. */
+    subagentBrief?: string;
     /** Claude only: start without the file-editing tools. */
     readOnly?: boolean;
     /** Run Codex / Gemini CLI in the card instead of Claude Code. */

@@ -1,4 +1,5 @@
 import { MODEL3D_TOOLS } from "./model3d-host";
+import { buildSubagentSystemPrompt } from "../src/shared/subagent-core";
 import { createClaudePrompts } from "./claude-prompts";
 import {
   isAwaitingApproval,
@@ -33,6 +34,7 @@ import {
   mergeGeminiMcp,
   type AgentKind,
   type DriftMcpServer,
+  readAllowRule,
 } from "./agent-cli";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
@@ -941,7 +943,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     cardId: string,
     sessionId: string,
     claudePath: string,
-    extra?: { initialPrompt?: string; addDirs?: string[]; readOnly?: boolean }
+    extra?: { initialPrompt?: string; addDirs?: string[]; readDirs?: string[]; subagentBrief?: string; readOnly?: boolean }
   ): string {
     const settings = writeHookSettings(cardId);
     const mcp = writeMcpConfig(cardId);
@@ -953,6 +955,13 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       .filter((d) => d && existsSync(d))
       .map((d) => ` --add-dir ${quoteForShell(d)}`)
       .join("");
+    const allow = (extra?.readDirs || [])
+      .filter((d) => d && existsSync(d))
+      .map((d) => ` --allowedTools ${quoteForShell(readAllowRule(d))}`)
+      .join("");
+    const system = extra?.subagentBrief
+      ? `${DRIFT_SYSTEM_PROMPT} ${buildSubagentSystemPrompt(extra.subagentBrief)}`
+      : DRIFT_SYSTEM_PROMPT;
     // Bash stays (tests, git diff), so this is not a sandbox.
     const deny = extra?.readOnly ? " --disallowedTools Edit,Write,NotebookEdit" : "";
     // Kickoff prompt as the positional arg: submitted once Claude is ready, so
@@ -961,7 +970,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     // "--" ends option parsing: --add-dir / --mcp-config are variadic and
     // would otherwise swallow the prompt as another path.
     const promptArg = prompt ? ` -- ${quoteForShell(prompt)}` : "";
-    return `${quoteForShell(claudePath)} ${sessionFlag} --settings ${quoteForShell(settings)} --mcp-config ${quoteForShell(mcp)} --append-system-prompt ${quoteForShell(DRIFT_SYSTEM_PROMPT)}${addDirs}${deny}${promptArg}`;
+    return `${quoteForShell(claudePath)} ${sessionFlag} --settings ${quoteForShell(settings)} --mcp-config ${quoteForShell(mcp)} --append-system-prompt ${quoteForShell(system)}${addDirs}${allow}${deny}${promptArg}`;
   }
 
   async function handleHookPost(
@@ -1279,6 +1288,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     rows: number;
     initialPrompt?: string;
     addDirs?: string[];
+    readDirs?: string[];
+    subagentBrief?: string;
     /** Claude only: start without the file-editing tools. */
     readOnly?: boolean;
     /** Run Codex / Gemini instead of Claude. */
@@ -1311,6 +1322,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     const command = buildClaudeCommand(input.cardId, sessionId, cli.path, {
       initialPrompt: input.initialPrompt,
       addDirs: input.addDirs,
+      readDirs: input.readDirs,
+      subagentBrief: input.subagentBrief,
       readOnly: input.readOnly,
     });
     try {

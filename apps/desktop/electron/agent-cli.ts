@@ -224,6 +224,19 @@ export type AgentCommandInput = {
   mcp?: DriftMcpServer;
 };
 
+/**
+ * Claude permission rule that lets a new card read one of Drift's own folders.
+ * Not --add-dir: that stops the card at a "trust this folder?" dialog whose
+ * default answer quits.
+ */
+export function readAllowRule(dir: string): string {
+  const path = dir
+    .replace(/\\/g, "/")
+    .replace(/^([A-Za-z]):/, (_m, drive: string) => `/${drive.toLowerCase()}`)
+    .replace(/\/+$/, "");
+  return `Read(/${path}/**)`;
+}
+
 /** Shell command line that starts the agent CLI in the card's PTY. */
 export function buildAgentCommand(input: AgentCommandInput): string {
   const cli = quoteForShell(input.cliPath);

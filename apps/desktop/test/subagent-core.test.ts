@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   activeSubagentCount,
   buildSubagentBrief,
-  buildSubagentInitialPrompt,
+  buildSubagentSystemPrompt,
   buildSubagentTitle,
   formatSubagentReturnMessage,
   presetForRole,
@@ -27,41 +27,23 @@ describe("subagent-core", () => {
     expect(presetForRole("custom")).toBeUndefined();
   });
 
-  const base = { instruction: "auth.ts 변경을 봐 줘", allowEdits: true, parentTitle: "결제 리팩터링", parentCwd: "/repo" };
+  const base = { parentTitle: "결제 리팩터링", parentCwd: "/repo" };
 
-  it("builds a markdown brief with instruction, parent summary and worktree info", () => {
-    const brief = buildSubagentBrief({
-      ...base,
-      parentSummary: "[사용자]\n결제 모듈을 정리 중",
-      worktreeBranch: "drift/sub/custom-1223-091530-ab12",
-      worktreePath: "/repo.worktrees/x",
-    });
+  it("builds a markdown brief with the parent summary as background only", () => {
+    const brief = buildSubagentBrief({ ...base, parentSummary: "[사용자]\n결제 모듈을 정리 중" });
     expect(brief).toContain("- 부모 카드: 결제 리팩터링");
-    expect(brief).toContain("## 지시\nauth.ts 변경을 봐 줘");
     expect(brief).toContain("## 부모 세션 요약\n[사용자]\n결제 모듈을 정리 중");
-    expect(brief).toContain("작업 브랜치: drift/sub/custom-1223-091530-ab12");
-    expect(brief).toContain("작업 폴더(worktree): /repo.worktrees/x");
-    expect(brief).not.toContain("고치지 말아 줘");
-  });
-
-  it("forbids edits when they are not allowed", () => {
-    expect(buildSubagentBrief({ ...base, allowEdits: false })).toContain("고치지 말아 줘");
-  });
-
-  it("carries on from the parent without an instruction, and omits a missing summary", () => {
-    expect(buildSubagentBrief({ ...base, instruction: " ", parentSummary: "S" })).toContain(
-      "하던 일을 이어서 진행해 줘"
-    );
+    expect(brief).toContain("알아서 이어 하지 말고");
     expect(buildSubagentBrief(base)).not.toContain("## 부모 세션 요약");
   });
 
-  it("builds a single-line initial prompt and titles from the instruction", () => {
-    const prompt = buildSubagentInitialPrompt("/tmp/brief.md");
+  it("builds a single-line system prompt and a title from the parent", () => {
+    const prompt = buildSubagentSystemPrompt("/tmp/brief.md");
     expect(prompt).toContain("/tmp/brief.md");
     expect(prompt).not.toMatch(/[\r\n]/);
-    expect(buildSubagentTitle("버튼 색 바꾸기\n자세히", "P")).toBe("[서브] 버튼 색 바꾸기");
-    expect(buildSubagentTitle(" ", "P")).toBe("[서브] P");
-    expect(buildSubagentTitle("아주 긴 지시".repeat(20), "P").length).toBeLessThanOrEqual(60);
+    expect(buildSubagentTitle("결제")).toBe("[서브] 결제");
+    expect(buildSubagentTitle(" ")).toBe("[서브] Claude");
+    expect(buildSubagentTitle("아주 긴 제목".repeat(20)).length).toBeLessThanOrEqual(60);
   });
 
   it("warns from the soft limit and blocks at the hard limit", () => {

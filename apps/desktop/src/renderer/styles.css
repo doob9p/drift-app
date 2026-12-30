@@ -11140,53 +11140,6 @@ html.is-mac .update-bar {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-/* "+ 서브" 모달 */
-.modal.modal-subagent {
-  width: min(560px, calc(100vw - 2rem));
-}
-.subagent-instruction {
-  min-height: 84px;
-  resize: vertical;
-  padding: 0.5rem 0.6rem;
-  border-color: var(--line);
-  border-radius: 8px;
-  background: var(--term);
-  font-size: 0.78rem;
-  line-height: 1.5;
-}
-.modal-subagent .actions { align-items: center; }
-.subagent-check {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-right: auto;
-  font-size: 0.78rem;
-  cursor: pointer;
-}
-.subagent-check input { width: auto; flex: none; padding: 0; margin: 0; }
-.subagent-limit,
-.subagent-error {
-  padding: 0.4rem 0.55rem;
-  border-radius: 8px;
-  font-size: 0.74rem;
-}
-.subagent-limit {
-  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-  color: var(--warn);
-}
-.subagent-limit.is-blocked {
-  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-  color: var(--danger);
-}
-.subagent-error {
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-  color: var(--danger);
-}
-.subagent-limit.is-hidden,
-.subagent-error.is-hidden { display: none; }
-
 .modal.modal-handoff {
   width: min(680px, calc(100vw - 2rem));
 }
