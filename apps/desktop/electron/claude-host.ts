@@ -1,11 +1,11 @@
 import { MODEL3D_TOOLS } from "./model3d-host";
 import { createClaudePrompts } from "./claude-prompts";
 import {
-  bracketedPaste,
   isAwaitingApproval,
   notePromptClose,
   notePromptOpen,
   sanitizePaste,
+  submitPrompt,
 } from "./inbox/paste";
 import type { ClaudePrompt } from "../src/shared/claude-prompts-core";
 import {
@@ -233,8 +233,6 @@ process.stdin.on("data", (chunk) => {
 });
 `;
 
-/** Codex / Gemini: Enter after a pasted message, once the paste landed (as handoff:deliver). */
-const AGENT_ENTER_DELAY_MS = 300;
 
 /** How long a question or approval may wait for a click on its card (seconds). */
 const PROMPT_HOOK_TIMEOUT_S = 6 * 60 * 60;
@@ -1121,21 +1119,13 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
           sendJson(res, 400, { error: "session and message are required" });
           return;
         }
-        // Bracketed paste + Enter (same idea as Patchbay). Codex / Gemini read
-        // an Enter that arrives with the paste as a newline, so it goes alone.
-        const paste = bracketedPaste(String(message), "\n");
-        const ok = hit.agent
-          ? deps.writeToTab(hit.tabId, paste)
-          : deps.writeToTab(hit.tabId, `${paste}\r`);
+        const ok = submitPrompt(hit, String(message), {
+          write: deps.writeToTab,
+          latest: () => deps.listOtherSessions(cardId).find((p) => p.cardId === hit.cardId),
+        });
         if (!ok) {
           sendJson(res, 500, { error: "Target session PTY is not available" });
           return;
-        }
-        if (hit.agent) {
-          setTimeout(() => {
-            const now = deps.listOtherSessions(cardId).find((p) => p.cardId === hit.cardId);
-            if (now && !isAwaitingApproval(now)) deps.writeToTab(now.tabId, "\r");
-          }, AGENT_ENTER_DELAY_MS);
         }
         deps.onSessionSend?.(cardId, hit.cardId);
         sendJson(res, 200, { result: "sent" });

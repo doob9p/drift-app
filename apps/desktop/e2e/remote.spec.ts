@@ -1,0 +1,102 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { expect, test } from "./drift";
+
+test.skip(process.platform === "win32", "the shell commands and fake CLI are POSIX only");
+
+test("a paired phone sees a card, answers its approval and types into it", async ({ drift }) => {
+  process.env.DRIFT_REMOTE_HOST = "127.0.0.1";
+  const { app, page } = await drift.launch();
+  delete process.env.DRIFT_REMOTE_HOST;
+
+  // Settings → Remote access: turn on, show the QR.
+  await page.click('.rail-btn[data-nav="settings"]');
+  await page.click('[data-settings-cat="remote"]');
+  // The checkbox itself is transparent: the track is what the user sees.
+  await expect(page.locator("#settings-remote .settings-switch-track")).toBeVisible();
+  await page.check("#settings-remote-enabled");
+  await page.locator("#settings-remote button").first().click();
+  const link = await page.locator(".settings-remote-qr img").getAttribute("data-url");
+  expect(link).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#code=/);
+
+  // A saved conversation for the card to resume.
+  const sessionId = "11111111-2222-4333-8444-555555555555";
+  const transcripts = path.join(drift.home, ".claude", "projects", drift.project.replace(/[^a-zA-Z0-9]/g, "-"));
+  mkdirSync(transcripts, { recursive: true });
+  const line = (type: "user" | "assistant", content: unknown, n: number) =>
+    JSON.stringify({ type, uuid: `u${n}`, timestamp: new Date().toISOString(), cwd: drift.project, message: { role: type, content } });
+  writeFileSync(
+    path.join(transcripts, `${sessionId}.jsonl`),
+    `${line("user", "테스트 돌려줘", 1)}\n${line("assistant", [{ type: "text", text: "**통과**했습니다 <img src=x onerror=alert(1)>" }], 2)}\n`
+  );
+
+  const card = await page.evaluate(
+    (input) => window.cursorTerm.openClaude({ ...input, title: "원격 카드", cols: 80, rows: 24 }),
+    { cwd: drift.project, sessionId }
+  );
+  if (!("cardId" in card)) throw new Error("the card did not open");
+
+  // The "phone": a narrow window on the same link.
+  const opening = app.waitForEvent("window");
+  await app.evaluate(({ BrowserWindow }, url) => {
+    const win = new BrowserWindow({ width: 390, height: 780, webPreferences: { sandbox: true } });
+    void win.loadURL(url);
+  }, link!);
+  const phone = await opening;
+  await phone.locator(".row", { hasText: "원격 카드" }).click();
+  await expect(phone.locator("h1")).toHaveText("원격 카드");
+
+  // The QR leaves the Mac's screen once it is used.
+  await expect(page.locator(".settings-remote-qr")).toHaveCount(0);
+
+  // Conversation is the first screen; HTML in it stays text.
+  await expect(phone.locator(".msg.user")).toHaveText("테스트 돌려줘");
+  await expect(phone.locator(".msg.assistant strong")).toHaveText("통과");
+  await expect(phone.locator(".msg.assistant")).toContainText("<img src=x");
+  await expect(phone.locator(".msg img")).toHaveCount(0);
+  await phone.screenshot({ path: "test-results/remote-phone-chat.png" });
+
+  // Terminal: what the card's shell prints shows up on the phone.
+  await phone.getByRole("button", { name: /^(터미널|Terminal)$/ }).click();
+  await page.evaluate((tabId) => window.cursorTerm.writeTerminal(tabId, "echo remote-$((40+2))\r"), card.tabId);
+  await expect(phone.locator(".term .xterm-rows")).toContainText("remote-42");
+
+  // Approval: a permission request, as Claude Code's hook sends it.
+  const dataDir = await app.evaluate(() => process.env.DRIFT_USER_DATA!);
+  const settings = readFileSync(path.join(dataDir, "drift", "claude-hooks", `${card.cardId}.json`), "utf8");
+  const hook = /http:\/\/127\.0\.0\.1:\d+\/hook\/[^"'\\\s]+\/prompt(?![-\w])/.exec(settings)![0];
+  const decision = fetch(hook, {
+    method: "POST",
+    body: JSON.stringify({ tool_name: "Bash", tool_input: { command: "npm run remote-check" } }),
+  }).then((r) => r.json());
+  await expect(phone.locator(".prompt pre")).toHaveText("npm run remote-check");
+  await phone.screenshot({ path: "test-results/remote-phone-prompt.png" });
+  await phone.getByRole("button", { name: /^(허용|Allow)$/ }).click();
+  expect(await decision).toMatchObject({ hookSpecificOutput: { decision: { behavior: "allow" } } });
+  await expect(phone.locator(".prompt")).toHaveCount(0);
+
+  // Input: the text box types into the card.
+  await phone.locator(".composer textarea").fill("echo 폰에서-$((1+1))");
+  await phone.getByRole("button", { name: /^(보내기|Send)$/ }).click();
+  await expect(phone.locator(".term .xterm-rows")).toContainText("폰에서-2");
+  await phone.screenshot({ path: "test-results/remote-phone-terminal.png" });
+
+  // A second pairing by pasting the link, as a home-screen app has to.
+  await phone.evaluate(() => fetch("/api/state"));
+  await phone.context().clearCookies();
+  await phone.reload();
+  await page.locator("#settings-remote button", { hasText: /^(휴대폰 연결|Connect a phone)$/ }).click();
+  const second = await page.locator(".settings-remote-qr img").getAttribute("data-url");
+  await phone.locator(".pair input").fill(second!);
+  await phone.locator(".pair button").click();
+  await expect(phone.locator(".row", { hasText: "원격 카드" })).toBeVisible();
+
+  // Disconnecting on the Mac shuts the phone out.
+  const revoke = page.locator("#settings-remote button", { hasText: /^(연결 해제|Disconnect)$/ });
+  while (await revoke.count()) {
+    const left = await revoke.count();
+    await revoke.last().click();
+    await expect(revoke).toHaveCount(left - 1);
+  }
+  await expect(phone.locator(".message")).toHaveText(/QR/);
+});

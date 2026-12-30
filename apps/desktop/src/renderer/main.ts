@@ -14,6 +14,7 @@ import {
   joinFsPath,
   parseTerminalLinkText,
 } from "./terminal-links.js";
+import { createRemoteSettings } from "./remote-settings.js";
 import type { DesktopApi } from "../../electron/preload";
 import type { BoardSizeId, LocalShellId, SavedSession } from "@drift/core";
 import {
@@ -748,6 +749,10 @@ app.innerHTML = `
             <span class="settings-side-ico" aria-hidden="true">${icons.inbox(15)}</span>
             <span>수신함</span>
           </button>
+          <button type="button" class="settings-side-item" data-settings-cat="remote">
+            <span class="settings-side-ico" aria-hidden="true">${icons.globe(15)}</span>
+            <span data-i18n="settings.cat.remote">Remote access</span>
+          </button>
           <button type="button" class="settings-side-item" data-settings-cat="permissions">
             <span class="settings-side-ico" aria-hidden="true">${icons.shield(15)}</span>
             <span data-i18n="settings.cat.permissions">Permissions</span>
@@ -964,6 +969,10 @@ app.innerHTML = `
         </div>
 
         <div class="settings-pane hidden" data-settings-pane="inbox" id="settings-inbox"></div>
+
+        <div class="settings-pane hidden" data-settings-pane="remote">
+          <div class="settings-about" id="settings-remote"></div>
+        </div>
 
         <div class="settings-pane hidden" data-settings-pane="permissions">
           <div class="settings-about" id="settings-perms"></div>
@@ -4597,12 +4606,16 @@ function refitTerminals(opts?: { force?: boolean }): void {
   }
 }
 
-type SettingsCategory = "general" | "board" | "inbox" | "permissions" | "updates";
+type SettingsCategory = "general" | "board" | "inbox" | "remote" | "permissions" | "updates";
 
 let activeNav: NavId = "sessions";
 let settingsModalOpen = false;
 let navBeforeSettings: Exclude<NavId, "settings"> = "sessions";
 let settingsCategory: SettingsCategory = "general";
+
+let remoteSettingsPane: ReturnType<typeof createRemoteSettings> | null = null;
+const remoteSettings = () =>
+  (remoteSettingsPane ??= createRemoteSettings(document.getElementById("settings-remote")!, api.remote));
 
 type PermKind = "screen" | "accessibility";
 
@@ -4650,6 +4663,8 @@ function setSettingsCategory(cat: SettingsCategory): void {
       pane.classList.toggle("hidden", pane.dataset.settingsPane !== cat);
     });
   if (cat === "permissions") void renderSettingsPermissions();
+  if (cat === "remote") void remoteSettings().show();
+  else remoteSettingsPane?.hide();
 }
 
 function openSettingsModal(category?: SettingsCategory): void {
@@ -4673,6 +4688,7 @@ function openSettingsModal(category?: SettingsCategory): void {
 function closeSettingsModal(): void {
   if (!settingsModalOpen) return;
   settingsModalOpen = false;
+  remoteSettingsPane?.hide();
   els.modalSettings.classList.add("hidden");
   activeNav = navBeforeSettings;
   document.querySelectorAll<HTMLElement>(".rail-btn[data-nav]").forEach((btn) => {

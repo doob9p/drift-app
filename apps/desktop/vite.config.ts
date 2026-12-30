@@ -85,6 +85,8 @@ export default defineConfig({
                 __dirname,
                 "../../packages/host-ssh/src"
               ),
+              // package.json 의 module 필드가 없는 파일(lib/xterm.mjs)을 가리킨다
+              "@xterm/headless": path.join(path.dirname(require.resolve("@xterm/headless")), "xterm-headless.mjs"),
               // ndarray-pixels(Node)는 sharp 네이티브를 최상위 import → 패키지 앱이 시작 시 죽는다. 스텁으로 대체
               "ndarray-pixels": path.resolve(__dirname, "electron/stubs/ndarray-pixels.ts"),
             },

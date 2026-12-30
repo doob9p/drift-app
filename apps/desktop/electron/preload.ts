@@ -1,3 +1,4 @@
+import type { RemoteStatus } from "../src/shared/remote-core";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { PipelineRun, PipelineStageKey } from "./pipelines";
 import type { ClaudeModelCatalog } from "./claude-models";
@@ -1089,10 +1090,21 @@ export type DesktopApi = {
   inbox: InboxBridge;
   handoff: HandoffBridge;
   subagent: SubagentBridge;
+  remote: RemoteBridge;
   permissions: {
     status: () => Promise<PermissionStatus>;
     request: (kind: "screen" | "accessibility") => Promise<PermissionStatus>;
   };
+};
+
+// Phone access (electron/remote/control.ts)
+export type RemoteBridge = {
+  status: () => Promise<RemoteStatus>;
+  setEnabled: (enabled: boolean) => Promise<RemoteStatus>;
+  /** A one-time link and its QR image; null while the server is not listening. */
+  pair: () => Promise<{ url: string; qr: string } | null>;
+  revoke: (deviceId: string) => Promise<RemoteStatus>;
+  onStatus: (cb: (status: RemoteStatus) => void) => () => void;
 };
 
 // 넘기기 (electron/handoff.ts 와 짝)
@@ -1682,6 +1694,17 @@ const api: DesktopApi = {
       ipcRenderer.invoke("subagent:parent-context", cardId),
     childSummary: (input) =>
       ipcRenderer.invoke("subagent:child-summary", input),
+  },
+  remote: {
+    status: () => ipcRenderer.invoke("remote:status"),
+    setEnabled: (enabled) => ipcRenderer.invoke("remote:set-enabled", enabled),
+    pair: () => ipcRenderer.invoke("remote:pair"),
+    revoke: (deviceId) => ipcRenderer.invoke("remote:revoke", deviceId),
+    onStatus: (cb) => {
+      const handler = (_e: unknown, status: RemoteStatus) => cb(status);
+      ipcRenderer.on("remote:status", handler);
+      return () => ipcRenderer.off("remote:status", handler);
+    },
   },
   permissions: {
     status: () => ipcRenderer.invoke("permissions:status"),
