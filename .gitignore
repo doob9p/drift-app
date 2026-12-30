@@ -14,3 +14,5 @@ apps/desktop/resources/win-openssh/*
 !apps/desktop/resources/win-openssh/.gitkeep
 apps/desktop/resources/agent-desktop/*
 !apps/desktop/resources/agent-desktop/.gitkeep
+test-results
+playwright-report

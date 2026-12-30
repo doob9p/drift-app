@@ -34,6 +34,7 @@ npm test             # @drift/desktop vitest run (test/**/*.test.ts)
 npm run test:coverage  # 커버리지 측정 (기준선 2026-12-30: 구문 19%, packages/core 98%. 임계값 없음)
 npm run build        # vite build → apps/desktop/dist(무시), dist-electron(추적)
 ./scripts/verify.sh  # typecheck → test → build (--fast: build 생략)
+npm run test:e2e     # build 후 Playwright로 실제 앱 실행(apps/desktop/e2e, macOS). 실행 중에는 키 입력이 테스트 창에 섞일 수 있다
 ```
 
 - `apps/desktop/dist-electron/*.js`는 저장소에 커밋된 빌드 산출물이다. 기능 변경 diff와 섞지 않는다 (`verify.sh`는 실행 전 깨끗했던 경우 원복한다).
