@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { splitRefs } from "../src/shared/claude-chat-refs-core";
+import { splitRefs, wrapBrief } from "../src/shared/claude-chat-refs-core";
 
 describe("splitRefs", () => {
   it("takes a whole PDF and a web card out of the message", () => {
@@ -28,6 +28,14 @@ describe("splitRefs", () => {
       label: "설계서",
       page: 4,
     });
+  });
+
+  it("folds an inbox brief whole, with where it came from", () => {
+    const body = '# 작업\n\n"핵심" (설계서.pdf p.3)';
+    const { text, refs } = splitRefs(`${wrapBrief('결과 "코드"', "홍길동", "back, front", body)} 진행해`);
+    expect(text).toBe("진행해");
+    expect(refs).toHaveLength(1);
+    expect(refs[0]).toMatchObject({ kind: "brief", label: "결과  코드", from: "홍길동", channels: "back, front", body });
   });
 
   it("leaves ordinary text alone", () => {

@@ -14937,6 +14937,21 @@ button.git-session:hover {
   white-space: normal;
 }
 .claude-chat-attachment .claude-chat-ref { margin: 0; max-width: 18rem; }
+.claude-chat-brief { border-left: 3px solid var(--accent); min-width: min(14rem, 100%); }
+.claude-chat-brief summary { display: flex; flex-direction: column; gap: 0.15rem; cursor: pointer; list-style: none; }
+.claude-chat-brief summary::-webkit-details-marker { display: none; }
+.claude-chat-brief-source { color: var(--text-2); }
+.claude-chat-brief-title { font-weight: 600; overflow-wrap: anywhere; }
+.claude-chat-brief-body {
+  max-height: 14rem;
+  overflow: auto;
+  padding-top: 0.3rem;
+  border-top: 1px solid var(--line-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-weight: 400;
+  user-select: text;
+}
 .claude-chat-ref-name { display: flex; align-items: center; gap: 0.35rem; overflow-wrap: anywhere; }
 .claude-chat-ref-name svg { flex: none; }
 .claude-chat-ref-quote {

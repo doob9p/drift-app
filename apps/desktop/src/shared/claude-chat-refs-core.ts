@@ -1,20 +1,41 @@
 /**
  * References Drift types into a prompt (a dropped PDF or web card, a picked
- * passage). The CLI gets the text as it is; the chat view shows each as a chip.
+ * passage, an inbox brief). The CLI gets the text as it is; the chat view shows each as a chip.
  */
 export type ChatRef = {
   raw: string;
-  kind: "pdf" | "web";
+  kind: "pdf" | "web" | "brief";
   label: string;
   /** Board card it came from, when the text names one. */
   cardId?: string;
   page?: number;
   quote?: string;
+  /** Inbox brief: who sent it, the channels it came from, and what it says. */
+  from?: string;
+  channels?: string;
+  body?: string;
 };
+
+/** An inbox brief with where it came from, so the chat view can fold it into one card. */
+export function wrapBrief(title: string, from: string, channels: string, body: string): string {
+  const attr = (s: string) => s.replace(/["\r\n]+/g, " ").trim();
+  return `[drift-brief "${attr(title)}" "${attr(from)}" "${attr(channels)}"]\n${body}\n[/drift-brief]`;
+}
 
 type Rule = { re: RegExp; read: (m: RegExpMatchArray) => Omit<ChatRef, "raw"> };
 
 const RULES: Rule[] = [
+  // Ahead of the rest: what a brief quotes inside itself stays part of it.
+  {
+    re: /\[drift-brief "([^"\r\n]*)" "([^"\r\n]*)" "([^"\r\n]*)"\](?:\r\n?|\n)([\s\S]*?)(?:\r\n?|\n)\[\/drift-brief\]/g,
+    read: (m) => ({
+      kind: "brief",
+      label: m[1]!,
+      from: m[2]!,
+      channels: m[3]!,
+      body: m[4]!.replace(/\r\n?/g, "\n"),
+    }),
+  },
   // A whole PDF. Older messages carry a p.N: it was only where the viewer stood.
   {
     re: /\[pdf(?::([\w-]+))? "([^"\n]*)" "[^"\n]*"(?: p\.\d+)?\]/g,

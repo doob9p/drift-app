@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { Notification, app, net, powerMonitor, safeStorage } from "electron";
 import { io, type Socket } from "socket.io-client";
 import { runClaudePrint } from "../claude-print";
+import { wrapBrief } from "../../src/shared/claude-chat-refs-core";
 
 export const INBOX_CHANNELS = ["aos", "ios", "web", "back"] as const;
 export type InboxChannel = (typeof INBOX_CHANNELS)[number];
@@ -687,7 +688,7 @@ export function createInboxService(opts: {
     const s = opts.listClaudeSessions().find((x) => x.cardId === cardId);
     if (!s) return { error: "그 Claude 세션이 닫혔습니다" };
     const top = prefs.prefix.trim().replaceAll("{채널}", e.chs.join(", "));
-    const msg = top ? `${top}\n\n${entryText(e).trim()}` : entryText(e).trim();
+    const msg = wrapBrief(e.title, e.from, e.chs.join(", "), top ? `${top}\n\n${entryText(e).trim()}` : entryText(e).trim());
     // 여러 줄을 한 덩어리로 넣으려고 붙여넣기(bracketed paste)로 보내고, Enter 는 따로 보낸다
     const inChat = intoChat && !run;
     if (!inChat && !opts.writeToTab(s.tabId, `\x1b[200~${msg.replace(/\r?\n/g, "\r")}\x1b[201~`)) return { error: "세션 터미널에 쓸 수 없습니다" };
