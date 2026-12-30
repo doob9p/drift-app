@@ -6,7 +6,12 @@ test.skip(process.platform === "win32", "the shell commands and fake CLI are POS
 
 test("a paired phone sees a card, answers its approval and types into it", async ({ drift }) => {
   process.env.DRIFT_REMOTE_HOST = "127.0.0.1";
+  // The card here is a bare shell standing in for an agent CLI, so it has to
+  // understand bracketed paste like one. macOS's bash 3.2 (CI runners) does not.
+  const shell = process.env.SHELL;
+  process.env.SHELL = "/bin/zsh";
   const { app, page } = await drift.launch();
+  process.env.SHELL = shell;
   delete process.env.DRIFT_REMOTE_HOST;
 
   // Settings → Remote access: turn on, show the QR.
