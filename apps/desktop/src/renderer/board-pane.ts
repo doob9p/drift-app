@@ -85,7 +85,8 @@ import {
 } from "./pdf-view.js";
 import { diffPdfs } from "./pdf-diff.js";
 import { mountSheetViewer, type SheetFile, type SheetViewer, type SheetWrite } from "./sheet-view.js";
-import { askFsChoice } from "./files-tree.js";
+import { askFsChoice, openFsMenu } from "./files-tree.js";
+import { copyText } from "./clipboard.js";
 import { showToast } from "./toast.js";
 import { SHEET_FILE_RE } from "./sheet-path.js";
 import { SUBAGENT_ROLE_PRESETS } from "../shared/subagent-core.js";
@@ -6813,6 +6814,10 @@ export function createBoardPane(
             focus: "save",
           }),
         notify: (text, kind) => showToast(text, kind),
+        openMenu: (x, y, items) =>
+          openFsMenu({ getBoundingClientRect: () => new DOMRect(x, y, 0, 0) }, items),
+        readClipboard: () => window.cursorTerm.readClipboardText(),
+        writeClipboard: (text) => copyText(text),
         onSheet: (name) => {
           card.sheet = name;
           schedulePersist();
@@ -6835,6 +6840,10 @@ export function createBoardPane(
             t("board.sheet.truncated", { rows: String(rows), cols: String(cols) }),
           readOnly: t("board.sheet.readOnly"),
           locked: t("board.sheet.arrayLocked"),
+          cut: t("board.sheet.cut"),
+          copy: t("board.sheet.copy"),
+          paste: t("board.sheet.paste"),
+          clear: t("board.sheet.clear"),
           saved: t("editor.saved"),
           saveError: (code) =>
             code === "array"

@@ -13,6 +13,7 @@ import {
   type SheetEdit,
   type SheetWidth,
 } from "../shared/sheet-input.js";
+import { cellsIn, rangeOf, usedSize, type Pos, type Range, type Whole } from "./sheet-select.js";
 
 export const SHEET_ZOOM_MIN = 0.5;
 export const SHEET_ZOOM_MAX = 2.5;
@@ -84,6 +85,9 @@ export function mountSheetViewer(
     askDiscard: () => Promise<boolean>;
     askClose: () => Promise<"save" | "discard" | "cancel">;
     notify: (text: string, kind: "ok" | "error" | "info") => void;
+    openMenu: (x: number, y: number, items: Array<{ label: string; run: () => void }>) => void;
+    readClipboard: () => Promise<string>;
+    writeClipboard: (text: string) => Promise<boolean>;
     text: {
       loading: string;
       empty: string;
@@ -93,6 +97,10 @@ export function mountSheetViewer(
       locked: string;
       saved: string;
       saveError: (code: string) => string;
+      cut: string;
+      copy: string;
+      paste: string;
+      clear: string;
     };
   }
 ): SheetViewer {
@@ -115,12 +123,18 @@ export function mountSheetViewer(
   let table: HTMLTableElement | null = null;
   /** grid[ri][ci]: the cell drawn at a visible position (merges repeat). */
   let grid: Spot[][] = [];
-  const cursors = new Map<string, { ri: number; ci: number }>();
+  /**
+   * `ri`/`ci` = the active cell, `end` = the far corner of the selected range.
+   * `start` = the near corner, when the active cell is not on it.
+   */
+  type Cursor = Pos & { start?: Pos; end?: Pos; whole?: Whole };
+  const cursors = new Map<string, Cursor>();
   let tabFrom: number | null = null;
   let mode: Mode = "idle";
   /** The cell being edited. */
   let editing: Spot | null = null;
-  let copied: { text: string; formula: string; r: number; c: number } | null = null;
+  /** The last block copied here, so its formulas can move with a paste. */
+  let copied: { text: string; cells: Array<Array<{ formula: string; r: number; c: number } | null>> } | null = null;
 
   const host = document.createElement("div");
   host.className = "sheet-grid";
@@ -231,7 +245,12 @@ export function mountSheetViewer(
     if (editor.parentElement !== body || host.parentElement !== body) body.replaceChildren(host, editor);
     bar.hidden = false;
     applyZoom();
-    select(cursor().ri, cursor().ci, false);
+    const at = cursor();
+    select(at.ri, at.ci, false);
+    if (at.end) {
+      cursors.set(active!, { ...at, ...clamp(at), end: clamp(at.end) });
+      highlight();
+    }
   };
 
   function buildTable(sheet: SheetData): HTMLTableElement {
@@ -289,7 +308,7 @@ export function mountSheetViewer(
 
   /* ── Selection ── */
 
-  const cursor = (): { ri: number; ci: number } => cursors.get(active!) ?? { ri: 0, ci: 0 };
+  const cursor = (): Cursor => cursors.get(active!) ?? { ri: 0, ci: 0 };
   const current = (): Spot | null => (table ? (grid[cursor().ri]?.[cursor().ci] ?? null) : null);
 
   const showBar = (spot: Spot): void => {
@@ -298,19 +317,93 @@ export function mountSheetViewer(
     fx.readOnly = readOnly();
   };
 
+  const clamp = ({ ri, ci }: Pos): Pos => ({
+    ri: Math.min(grid.length - 1, Math.max(0, ri)),
+    ci: Math.min(data!.cols.length - 1, Math.max(0, ci)),
+  });
+
+  const range = (): Range => {
+    const at = cursor();
+    return rangeOf(grid, at.start ?? at, at.end ?? at, at.whole);
+  };
+
+  function highlight(): void {
+    if (!table) return;
+    table
+      .querySelectorAll(".is-selected, .is-head, .is-in-range")
+      .forEach((el) => el.classList.remove("is-selected", "is-head", "is-in-range"));
+    const spot = current();
+    if (!spot) return;
+    spot.td.classList.add("is-selected");
+    const box = cursor().end ? range() : null;
+    const head = table.tHead!.rows[0]!.cells;
+    const rows = table.tBodies[0]!.rows;
+    if (!box) {
+      head[spot.ci + 1]?.classList.add("is-head");
+      rows[spot.ri]!.cells[0]!.classList.add("is-head");
+      return;
+    }
+    for (let x = box.left; x <= box.right; x++) head[x + 1]?.classList.add("is-head");
+    for (let y = box.top; y <= box.bottom; y++) {
+      rows[y]!.cells[0]!.classList.add("is-head");
+    }
+    // A merge that only reaches into a picked row / column stays unmarked.
+    for (const s of selected()) s.td.classList.add("is-in-range");
+  }
+
   function select(ri: number, ci: number, scroll = true): void {
     if (!table || !grid.length) return;
-    ri = Math.min(grid.length - 1, Math.max(0, ri));
-    ci = Math.min(data!.cols.length - 1, Math.max(0, ci));
-    cursors.set(active!, { ri, ci });
-    const spot = grid[ri]![ci]!;
-    table.querySelectorAll(".is-selected, .is-head").forEach((el) => el.classList.remove("is-selected", "is-head"));
-    spot.td.classList.add("is-selected");
-    table.tHead!.rows[0]!.cells[spot.ci + 1]?.classList.add("is-head");
-    table.tBodies[0]!.rows[spot.ri]!.cells[0]!.classList.add("is-head");
+    cursors.set(active!, clamp({ ri, ci }));
+    const spot = current()!;
+    highlight();
     showBar(spot);
     if (scroll) reveal(spot.td);
     placeEditor();
+  }
+
+  /** Stretch the selection from the active cell to another one. */
+  function extend(to: Pos, whole?: Whole): void {
+    if (!table || !grid.length) return;
+    const { ri, ci, start } = cursor();
+    const end = clamp(to);
+    const one = !whole && !start && end.ri === ri && end.ci === ci;
+    cursors.set(active!, one ? { ri, ci } : { ri, ci, start, end, whole });
+    highlight();
+  }
+
+  const lastRow = (): number => grid.length - 1;
+  const lastCol = (): number => data!.cols.length - 1;
+
+  /** Whole columns / rows between two headers, or everything. */
+  function pick(whole: Whole, from: number, to: number = from): void {
+    if (!table || !grid.length) return;
+    const start = { ri: whole === "row" ? from : 0, ci: whole === "col" ? from : 0 };
+    const end = { ri: whole === "row" ? to : lastRow(), ci: whole === "col" ? to : lastCol() };
+    // Typing goes to the active cell, so it must not be a merge reaching in from outside.
+    const box = rangeOf(grid, start, end, whole);
+    const own = cellsIn(grid, box).flatMap((row) => row.filter((s): s is Spot => !!s));
+    const first = own.find((s) => (whole === "row" ? s.ri === start.ri : s.ci === start.ci)) ?? own[0] ?? start;
+    cursors.set(active!, { ri: first.ri, ci: first.ci, start, end, whole });
+    highlight();
+    showBar(current()!);
+    placeEditor();
+  }
+
+  /** Shift+arrow: move the far corner until the selection changes. */
+  function stretch(dr: number, dc: number, toEdge: boolean): void {
+    let end = cursor().end ?? cursor();
+    const before = JSON.stringify(range());
+    for (;;) {
+      const next = clamp({
+        ri: toEdge && dr ? (dr < 0 ? 0 : lastRow()) : end.ri + dr,
+        ci: toEdge && dc ? (dc < 0 ? 0 : lastCol()) : end.ci + dc,
+      });
+      const stuck = next.ri === end.ri && next.ci === end.ci;
+      end = next;
+      extend(end);
+      if (stuck || toEdge || JSON.stringify(range()) !== before) break;
+    }
+    reveal(grid[end.ri]![end.ci]!.td);
   }
 
   /** Box of a cell in the scroll area's own pixels, whatever the board zoom is. */
@@ -545,8 +638,9 @@ export function mountSheetViewer(
     if (code === "KeyS" && !e.shiftKey) void save();
     else if (mode === "idle" && code === "KeyZ") (e.shiftKey ? redo : undo)();
     else if (mode === "idle" && code === "KeyY") redo();
-    // Selecting "all" of the hidden editor would do nothing useful.
-    else if (!(mode === "idle" && code === "KeyA")) return false;
+    // ⌘A picks the whole sheet, not the text of the hidden editor.
+    else if (mode === "idle" && code === "KeyA") pick("all", 0);
+    else return false;
     e.preventDefault();
     e.stopPropagation();
     return true;
@@ -563,10 +657,16 @@ export function mountSheetViewer(
       e.preventDefault();
       const { ri, ci } = cursor();
       const [dr, dc] = ARROWS[e.key]!;
+      if (e.shiftKey) return stretch(dr, dc, true);
       select(dr ? (dr < 0 ? 0 : grid.length - 1) : ri, dc ? (dc < 0 ? 0 : data!.cols.length - 1) : ci);
       return;
     }
-    if (e.key in ARROWS) {
+    if (e.shiftKey && e.key in ARROWS) {
+      tabFrom = null;
+      stretch(...ARROWS[e.key]!, false);
+    } else if (e.key === "Escape" && cursor().end) {
+      select(cursor().ri, cursor().ci, false);
+    } else if (e.key in ARROWS) {
       tabFrom = null;
       move(...ARROWS[e.key]!);
     } else if (e.key === "Tab") {
@@ -580,10 +680,8 @@ export function mountSheetViewer(
     else if (e.key === "PageUp") select(cursor().ri - 15, cursor().ci);
     else if (e.key === "PageDown") select(cursor().ri + 15, cursor().ci);
     else if (e.key === "F2") beginEdit("edit");
-    else if (e.key === "Delete" || e.key === "Backspace") {
-      const spot = current();
-      if (spot && !blocked(spot)) apply([{ r: spot.r, c: spot.c, value: "" }]);
-    } else return;
+    else if (e.key === "Delete" || e.key === "Backspace") clear();
+    else return;
     e.preventDefault();
   });
 
@@ -630,55 +728,94 @@ export function mountSheetViewer(
     if (mode === "bar") commit();
   });
 
-  /* ── Clipboard (one cell out, a block in) ── */
+  /* ── Clipboard ── */
+
+  /** Cells of the selection that can be changed; says why when some cannot. */
+  const writable = (spots: Spot[]): Spot[] => {
+    if (!spots.length || (readOnly() && blocked(spots[0]!))) return [];
+    const open = spots.filter((s) => !workbook!.cell(active!, s.r, s.c).locked);
+    if (open.length < spots.length) opts.notify(opts.text.locked, "info");
+    return open;
+  };
+  const selected = (): Spot[] => (current() ? cellsIn(grid, range()).flat().filter((s): s is Spot => !!s) : []);
+
+  const clear = (): void => apply(writable(selected()).map(({ r, c }) => ({ r, c, value: "" })));
+
+  /** The selection as tab separated text. */
+  function copyBlock(): string {
+    const spots = cellsIn(grid, range());
+    const texts = spots.map((row) => row.map((s) => s?.td.textContent ?? ""));
+    const size = usedSize(texts, cursor().whole);
+    const text = texts
+      .slice(0, size.rows)
+      .map((row) => row.slice(0, size.cols).map((t) => encodeField(t, "\t")).join("\t"))
+      .join("\n");
+    const cells = spots.slice(0, size.rows).map((row) =>
+      row.slice(0, size.cols).map((s) => {
+        if (!s) return null;
+        const info = workbook!.cell(active!, s.r, s.c);
+        const typed = edits.get(active!)?.get(`${s.r}:${s.c}`);
+        const formula = typed ?? (info.formula ? `=${info.formula}` : "");
+        return formula.startsWith("=") ? { formula, r: s.r, c: s.c } : null;
+      })
+    );
+    copied = { text, cells };
+    return text;
+  }
+
+  /** The value a pasted field gives the cell at r/c. A copied formula moves with it, as in Excel. */
+  const pasted = (text: string, raw: string, y: number, x: number, r: number, c: number): string => {
+    const from = copied?.text === text.replace(/\r\n/g, "\n") ? copied.cells[y]?.[x] : null;
+    return from ? `=${shiftFormula(from.formula.slice(1), r - from.r, c - from.c)}` : fieldValue(raw);
+  };
+
+  function paste(text: string): void {
+    if (mode !== "idle" || !current() || !text) return;
+    const box = range();
+    if (readOnly()) return void blocked(current()!);
+    const records = parseDelimited(text, "\t");
+    // One value onto a selection fills all of it.
+    if (cursor().end && records.length === 1 && records[0]!.raw.length === 1) {
+      const raw = records[0]!.raw[0]!;
+      apply(writable(selected()).map(({ r, c }) => ({ r, c, value: pasted(text, raw, 0, 0, r, c) })));
+      return;
+    }
+    const cells: Array<{ r: number; c: number; value: string }> = [];
+    let locked = false;
+    records.forEach((record, y) => {
+      record.raw.forEach((raw, x) => {
+        // Below the drawn rows the block goes on; hidden rows / columns are skipped.
+        const ri = box.top + y;
+        const row = data!.rows[ri];
+        const r = row ? row.n - 1 : data!.truncated ? null : data!.rows.at(-1)!.n + ri - data!.rows.length;
+        const col = data!.cols[box.left + x];
+        if (r === null || !col) return;
+        const target = grid[ri]?.[box.left + x];
+        // Only the first cell of a merge takes a value.
+        if (target && (target.ri !== ri || target.ci !== box.left + x)) return;
+        const at = { r: target?.r ?? r, c: target?.c ?? col.c };
+        if (workbook!.cell(active!, at.r, at.c).locked) return void (locked = true);
+        cells.push({ ...at, value: pasted(text, raw, y, x, at.r, at.c) });
+      });
+    });
+    if (locked) opts.notify(opts.text.locked, "info");
+    apply(cells);
+  }
 
   const copy = (e: ClipboardEvent): boolean => {
-    const spot = current();
-    if (mode !== "idle" || !spot || !e.clipboardData) return false;
-    const info = workbook!.cell(active!, spot.r, spot.c);
-    const value = edits.get(active!)?.get(`${spot.r}:${spot.c}`);
-    const shown = spot.td.textContent ?? "";
-    const text = encodeField(shown, "\t");
-    const formula = value ?? (info.formula ? `=${info.formula}` : "");
-    copied = formula.startsWith("=") ? { text, formula, r: spot.r, c: spot.c } : null;
-    e.clipboardData.setData("text/plain", text);
+    if (mode !== "idle" || !current() || !e.clipboardData) return false;
+    e.clipboardData.setData("text/plain", copyBlock());
     e.preventDefault();
     return true;
   };
   editor.addEventListener("copy", copy);
   editor.addEventListener("cut", (e) => {
-    const spot = current();
-    if (spot && copy(e) && !blocked(spot)) apply([{ r: spot.r, c: spot.c, value: "" }]);
+    if (copy(e)) clear();
   });
   editor.addEventListener("paste", (e) => {
-    const spot = current();
-    if (mode !== "idle" || !spot) return;
+    if (mode !== "idle" || !current()) return;
     e.preventDefault();
-    const text = e.clipboardData?.getData("text/plain") ?? "";
-    if (!text || blocked(spot)) return;
-    // A copied formula moves its references with it, as in Excel.
-    if (copied && text === copied.text) {
-      const moved = shiftFormula(copied.formula.slice(1), spot.r - copied.r, spot.c - copied.c);
-      apply([{ r: spot.r, c: spot.c, value: `=${moved}` }]);
-      return;
-    }
-    const cells: Array<{ r: number; c: number; value: string }> = [];
-    parseDelimited(text, "\t").forEach((record, y) => {
-      record.raw.forEach((raw, x) => {
-        // Below the drawn rows the block goes on; hidden rows / columns are skipped.
-        const row = data!.rows[spot.ri + y];
-        const r = row ? row.n - 1 : data!.truncated ? null : data!.rows.at(-1)!.n + spot.ri + y - data!.rows.length;
-        const col = data!.cols[spot.ci + x];
-        if (r === null || !col) return;
-        const target = grid[spot.ri + y]?.[spot.ci + x];
-        // Only the first cell of a merge takes a value.
-        if (target && (target.ri !== spot.ri + y || target.ci !== spot.ci + x)) return;
-        const c = target?.c ?? col.c;
-        if (workbook!.cell(active!, target?.r ?? r, c).locked) return;
-        cells.push({ r: target?.r ?? r, c, value: fieldValue(raw) });
-      });
-    });
-    apply(cells);
+    paste(e.clipboardData?.getData("text/plain") ?? "");
   });
 
   /* ── Mouse ── */
@@ -689,15 +826,105 @@ export function mountSheetViewer(
     const [ri, ci] = td.dataset.at!.split(":").map(Number) as [number, number];
     return grid[ri]?.[ci] ?? null;
   };
+
+  type Head = { whole: Whole; at: number };
+  const headFrom = (target: EventTarget | null): Head | null => {
+    const th = target instanceof Element ? target.closest<HTMLTableCellElement>("th") : null;
+    if (!th || !table?.contains(th)) return null;
+    const row = th.parentElement as HTMLTableRowElement;
+    if (row.parentElement === table.tHead) {
+      return th.cellIndex ? { whole: "col", at: th.cellIndex - 1 } : { whole: "all", at: 0 };
+    }
+    return { whole: "row", at: row.sectionRowIndex };
+  };
+
+  /** What a drag started on, while the button is down. */
+  let drag: { whole?: Whole; from: number } | null = null;
+
   body.addEventListener("pointerdown", (e) => {
-    const spot = e.button === 0 ? spotFrom(e.target) : null;
-    if (!spot) return;
+    drag = null;
+    if (e.button !== 0) return;
+    const spot = spotFrom(e.target);
+    const head = spot ? null : headFrom(e.target);
+    if (!spot && !head) return;
     // Keep focus in the hidden editor.
     e.preventDefault();
     commit();
     tabFrom = null;
-    select(spot.ri, spot.ci, false);
+    const at = cursor();
+    if (spot) {
+      if (e.shiftKey) extend(spot);
+      else select(spot.ri, spot.ci, false);
+      drag = { from: 0 };
+    } else {
+      const from = e.shiftKey && head!.whole !== "all" ? (head!.whole === "col" ? at.ci : at.ri) : head!.at;
+      pick(head!.whole, from, head!.at);
+      drag = { whole: head!.whole, from };
+    }
     editor.focus({ preventScroll: true });
+  });
+  body.addEventListener("pointerover", (e) => {
+    if (!drag || !(e.buttons & 1)) return;
+    if (!drag.whole) {
+      const spot = spotFrom(e.target);
+      if (spot) extend(spot);
+      return;
+    }
+    const head = headFrom(e.target);
+    if (head?.whole === drag.whole && head.whole !== "all") pick(head.whole, drag.from, head.at);
+  });
+  body.addEventListener("contextmenu", (e) => {
+    const spot = spotFrom(e.target);
+    const head = spot ? null : headFrom(e.target);
+    if (!spot && !head) return;
+    e.preventDefault();
+    e.stopPropagation();
+    commit();
+    // A right click inside the selection acts on all of it.
+    const box = range();
+    const within = (v: number, a: number, b: number) => v >= a && v <= b;
+    const whole = cursor().whole;
+    if (spot) {
+      if (!within(spot.ri, box.top, box.bottom) || !within(spot.ci, box.left, box.right)) {
+        select(spot.ri, spot.ci, false);
+      }
+    } else if (
+      head!.whole === "col"
+        ? !(whole === "col" && within(head!.at, box.left, box.right))
+        : head!.whole === "row"
+          ? !(whole === "row" && within(head!.at, box.top, box.bottom))
+          : whole !== "all"
+    ) {
+      pick(head!.whole, head!.at);
+    }
+    editor.focus({ preventScroll: true });
+    const toClipboard = async (): Promise<boolean> => {
+      const text = copyBlock();
+      return !!text && (await opts.writeClipboard(text));
+    };
+    const item = (label: string, run: () => unknown) => ({
+      label,
+      run: () => {
+        editor.focus({ preventScroll: true });
+        void run();
+      },
+    });
+    const copyItem = item(opts.text.copy, toClipboard);
+    opts.openMenu(
+      e.clientX,
+      e.clientY,
+      readOnly()
+        ? [copyItem]
+        : [
+            item(opts.text.cut, async () => {
+              const sheet = active;
+              if ((await toClipboard()) && active === sheet) clear();
+            }),
+            copyItem,
+            item(opts.text.paste, async () => paste(await opts.readClipboard())),
+            item(opts.text.clear, clear),
+          ]
+    );
   });
   body.addEventListener("click", (e) => {
     if (spotFrom(e.target) && mode === "idle") editor.focus({ preventScroll: true });
