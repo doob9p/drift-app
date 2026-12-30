@@ -169,7 +169,7 @@ describe("recentForFolder with worktrees", async () => {
 
 describe("agentChatFile", () => {
   it("accepts only chat files inside the CLI's folder", () => {
-    const ok = "/h/.gemini/tmp/p/chats/session-a.jsonl";
+    const ok = path.resolve("/h/.gemini/tmp/p/chats/session-a.jsonl");
     expect(agentChatFile("gemini", ok, "/h")).toBe(ok);
     expect(agentChatFile("gemini", "/h/.gemini/tmp/../../x.jsonl", "/h")).toBeNull();
     expect(agentChatFile("gemini", "/h/.gemini/tmp/p/oauth.json", "/h")).toBeNull();

@@ -63,8 +63,9 @@ describe("buildAgentCommand", () => {
 
   it("codex: hook command quotes survive TOML and the shell", () => {
     const cmd = buildAgentCommand({ agent: "codex", cliPath: "codex", hookCommand: HOOK });
-    // The shell sees single-quoted args; inner single quotes are escaped as '\''.
-    expect(cmd).toContain(`command="/bin/sh '\\''/data/drift-node.sh'\\'' '\\''/data/drift-agent-hook.cjs'\\''"`);
+    // Inner single quotes are escaped as '' in PowerShell and '\\'' in POSIX shells.
+    const quote = process.platform === "win32" ? "''" : `'\\''`;
+    expect(cmd).toContain(`command="/bin/sh ${quote}/data/drift-node.sh${quote} ${quote}/data/drift-agent-hook.cjs${quote}"`);
   });
 
   it("gemini: resume, extra dirs and an interactive first prompt", () => {
