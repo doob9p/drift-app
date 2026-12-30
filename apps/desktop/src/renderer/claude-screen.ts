@@ -27,3 +27,21 @@ export function claudeTrust(screen: string): { folder: string; key: string } | n
   const end = rest.indexOf("", first);
   return { folder: rest.slice(first, end).join(""), key: at === yes ? "\r" : at < yes ? "\x1b[B" : "\x1b[A" };
 }
+
+/**
+ * Whether the chat view's "check the terminal" notice should show; null leaves
+ * it as it is (the input box is not drawn yet, but not for long enough to say).
+ */
+export function terminalNotice(s: {
+  running: boolean;
+  /** The card asks for an answer and draws no buttons for it. */
+  waiting: boolean;
+  unreadable: boolean;
+  stuck: boolean;
+  /** The input box is drawn, or the card shows the question itself. */
+  answerable: boolean;
+}): boolean | null {
+  if (s.waiting || s.unreadable || s.stuck) return true;
+  // A running turn has nothing to answer: a notice from before it is stale.
+  return s.running || s.answerable ? false : null;
+}

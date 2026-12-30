@@ -13,6 +13,7 @@ import { copyText } from "./clipboard.js";
 import { showToast } from "./toast.js";
 import { t } from "./i18n.js";
 import { renderMarkdown } from "./markdown.js";
+import { terminalNotice } from "./claude-screen.js";
 
 /** Cards switched to the terminal; every other Claude card shows the chat. */
 const STORE_KEY = "drift.claudeTerminalCards";
@@ -667,10 +668,16 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       trust.querySelector("p")!.textContent = t(cardEl(id)?.dataset.agent === "codex" ? "chat.view.trustBody" : "chat.view.trustBodyClaude");
     }
     else trust.querySelector<HTMLButtonElement>(".claude-chat-trust-accept")!.disabled = false;
-    if (folder) notice.classList.add("is-hidden");
-    else if ((waiting && !prompt) || deps.unreadable(id) || (v.stuckAt && Date.now() - v.stuckAt > STUCK_MS)) {
-      notice.classList.remove("is-hidden");
-    } else if (ready || prompt) notice.classList.add("is-hidden");
+    const ask = folder
+      ? false
+      : terminalNotice({
+          running: status === "running",
+          waiting: waiting && !prompt,
+          unreadable: deps.unreadable(id),
+          stuck: !!v.stuckAt && Date.now() - v.stuckAt > STUCK_MS,
+          answerable: ready || !!prompt,
+        });
+    if (ask !== null) notice.classList.toggle("is-hidden", !ask);
 
     const list = panel.querySelector<HTMLElement>(".claude-chat-list")!;
     const key = `${v.rev}|${v.pending.length}|${status === "running"}|${waiting}|${v.loaded}`;
