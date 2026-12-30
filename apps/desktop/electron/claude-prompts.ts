@@ -74,6 +74,10 @@ export function createClaudePrompts(deps: {
       finish(id, response);
       return true;
     },
+    /** Everything waiting now, for a phone that connects later. */
+    list(): ClaudePrompt[] {
+      return [...pending].map(([id, p]) => ({ ...p.body, id, cardId: p.cardId }));
+    },
     /** The user is answering in the terminal. */
     dismissCard(cardId: string): void {
       release((p) => p.cardId === cardId);

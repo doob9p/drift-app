@@ -9,6 +9,7 @@ import {
   net,
   Notification,
   powerMonitor,
+  powerSaveBlocker,
   protocol,
   dialog,
   session,
@@ -18,6 +19,7 @@ import {
   type MenuItemConstructorOptions,
   type NativeImage,
 } from "electron";
+import QRCode from "qrcode";
 import path from "node:path";
 import { serveMedia } from "./media-protocol.js";
 import { execFile, spawn } from "node:child_process";
@@ -144,6 +146,7 @@ import {
   type ClaudeSessionRecord,
 } from "./claude-host";
 import { noteAgentChatFile, readClaudeChat } from "./claude-chat";
+import { createRemoteControl, type RemoteControl } from "./remote/control";
 import { queryClaudeCliCommands, type ClaudeCommand } from "./claude-models";
 import type { ClaudePromptAnswer } from "../src/shared/claude-prompts-core";
 import { AGENT_LABEL, detectAgentCli, isAgentKind } from "./agent-cli";
@@ -456,6 +459,49 @@ const webAi = createWebAi({
   },
 });
 
+let remote: RemoteControl | null = null;
+
+/** Phone access over Tailscale. Off until the user turns it on in Settings. */
+function createRemote(): RemoteControl {
+  const testHost = process.env.DRIFT_REMOTE_HOST === "127.0.0.1";
+  return createRemoteControl({
+    dataDir,
+    staticDir: path.join(__dirname, "../dist/remote"),
+    sessions: () => [...claudeSessions.values()],
+    tabSize: (tabId) => {
+      const tab = tabs.get(tabId);
+      return { cols: tab?.lastCols ?? 120, rows: tab?.lastRows ?? 30 };
+    },
+    redraw: (tabId) => {
+      const tab = tabs.get(tabId);
+      const { lastCols: cols, lastRows: rows } = tab ?? {};
+      if (!tab?.backend || !cols || !rows || rows < 2) return;
+      // A size change and back makes the TUI paint its screen again.
+      tab.backend.resize(cols, rows - 1);
+      setTimeout(() => tab.backend?.resize(tab.lastCols ?? cols, tab.lastRows ?? rows), 100);
+    },
+    write: (tabId, data) => {
+      const tab = tabs.get(tabId);
+      if (!tab?.backend) return false;
+      tab.backend.write(data);
+      return true;
+    },
+    chat: (s, rev, pages) =>
+      readClaudeChat(claudeLiveSessions.get(s.cardId) ?? s.sessionId, rev, s.agent, s.cardId, pages),
+    prompts: {
+      list: () => claudeHost?.prompts.list() ?? [],
+      answer: (id, answer) => claudeHost?.prompts.answer(id, answer) ?? false,
+      dismissCard: (cardId) => claudeHost?.prompts.dismissCard(cardId),
+    },
+    keepAwake: () => {
+      const id = powerSaveBlocker.start("prevent-app-suspension");
+      return () => powerSaveBlocker.stop(id);
+    },
+    onStatus: (status) => sendToWindow("remote:status", status),
+    ...(testHost ? { address: () => "127.0.0.1", port: 0 } : {}),
+  });
+}
+
 /** cardId → the session id its latest hook named. */
 const claudeLiveSessions = new Map<string, string>();
 const claudeCommandCache = new Map<string, Promise<ClaudeCommand[]>>();
@@ -476,6 +522,7 @@ function ensureClaudeHost(): ClaudeHost {
       if (!payload.agent && typeof session === "string") claudeLiveSessions.set(payload.cardId, session);
       if (payload.agent) noteAgentChatFile(payload.cardId, payload.agent, payload.raw);
       sendToWindow("claude:hook", payload);
+      remote?.changed();
       nextSteps.onHook(payload);
       notifyClaudeStatus({
         win: mainWindow,
@@ -487,9 +534,14 @@ function ensureClaudeHost(): ClaudeHost {
         raw: payload.raw,
       });
     },
-    onPromptOpen: (prompt) => sendToWindow("claude:prompt", prompt),
-    onPromptClose: (cardId, id) =>
-      sendToWindow("claude:prompt-closed", { cardId, id }),
+    onPromptOpen: (prompt) => {
+      sendToWindow("claude:prompt", prompt);
+      remote?.changed();
+    },
+    onPromptClose: (cardId, id) => {
+      sendToWindow("claude:prompt-closed", { cardId, id });
+      remote?.changed();
+    },
     onUsage: (payload) => {
       if (payload.fiveHour || payload.sevenDay) {
         void saveClaudeUsageCache({
@@ -544,6 +596,7 @@ function endLostTurn(cardId: string): void {
   const prev = rec.status;
   rec.status = "error";
   claudeHost?.noteStatus(cardId, "error");
+  remote?.changed();
   sendToWindow("claude:hook", {
     cardId,
     event: "ProcessExit",
@@ -591,6 +644,7 @@ function unregisterClaudeByTab(tabId: string): void {
   claudeTabToCard.delete(tabId);
   claudeSessions.delete(cardId);
   nextSteps.forget(cardId);
+  remote?.closed(tabId);
 }
 function clampUnit(value: unknown, fallback: number): number {
   const n = typeof value === "number" ? value : Number(value);
@@ -1609,6 +1663,7 @@ function attachBackend(tabId: string, backend: Backend): void {
 
   const unsubData = backend.onData((data) => {
     consumeOsc7(tab, data);
+    remote?.output(tabId, data);
     // Renderer mounts xterm after open returns; buffer early banner/password prompts.
     if (!tab.ready) {
       tab.buffer.push(data);
@@ -2782,6 +2837,7 @@ function registerIpc(): void {
       };
       claudeSessions.set(cardId, record);
       claudeTabToCard.set(opened.tabId, cardId);
+      remote?.changed();
       return {
         tabId: opened.tabId,
         cardId,
@@ -2849,6 +2905,7 @@ function registerIpc(): void {
         rec.status = payload.status;
         if (payload.local) claudeHost?.noteStatus(payload.cardId, payload.status);
       }
+      remote?.changed();
       return { ok: true as const };
     }
   );
@@ -3204,8 +3261,17 @@ function registerIpc(): void {
       tab.lastCols = cols;
       tab.lastRows = rows;
       tab.backend.resize(cols, rows);
+      remote?.resized(payload.tabId, cols, rows);
     }
   );
+
+  ipcMain.handle("remote:status", () => remote?.status());
+  ipcMain.handle("remote:set-enabled", (_e, enabled: unknown) => remote?.setEnabled(enabled === true));
+  ipcMain.handle("remote:pair", async () => {
+    const url = remote?.pairingUrl();
+    return url ? { url, qr: await QRCode.toDataURL(url, { margin: 2, width: 440 }) } : null;
+  });
+  ipcMain.handle("remote:revoke", (_e, id: unknown) => remote?.revoke(String(id)));
 
   ipcMain.handle("settings:get", async () => appSettings);
 
@@ -4388,6 +4454,8 @@ app.whenReady().then(async () => {
     listClaudeSessions: () => [...claudeSessions.values()],
   });
   registerAutomations();
+  remote = createRemote();
+  void remote.init().catch((err) => console.warn("[remote] failed to start", err));
   registerPotomonIpc(
     ipcMain,
     createPotomonService({
@@ -4469,7 +4537,10 @@ app.on("before-quit", (e) => {
     });
 });
 
-app.on("will-quit", () => killClaudePrintChildren());
+app.on("will-quit", () => {
+  killClaudePrintChildren();
+  remote?.dispose();
+});
 
 app.on("window-all-closed", () => {
   disposeAllTabs();

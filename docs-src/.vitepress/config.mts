@@ -27,6 +27,7 @@ export default defineConfig({
       { text: "Claude가 쓰는 도구", link: "/claude-tools" },
       { text: "Flows", link: "/flows" },
       { text: "자동화", link: "/automations" },
+      { text: "원격 접속", link: "/remote" },
       { text: "팀 수신함", link: "/inbox" },
       { text: "메모", link: "/memo" },
       { text: "회의 기록", link: "/meetings" },

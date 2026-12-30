@@ -14,6 +14,32 @@ export function bracketedPaste(text: string, newline: "\n" | "\r" = "\r"): strin
   return `\x1b[200~${sanitizePaste(text).replace(/\n/g, newline)}\x1b[201~`;
 }
 
+/** Codex / Gemini read an Enter that arrives with the paste as a newline. */
+export const AGENT_ENTER_DELAY_MS = 300;
+
+/**
+ * Pastes `text` into an agent card and presses Enter. The caller has already
+ * checked isAwaitingApproval; a delayed Enter checks it again.
+ */
+export function submitPrompt(
+  target: { tabId: string; cardId: string; status: string; agent?: string },
+  text: string,
+  io: {
+    write: (tabId: string, data: string) => boolean;
+    latest: () => { tabId: string; cardId: string; status: string } | undefined;
+  }
+): boolean {
+  // Bracketed paste + Enter (same idea as Patchbay).
+  const paste = bracketedPaste(text, "\n");
+  if (!target.agent) return io.write(target.tabId, `${paste}\r`);
+  if (!io.write(target.tabId, paste)) return false;
+  setTimeout(() => {
+    const now = io.latest();
+    if (now && !isAwaitingApproval(now)) io.write(now.tabId, "\r");
+  }, AGENT_ENTER_DELAY_MS);
+  return true;
+}
+
 /** Approval / question prompts still open per card (claude-host keeps this). */
 const openPrompts = new Map<string, Set<string>>();
 

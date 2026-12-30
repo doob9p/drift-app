@@ -15422,3 +15422,12 @@ button.git-session:hover {
 .board-card-claude.is-minimized .claude-min-last:empty { display: none; }
 .board-card-claude.is-minimized .claude-min-last:not(:empty) ~ * { flex-shrink: 0; }
 .board-card-claude.is-minimized .board-card-title:has(+ .claude-min-last:not(:empty)) { flex: 0 1 auto; max-width: 5rem; }
+
+.settings-remote-qr img {
+  width: 220px;
+  height: 220px;
+  border-radius: 8px;
+}
+.settings-remote-error {
+  color: #ff6b6b;
+}
