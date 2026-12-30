@@ -521,10 +521,10 @@ function ensureClaudeHost(): ClaudeHost {
     },
     screenTool: (fromCardId, tool, args) => screenAi.handleTool(fromCardId, tool, args),
     desktopTool: (fromCardId, tool, args) => desktopAi.handleTool(fromCardId, tool, args),
-    sendToInbox: async (fromCardId, body) => {
+    sendToInbox: async (fromCardId, body, signal) => {
       if (!inboxService) return { error: "수신함이 아직 준비되지 않았습니다" };
       const rec = claudeSessions.get(fromCardId);
-      return inboxService.sendFromSession(rec?.cwd ?? "", rec?.title ?? "Claude", body);
+      return inboxService.sendFromSession(rec?.cwd ?? "", rec?.title ?? "Claude", body, fromCardId, signal);
     },
     askChannel: async (fromCardId, body) => {
       if (!inboxService) return { error: "수신함이 아직 준비되지 않았습니다" };

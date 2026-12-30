@@ -5,6 +5,8 @@
 // 서버 주소·토큰은 코드에 넣지 않는다(공개 저장소). 설정 화면에서 받아 safeStorage 로 암호화해 둔다.
 // 설정이 없으면 PoTomon 서버 설정(같은 서버)을 그대로 쓴다.
 //   개발용 환경변수: DRIFT_INBOX_URL, DRIFT_INBOX_PATH, DRIFT_INBOX_TOKEN, DRIFT_INBOX_HTTP(목록 주소 바꾸기)
+import { randomUUID } from "node:crypto";
+import { matchPeople } from "./pick";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -97,6 +99,8 @@ export type InboxState = {
 export type InboxSession = { cardId: string; tabId: string; title: string; cwd: string; status: string };
 
 type ServerConfig = { url: string | null; path: string; token: string | null; version: string | null };
+
+const PICK_TIMEOUT_MS = 5 * 60_000;
 
 export function createInboxService(opts: {
   dataDir: string;
@@ -759,10 +763,37 @@ export function createInboxService(opts: {
     return { ok: true as const, sent, missed, failed };
   }
 
+  // ── 받는 사람 선택 창 (renderer/inbox-pick.ts) ──
+  type PickChoice = { ids: string[]; channels: string[] } | null;
+  const picks = new Map<string, { cardId: string; done: (c: PickChoice) => void }>();
+  function askPick(cardId: string, data: Record<string, unknown>, signal?: AbortSignal): Promise<PickChoice> {
+    for (const p of [...picks.values()]) if (p.cardId === cardId) p.done(null);
+    return new Promise((resolve) => {
+      if (signal?.aborted) return resolve(null);
+      const reqId = randomUUID();
+      const done = (choice: PickChoice) => {
+        if (!picks.delete(reqId)) return;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        opts.send("inbox:event", { ev: "pick-close", data: { reqId } });
+        resolve(choice);
+      };
+      const abort = () => done(null);
+      const timer = setTimeout(abort, PICK_TIMEOUT_MS);
+      signal?.addEventListener("abort", abort);
+      picks.set(reqId, { cardId, done });
+      opts.send("inbox:event", { ev: "pick", data: { reqId, cardId, ...data } });
+    });
+  }
+  function pickResult(reqId: string, choice: any) {
+    picks.get(reqId)?.done(choice && Array.isArray(choice.ids) && Array.isArray(choice.channels)
+      ? { ids: choice.ids.map(String), channels: choice.channels.map(String) } : null);
+  }
+
   // ── Claude 카드의 MCP send_to_inbox ──
   // 그 세션 폴더 안의 .md, 또는 바로 쓴 내용(title+text)을 보낸다. 묶음(bundle+items)도 된다.
   // 폴더 밖·md 아닌 파일·1MB 넘는 것은 거절한다. 보내면 화면에 알려 사용자가 알게 한다. (Patchbay inboxFromSession 과 같은 규칙)
-  async function sendFromSession(cwd: string, sessionName: string, body: any): Promise<{ result: string } | { error: string }> {
+  async function sendFromSession(cwd: string, sessionName: string, body: any, cardId = "", signal?: AbortSignal): Promise<{ result: string } | { error: string }> {
     if (!httpBase()) return { error: "수신함 서버가 설정되지 않았습니다. Drift 설정 › 수신함에서 서버를 먼저 설정해 달라고 사용자에게 알려 주세요." };
     const base = path.resolve(cwd || os.homedir());
     const readMd = (p: unknown): { name: string; text: string } | { error: string } => {
@@ -797,7 +828,7 @@ export function createInboxService(opts: {
     if (Array.isArray(body?.items) && body.items.length) {
       const bundle = String(body.bundle || "").trim();
       if (!bundle) return { error: "묶어 보낼 때는 bundle(묶음 이름)이 필요합니다." };
-      if ([].concat(body.to || []).length) return { error: "묶음은 사람을 골라 보낼 수 없습니다. to 를 빼거나 낱개(channels)로 보내세요." };
+      if ([].concat(body.to || []).length || body.pick === true) return { error: "묶음은 사람을 골라 보낼 수 없습니다. to 를 빼거나 낱개(channels)로 보내세요." };
       const items: Array<{ channel: string; name: string; text: string }> = [];
       for (const it of body.items) {
         if (!isChannel(it?.channel)) return { error: `channel 은 ${INBOX_CHANNELS.join(", ")} 중에서 고르세요: ${it?.channel}` };
@@ -814,27 +845,35 @@ export function createInboxService(opts: {
       return { result: `묶음 "${bundle}" ${r.appended ? `에 덧붙였습니다(묶음 전체 ${r.total}건)` : "으로 보냈습니다"}: ${list.join(", ")}` };
     }
 
-    const chs = [...new Set([].concat(body?.channels || []).map(String))].filter(isChannel);
-    if (!chs.length) return { error: `channels 는 ${INBOX_CHANNELS.join(", ")} 중에서 고르세요.` };
-    // 특정 사람에게만: 이름을 지금 접속자 목록에서 찾는다(나는 뺀다). 하나라도 못 찾으면 아무에게도 안 보낸다
+    let chs: string[] = [...new Set([].concat(body?.channels || []).map(String))].filter(isChannel);
+    // 사람에게 보낼 때는 항상 선택 창에서 사용자가 고른다
     const toNames = [...new Set([].concat(body?.to || []).map((x) => String(x).trim()).filter(Boolean))];
-    if (toNames.length && conn === "hidden") return { error: "수신함이 숨김 상태라 접속자 목록이 없어 사람을 골라 보낼 수 없습니다. to 를 빼고 채널로 보내거나, 사용자에게 숨김을 꺼 달라고 하세요." };
-    const ids: string[] = [], unknown: string[] = [], twice: string[] = [];
-    for (const nm of toNames) {
-      const hit = presence.filter((x) => !x.mine && x.name === nm);
-      if (hit.length === 1) ids.push(hit[0].id);
-      else (hit.length ? twice : unknown).push(nm);
-    }
-    const others = () => presence.filter((x) => !x.mine).map((x) => x.name).join(", ") || "없음";
-    if (unknown.length) return { error: `받을 사람을 접속자에서 찾지 못해 보내지 않았습니다: ${unknown.join(", ")}. 이름을 접속자 목록과 똑같이 쓰세요. 지금 접속자: ${others()}` };
-    if (twice.length) return { error: `같은 이름의 접속자가 여럿이라 보내지 않았습니다: ${twice.join(", ")}.` };
+    const toSomeone = toNames.length > 0 || body?.pick === true;
+    if (!toSomeone && !chs.length) return { error: `channels 는 ${INBOX_CHANNELS.join(", ")} 중에서 고르세요.` };
+    if (toSomeone && conn === "hidden") return { error: "수신함이 숨김 상태라 접속자 목록이 없어 사람을 골라 보낼 수 없습니다. to 를 빼고 채널로 보내거나, 사용자에게 숨김을 꺼 달라고 하세요." };
+    if (toSomeone && conn !== "online") return { error: "수신함 서버에 연결되어 있지 않아 접속자를 고를 수 없습니다. 사내망·VPN 확인을 사용자에게 요청하세요." };
     const f = pick(body);
     if ("error" in f) return f;
+
+    let ids: string[] = [];
+    if (toSomeone) {
+      const match = matchPeople(toNames, presence.filter((x) => !x.mine));
+      const choice = await askPick(cardId, {
+        title: f.name, channels: chs,
+        preselected: match.preselected, candidates: match.candidates, missing: match.missing,
+      }, signal);
+      chs = (choice?.channels ?? []).filter(isChannel);
+      if (!choice || !chs.length) return { result: "보내지 않았습니다. 사용자가 선택 창을 취소했거나 5분 동안 고르지 않았습니다. 다시 보내기 전에 사용자에게 확인하세요." };
+      ids = choice.ids.filter((id) => presence.some((p) => p.id === id));
+      // 고른 사람이 그 사이에 모두 나갔으면 채널 전체로 새지 않게 멈춘다
+      if (choice.ids.length && !ids.length) return { error: "고른 사람이 그 사이에 접속을 끊어 보내지 않았습니다." };
+    }
     const r = await upload({ channels: chs, name: f.name, text: f.text, ...(ids.length ? { to: ids } : {}) });
     if ("error" in r) return { error: `보내지 못했습니다. ${r.error}` };
     const done = chs.filter((c) => !r.failed.some((x) => x.startsWith(`${c}:`)));
     announce(f.name, done);
-    const who = ids.length ? ` 받은 사람: ${r.sent.join(", ") || "없음"}.${r.missed.length ? ` 못 받은 사람(접속 안 함): ${r.missed.join(", ")}.` : ""}` : "";
+    const who = ids.length ? ` 받은 사람: ${r.sent.join(", ") || "없음"}.${r.missed.length ? ` 못 받은 사람(접속 안 함): ${r.missed.join(", ")}.` : ""}`
+      : toSomeone ? " 말한 사람이 접속해 있지 않아 사용자가 채널 전체에 남겼습니다." : "";
     return { result: `${f.name} 을(를) 수신함 ${done.map((c) => `inbox/${c}/`).join(", ")} 에 보냈습니다.${who}${r.failed.length ? ` 실패: ${r.failed.join(" / ")}` : ""}` };
   }
 
@@ -1028,7 +1067,7 @@ export function createInboxService(opts: {
     state: snapshot,
     refresh: async () => { await refresh(); return snapshot(); },
     reconnect: connect,
-    markRead, markAllRead, deliver, sessions, upload, sendFromSession, setPrefs, setServerConfig, clearServerConfig,
+    markRead, markAllRead, deliver, sessions, upload, sendFromSession, pickResult, setPrefs, setServerConfig, clearServerConfig,
     askChannel, loadQa, deliverText,
     /** PoTomon 과 소켓 같이 쓰기 (potomon/service.ts SharedSocket) */
     shared: {
@@ -1055,6 +1094,7 @@ export function registerInboxIpc(ipcMain: Electron.IpcMain, svc: InboxService) {
   ipcMain.handle("inbox:deliver", (_e, id: string, cardId: string, run: boolean, intoChat?: boolean) => svc.deliver(String(id), String(cardId), run === true, intoChat === true));
   ipcMain.handle("inbox:sessions", () => svc.sessions());
   ipcMain.handle("inbox:upload", (_e, req: any) => svc.upload(req ?? {}));
+  ipcMain.handle("inbox:pick-result", (_e, reqId: string, choice: unknown) => svc.pickResult(String(reqId), choice));
   ipcMain.handle("inbox:set-prefs", (_e, p: any) => svc.setPrefs(p ?? {}));
   ipcMain.handle("inbox:config-set", (_e, url: string, token: string, version?: string) => svc.setServerConfig(url, token, version));
   ipcMain.handle("inbox:config-clear", () => svc.clearServerConfig());

@@ -7,6 +7,7 @@ import { renderMarkdown } from "./markdown.js";
 import { showToast } from "./toast.js";
 import { copyText } from "./clipboard.js";
 import { INBOX_DND_TYPE } from "./board-pane.js";
+import { createPickSheets, type PickRequest } from "./inbox-pick.js";
 
 const CHANNELS = ["aos", "ios", "web", "back"] as const;
 type Channel = (typeof CHANNELS)[number];
@@ -705,8 +706,15 @@ export function mountInboxPane(opts: {
       window.setTimeout(() => rail.classList.remove("is-ping"), 1500);
     }
   }
+  const pickSheets = createPickSheets({
+    channels: CHANNELS,
+    people: () => st?.presence ?? [],
+    done: (reqId, choice) => void api.pickResult(reqId, choice),
+  });
   api.onEvent((ev, data) => {
-    if (ev === "state") apply(data as State);
+    if (ev === "state") { apply(data as State); pickSheets.repaint(); }
+    else if (ev === "pick") pickSheets.show(data as PickRequest);
+    else if (ev === "pick-close") pickSheets.close(data.reqId);
     else if (ev === "toast") showToast(data.message, data.kind);
     else if (ev === "arrived") {
       showToast(`새 지시서: ${data.title}${data.from ? ` (${data.from})` : ""}`, "info", {

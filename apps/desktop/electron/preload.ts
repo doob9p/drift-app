@@ -1127,6 +1127,8 @@ export type InboxBridge = {
   deliver: (id: string, cardId: string, run: boolean, intoChat?: boolean) => Promise<{ ok: true; text?: string } | { error: string }>;
   sessions: () => Promise<Array<{ cardId: string; title: string; cwd: string; status: string }>>;
   upload: (req: { channels: string[]; name: string; text: string; to?: string[] }) => Promise<any>;
+  /** 받는 사람 선택 창의 결과. null = 취소 */
+  pickResult: (reqId: string, choice: { ids: string[]; channels: string[] } | null) => Promise<void>;
   setPrefs: (p: Record<string, unknown>) => Promise<void>;
   /** version: 접속자 목록·서버에 보낼 버전 (비우면 Drift 앱 버전). 토큰을 비우면 이전 토큰을 쓴다 */
   setServerConfig: (url: string, token: string, version?: string) => Promise<any>;
@@ -1657,6 +1659,7 @@ const api: DesktopApi = {
     deliver: (id, cardId, run, intoChat) => ipcRenderer.invoke("inbox:deliver", id, cardId, run, intoChat),
     sessions: () => ipcRenderer.invoke("inbox:sessions"),
     upload: (req) => ipcRenderer.invoke("inbox:upload", req),
+    pickResult: (reqId, choice) => ipcRenderer.invoke("inbox:pick-result", reqId, choice),
     setPrefs: (p) => ipcRenderer.invoke("inbox:set-prefs", p),
     setServerConfig: (url, token, version) => ipcRenderer.invoke("inbox:config-set", url, token, version),
     clearServerConfig: () => ipcRenderer.invoke("inbox:config-clear"),

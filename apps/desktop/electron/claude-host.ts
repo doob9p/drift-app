@@ -95,7 +95,8 @@ const TOOLS = [
     title: { type: "string", description: "(2) 제목. 받는 쪽 알림 제목이자 파일 이름. 예: \\"포인트 API 만료일 필드 추가\\"" },
     text: { type: "string", description: "(2) 보낼 내용(마크다운). 1MB 이하" },
     channels: { type: "array", items: { type: "string", enum: ["aos", "ios", "web", "back"] }, description: "(1)(2) 보낼 채널들. 예: [\\"aos\\",\\"ios\\"]" },
-    to: { type: "array", items: { type: "string" }, description: "(1)(2) 선택. 지금 접속한 사람 이름 배열(접속자 목록과 글자까지 똑같이). 넣으면 그 사람들에게만 알림이 간다. 한 명이라도 못 찾으면 아무에게도 보내지 않고 지금 접속자 이름을 돌려준다 → 사용자에게 누구인지 확인하고 다시 보낸다(비슷한 이름을 마음대로 고르지 않는다). 묶음(3)에는 못 쓴다." },
+    to: { type: "array", items: { type: "string" }, description: "(1)(2) 선택. 사용자가 사람에게 보내 달라고 하면(예: 민균님한테) 그 이름을 그대로 넣는다. 앱이 접속자 선택 창을 띄우고 사용자가 고른 사람에게만 보낸다(이름이 정확하지 않아도 된다). 이때 channels 는 생략해도 된다. 묶음(3)에는 못 쓴다." },
+    pick: { type: "boolean", description: "(1)(2) 선택. 사람에게 보내려는데 이름을 말하지 않았을 때 true. 접속자 선택 창을 띄운다." },
     bundle: { type: "string", description: "(3) 묶음 이름. 받는 쪽에 제목처럼 보인다. 예: \\"결제\\"" },
     items: { type: "array", description: "(3) 묶을 것들. {path, channel} 또는 {title, text, channel}", items: { type: "object", properties: { path: { type: "string" }, title: { type: "string" }, text: { type: "string" }, channel: { type: "string", enum: ["aos", "ios", "web", "back"] } }, required: ["channel"] } },
   } } },
@@ -186,7 +187,12 @@ async function handle(msg) {
       return reply(id, r.error ? text(r.error, true) : text(r.result || "asked"));
     }
     if (params?.name === "send_to_inbox") {
-      const r = await call("POST", "inbox", { path: args.path, title: args.title, text: args.text, channels: args.channels, to: args.to, bundle: args.bundle, items: args.items });
+      // 사용자가 받는 사람을 고르는 동안 Claude Code 가 끊지 않게 진행 알림
+      const tok = params?._meta?.progressToken;
+      let n = 0;
+      const tick = tok !== undefined && setInterval(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: tok, progress: ++n, message: "받는 사람 고르기를 기다리는 중" } }) + "\\n"), 30000);
+      const r = await call("POST", "inbox", { path: args.path, title: args.title, text: args.text, channels: args.channels, to: args.to, pick: args.pick, bundle: args.bundle, items: args.items });
+      if (tick) clearInterval(tick);
       return reply(id, r.error ? text(r.error, true) : text(r.result || "sent"));
     }
     if (typeof params?.name === "string" && params.name.startsWith("flow_")) {
@@ -332,7 +338,7 @@ type ClaudeHostDeps = {
   /** MCP session_create: open a new Claude card beside the caller (electron/main.ts). */
   createSession?: (fromCardId: string, body: unknown) => Promise<{ result: string } | { error: string }>;
   /** MCP send_to_inbox: 이 카드의 폴더 기준으로 수신함에 보낸다 (electron/inbox/service.ts) */
-  sendToInbox?: (fromCardId: string, body: unknown) => Promise<{ result: string } | { error: string }>;
+  sendToInbox?: (fromCardId: string, body: unknown, signal?: AbortSignal) => Promise<{ result: string } | { error: string }>;
   /** MCP ask_channel: 다른 팀 채널에 묻고 답을 기다린다 */
   askChannel?: (fromCardId: string, body: unknown) => Promise<{ result: string } | { error: string }>;
   /** MCP flow_*: list/run the user's Flows (electron/flow-mcp.ts) */
@@ -1162,7 +1168,10 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         }
         let body: unknown = {};
         try { body = JSON.parse((await readBody(req)) || "{}"); } catch { sendJson(res, 400, { error: "요청을 읽지 못했습니다" }); return; }
-        const r = await deps.sendToInbox(cardId, body);
+        // 도구 호출이 끊기면 받는 사람 선택 창도 닫는다
+        const gone = new AbortController();
+        res.on("close", () => { if (!res.writableEnded) gone.abort(); });
+        const r = await deps.sendToInbox(cardId, body, gone.signal);
         sendJson(res, 200, r);
         return;
       }
