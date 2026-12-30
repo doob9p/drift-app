@@ -10189,14 +10189,68 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 }
 
 .mcp-row {
+  border-radius: 7px;
+}
+
+.mcp-line {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding-right: 0.5rem;
+}
+
+.mcp-pick {
+  all: unset;
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 0.6rem;
   min-height: 2rem;
-  padding: 0.3rem 0.5rem;
+  padding: 0.3rem 0 0.3rem 0.5rem;
   border-radius: 7px;
 }
 
+button.mcp-pick {
+  cursor: pointer;
+}
+
+.mcp-line:has(button.mcp-pick:hover),
+.mcp-row:has(.mcp-pick[aria-expanded="true"]) {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  border-radius: 7px;
+}
+
+button.mcp-pick:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.mcp-detail {
+  padding: 0 0.5rem 0.5rem calc(1.1rem + 6px);
+  font-size: 0.66rem;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.mcp-detail p {
+  margin: 0.15rem 0;
+}
+
+.mcp-detail .mcp-mono {
+  font-family: var(--mono);
+}
+
+.mcp-detail .is-error {
+  color: var(--danger);
+}
+
+.mcp-actions {
+  display: flex;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+}
 
 .mcp-dot {
   flex-shrink: 0;
@@ -10270,7 +10324,7 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   color: var(--text-3);
 }
 
-.mcp-login {
+.mcp-action {
   flex-shrink: 0;
   padding: 0.15rem 0.6rem;
   border: 1px solid var(--line-strong);
@@ -10282,11 +10336,11 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   cursor: pointer;
 }
 
-.mcp-login.is-error {
+.mcp-action.is-error {
   color: var(--danger);
 }
 
-.mcp-login:disabled {
+.mcp-action:disabled {
   opacity: 0.5;
   cursor: default;
 }

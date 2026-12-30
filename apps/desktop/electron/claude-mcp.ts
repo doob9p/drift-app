@@ -205,13 +205,18 @@ function runMcpList(cwd: string): Promise<McpHealthResult> {
   });
 }
 
-export type McpLoginResult = { ok: true } | { ok: false; error: string };
+export type McpAuthResult = { ok: true } | { ok: false; error: string };
 
 /**
- * `claude mcp login <name>`: opens the sign-in page in the browser. A claude.ai
- * connector exits right away; an HTTP server waits for the browser to come back.
+ * `claude mcp login <name>` opens the sign-in page in the browser (a claude.ai
+ * connector exits right away; an HTTP server waits for the browser to come back).
+ * `claude mcp logout <name>` clears the stored sign-in.
  */
-export function loginMcpServer(cwd: string | null, name: string): Promise<McpLoginResult> {
+export function runMcpAuth(
+  cwd: string | null,
+  action: "login" | "logout",
+  name: string
+): Promise<McpAuthResult> {
   // A name is one argument, never an option.
   if (!name.trim() || name.startsWith("-")) return Promise.resolve({ ok: false, error: "bad_name" });
   const cli = detectClaudeCli();
@@ -220,13 +225,13 @@ export function loginMcpServer(cwd: string | null, name: string): Promise<McpLog
   return new Promise((resolve) => {
     let output = "";
     let done = false;
-    const finish = (r: McpLoginResult) => {
+    const finish = (r: McpAuthResult) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       resolve(r);
     };
-    const child = spawn(cli.path, ["mcp", "login", name], {
+    const child = spawn(cli.path, ["mcp", action, name], {
       cwd: cwd || os.homedir(),
       env,
       stdio: ["ignore", "pipe", "pipe"],

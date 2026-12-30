@@ -34,7 +34,14 @@ export type McpPaneApi = {
     cwd: string | null,
     name: string
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  logoutClaudeMcp: (
+    cwd: string | null,
+    name: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  openExternal: (url: string) => Promise<{ ok: boolean }>;
 };
+
+const CONNECTORS_URL = "https://claude.ai/settings/connectors";
 
 type GroupKey = Scope | "claudeai" | "other";
 
@@ -110,6 +117,12 @@ export function createMcpPane(api: McpPaneApi) {
   let checking = false;
   let loadSeq = 0;
   let showIdleConnectors = false;
+  /** The picked row, by server name; its detail is open. */
+  let selected: string | null = null;
+  /** Sign-out asks once more before it runs. */
+  let confirmLogout = false;
+  let logoutError: string | null = null;
+  let wantFocus = false;
   /** Sign-ins started here, by server name. */
   const logins = new Map<string, "opening" | "opened" | { error: string }>();
 
@@ -132,6 +145,8 @@ export function createMcpPane(api: McpPaneApi) {
   async function open(folder: string | null): Promise<void> {
     cwd = folder;
     showIdleConnectors = false;
+    select(null);
+    wantFocus = true;
     logins.clear();
     applyStaticText();
     backdrop.classList.remove("hidden");
@@ -221,6 +236,79 @@ export function createMcpPane(api: McpPaneApi) {
     render();
   }
 
+  function select(name: string | null): void {
+    selected = name;
+    confirmLogout = false;
+    logoutError = null;
+  }
+
+  async function logout(name: string): Promise<void> {
+    if (!confirmLogout) {
+      confirmLogout = true;
+      render();
+      return;
+    }
+    confirmLogout = false;
+    const res = await api
+      .logoutClaudeMcp(cwd, name)
+      .catch((err) => ({ ok: false as const, error: String(err) }));
+    logoutError = res.ok ? null : res.error;
+    if (!res.ok) return render();
+    logins.delete(name);
+    await load();
+  }
+
+  function actionButton(key: string, label: string, run: () => void): HTMLButtonElement {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mcp-action";
+    btn.dataset.focus = key;
+    btn.textContent = label;
+    btn.addEventListener("click", run);
+    return btn;
+  }
+
+  function renderDetail(r: Row, scope: GroupKey, label: string): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "mcp-detail";
+    const line = (text: string, cls = "") => {
+      if (!text) return;
+      const p = document.createElement("p");
+      p.className = cls;
+      p.textContent = text;
+      box.append(p);
+    };
+    line(label);
+    line(r.target, "mcp-mono");
+    if (r.envKeys.length) line(`env: ${r.envKeys.join(", ")}`, "mcp-mono");
+    if (r.health?.state === "failed") line(r.health.detail || "", "is-error");
+    if (logoutError) line(logoutError, "is-error");
+
+    const actions = document.createElement("div");
+    actions.className = "mcp-actions";
+    const state = r.health?.state;
+    const connector = scope === "claudeai";
+    const remote = !!r.health && /^https?:/i.test(r.target || r.health.target);
+    // "auth" rows already carry the sign-in button on the row itself.
+    if (state === "failed" && (connector || remote)) actions.append(loginControl(r.name));
+    if (connector) {
+      // claude.ai holds a connector's sign-in, so it is managed there.
+      actions.append(
+        actionButton("manage", t("mcp.manage"), () => void api.openExternal(CONNECTORS_URL))
+      );
+    } else if (state === "connected" && remote) {
+      const btn = actionButton(
+        "logout",
+        t(confirmLogout ? "mcp.logoutConfirm" : "mcp.logout"),
+        () => void logout(r.name)
+      );
+      btn.classList.toggle("is-error", confirmLogout);
+      actions.append(btn);
+    }
+    if (actions.childElementCount) box.append(actions);
+    return box;
+  }
+
   function loginControl(name: string): HTMLElement {
     const at = logins.get(name);
     if (at === "opened") {
@@ -231,7 +319,8 @@ export function createMcpPane(api: McpPaneApi) {
     }
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "mcp-login";
+    btn.className = "mcp-action";
+    btn.dataset.focus = `login:${name}`;
     btn.disabled = at === "opening";
     btn.textContent = t("mcp.login");
     if (typeof at === "object") {
@@ -247,6 +336,22 @@ export function createMcpPane(api: McpPaneApi) {
     li.className = "mcp-row";
     const st = stateOf(r, scope);
     li.dataset.state = st.cls;
+
+    const line = document.createElement("div");
+    line.className = "mcp-line";
+    // The built-in server has nothing to show or do.
+    const pick = document.createElement(scope === "drift" ? "div" : "button");
+    pick.className = "mcp-pick";
+    const open = selected === r.name && scope !== "drift";
+    if (pick instanceof HTMLButtonElement) {
+      pick.type = "button";
+      pick.dataset.focus = `row:${r.name}`;
+      pick.setAttribute("aria-expanded", String(open));
+      pick.addEventListener("click", () => {
+        select(open ? null : r.name);
+        render();
+      });
+    }
 
     const dot = document.createElement("span");
     dot.className = "mcp-dot";
@@ -273,16 +378,21 @@ export function createMcpPane(api: McpPaneApi) {
       main.append(subEl);
     }
 
-    li.append(dot, main);
+    pick.append(dot, main);
+    line.append(pick);
+    li.append(line);
     // Connected is the default — the dot says enough. Only call out the rest.
-    if (st.cls === "auth") li.append(loginControl(r.name));
+    if (st.cls === "auth") line.append(loginControl(r.name));
     else if (st.label && st.cls !== "connected" && !quiet) {
       const state = document.createElement("span");
       state.className = "mcp-state";
       state.textContent = st.label;
-      li.append(state);
+      line.append(state);
     }
-    li.setAttribute("aria-label", `${r.displayName} — ${st.label || t("mcp.state.checking")}`);
+    // The dot shares the row's state colour.
+    pick.dataset.state = st.cls;
+    pick.setAttribute("aria-label", `${r.displayName} — ${st.label || t("mcp.state.checking")}`);
+    if (open) li.append(renderDetail(r, scope, st.label));
     return li;
   }
 
@@ -359,6 +469,7 @@ export function createMcpPane(api: McpPaneApi) {
         toggle.className = "mcp-row mcp-more";
         const btn = document.createElement("button");
         btn.type = "button";
+        btn.dataset.focus = "idle";
         btn.setAttribute("aria-expanded", showIdleConnectors ? "true" : "false");
         btn.innerHTML = `<span class="mcp-more-chev" aria-hidden="true">${icons.chevronRight(11)}</span>`;
         btn.append(t("mcp.idleConnectors", { n: String(idle.length) }));
@@ -375,9 +486,30 @@ export function createMcpPane(api: McpPaneApi) {
       sec.append(head, ul);
       sections.push(sec);
     }
+    // Redrawing drops focus; put it back where the keyboard was.
+    const focused = (document.activeElement as HTMLElement | null)?.dataset.focus;
     bodyEl.replaceChildren(...sections);
+    const items = focusables();
+    const again = items.find((el) => el.dataset.focus === focused);
+    if (again) again.focus();
+    else if (wantFocus && items.length) items[0].focus();
+    if (items.length) wantFocus = false;
   }
 
+  function focusables(): HTMLElement[] {
+    return Array.from(bodyEl.querySelectorAll<HTMLElement>("button[data-focus]:not(:disabled)"));
+  }
+
+  backdrop.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const items = focusables();
+    if (!items.length) return;
+    e.preventDefault();
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    const next = at < 0 ? 0 : (at + step + items.length) % items.length;
+    items[next].focus();
+  });
   refreshBtn.addEventListener("click", () => void load());
   closeBtn.addEventListener("click", close);
   backdrop.addEventListener("click", (e) => {
