@@ -14955,7 +14955,7 @@ button.git-session:hover {
   white-space: normal;
 }
 .claude-chat-attachment .claude-chat-ref { margin: 0; max-width: 18rem; }
-.claude-chat-brief { border-left: 3px solid var(--accent); min-width: min(14rem, 100%); }
+.claude-chat-brief { min-width: min(14rem, 100%); }
 .claude-chat-brief summary { display: flex; flex-direction: column; gap: 0.15rem; cursor: pointer; list-style: none; }
 .claude-chat-brief summary::-webkit-details-marker { display: none; }
 .claude-chat-brief-source { color: var(--text-2); }

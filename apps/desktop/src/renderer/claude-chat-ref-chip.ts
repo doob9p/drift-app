@@ -39,7 +39,7 @@ export function refChip(ref: ChatRef, open?: (cardId: string) => void): HTMLElem
   }
   const name = document.createElement("span");
   name.className = "claude-chat-ref-name";
-  name.innerHTML = ref.kind === "web" ? icons.globe(13) : icons.fileText(13);
+  name.innerHTML = ref.kind === "web" ? icons.globe(13) : ref.kind === "sheet" ? icons.table(13) : icons.fileText(13);
   name.append(ref.page ? `${ref.label} · p.${ref.page}` : ref.label);
   chip.append(name);
   if (ref.quote) {

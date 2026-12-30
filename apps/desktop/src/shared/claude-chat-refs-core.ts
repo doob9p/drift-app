@@ -1,10 +1,10 @@
 /**
- * References Drift types into a prompt (a dropped PDF or web card, a picked
+ * References Drift types into a prompt (a dropped PDF, spreadsheet or web card, a picked
  * passage, an inbox brief). The CLI gets the text as it is; the chat view shows each as a chip.
  */
 export type ChatRef = {
   raw: string;
-  kind: "pdf" | "web" | "brief";
+  kind: "pdf" | "web" | "brief" | "sheet";
   label: string;
   /** Board card it came from, when the text names one. */
   cardId?: string;
@@ -40,6 +40,11 @@ const RULES: Rule[] = [
   {
     re: /\[pdf(?::([\w-]+))? "([^"\n]*)" "[^"\n]*"(?: p\.\d+)?\]/g,
     read: (m) => ({ kind: "pdf", label: m[2]!, ...(m[1] ? { cardId: m[1] } : {}) }),
+  },
+  // A spreadsheet, with the tab that was showing when one was picked.
+  {
+    re: /\[sheet(?::([\w-]+))? "([^"\n]*)" "[^"\n]*"(?: "([^"\n]*)")?\]/g,
+    read: (m) => ({ kind: "sheet", label: m[3] ? `${m[2]!} · ${m[3]}` : m[2]!, ...(m[1] ? { cardId: m[1] } : {}) }),
   },
   {
     re: /\[web:([\w-]+) "([^"\n]*)" (\S+?)\]/g,

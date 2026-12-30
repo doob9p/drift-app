@@ -13,6 +13,15 @@ describe("splitRefs", () => {
     ]);
   });
 
+  it("takes a spreadsheet out, naming the picked tab", () => {
+    const { text, refs } = splitRefs('[sheet:s1 "예산.xlsx" "/a/예산.xlsx" "3월"] [sheet "b.csv" "/b.csv"] 합계');
+    expect(text).toBe("합계");
+    expect(refs.map((r) => [r.kind, r.label, r.cardId])).toEqual([
+      ["sheet", "예산.xlsx · 3월", "s1"],
+      ["sheet", "b.csv", undefined],
+    ]);
+  });
+
   it("shows no page for an older whole-file reference", () => {
     expect(splitRefs('[pdf "a" "/a.pdf" p.3]').refs[0]!.page).toBeUndefined();
   });

@@ -2983,6 +2983,9 @@ board = createBoardPane(els.boardStage, {
   onPdfAsk(pdfCardId, quote) {
     void askClaudeAboutPdf(pdfCardId, quote);
   },
+  onSheetAsk(sheetCardId) {
+    void askClaudeAboutPdf(sheetCardId);
+  },
   onClaudeCompact(cardId) {
     const card = board.findCard(cardId);
     if (!card || card.kind !== "claude") return;
@@ -6843,7 +6846,7 @@ async function askClaudeAboutPdf(
   quote?: { text: string; page: number; image?: string }
 ): Promise<void> {
   const pdf = board.findCard(pdfCardId);
-  if (!pdf || pdf.kind !== "pdf") return;
+  if (!pdf || (pdf.kind !== "pdf" && pdf.kind !== "sheet")) return;
   // A box on an image page travels as an image through pdf_view.
   const quoted = !quote
     ? ""
@@ -6890,7 +6893,7 @@ async function askClaudeAboutPdf(
   const card = await openClaudeSession({
     cwd,
     addDirs: [dir],
-    title: pdf.title.replace(/\.pdf$/i, ""),
+    title: pdf.title.replace(/\.(pdf|xlsx|xlsm|xls|csv|tsv)$/i, ""),
     // Empty space beside the PDF: a card dropped on top of another one
     // hides the link line (links are drawn under cards).
     layout: board.freeSpotBeside(pdf.id) ?? { x: pdf.x + pdf.w + 120, y: pdf.y },
@@ -6903,7 +6906,11 @@ async function askClaudeAboutPdf(
     const title = pdf.title.replace(/["\r\n]+/g, " ").trim();
     // No page without a pick: the whole file is what is meant.
     const at = quote ? ` p.${quote.page}` : "";
-    const ref = `[pdf "${title}" "${pdf.path}"${at}] ${quoted}`;
+    const tab = pdf.kind === "sheet" && pdf.sheet ? ` "${pdf.sheet.replace(/["\r\n]+/g, " ").trim()}"` : "";
+    const ref =
+      pdf.kind === "sheet"
+        ? `[sheet "${title}" "${pdf.path}"${tab}] `
+        : `[pdf "${title}" "${pdf.path}"${at}] ${quoted}`;
     const live = board.findCard(card.id);
     if (live?.kind === "claude") {
       if (claudeChat.isOpen(live.id)) claudeChat.insert(live.id, ref + imagePaste);

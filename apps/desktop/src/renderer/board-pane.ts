@@ -108,6 +108,8 @@ export const HANDOFF_DND_TYPE = "application/x-drift-handoff";
 export const WEB_DND_TYPE = "application/x-drift-web-card";
 /** PDF 카드의 Claude 아이콘 끌기 (값 = PDF 카드 id) → Claude 카드에 놓아 연결 */
 export const PDF_DND_TYPE = "application/x-drift-pdf-card";
+/** dataTransfer type for a spreadsheet card dragged onto a Claude card (value = card id) */
+const SHEET_DND_TYPE = "application/x-drift-sheet-card";
 /** Dragging the "Ask Claude" chip of a picked PDF area onto a Claude card. */
 export const PDF_QUOTE_DND_TYPE = "application/x-drift-pdf-quote";
 
@@ -212,6 +214,8 @@ export type BoardPaneHandlers = {
   ocrPdfPage?: (path: string, page: number, png: string) => Promise<OcrLine[] | null>;
   /** Open or close a web card page's own developer tools. */
   onToggleWebDevTools: (webContentsId: number) => void;
+  /** Sheet card AI button: open or focus a Claude card for this file. */
+  onSheetAsk?: (sheetCardId: string) => void;
   /** Spreadsheet bytes for a sheet card (main process reads the file). */
   readSheet?: (path: string) => Promise<{ data: Uint8Array } | { error: string }>;
   /** Open a CSV / TSV card's file in the text editor. */
@@ -641,7 +645,7 @@ export type BoardPane = {
    * (so the link line between them stays visible).
    */
   freeSpotBeside: (cardId: string, w?: number, h?: number) => { x: number; y: number } | null;
-  /** Claude cards linked to this PDF (newest first). */
+  /** Claude cards linked to this PDF or spreadsheet (newest first). */
   linkedClaudeForPdf: (pdfCardId: string) => ClaudeCard | undefined;
   /** Claude model3d_* tools: the renderer half (open / attach / snapshot / busy…). */
   model3dAi: (payload: unknown) => Promise<unknown>;
@@ -5094,7 +5098,8 @@ export function createBoardPane(
           t === INBOX_DND_TYPE ||
           t === WEB_DND_TYPE ||
           t === PDF_DND_TYPE ||
-          t === PDF_QUOTE_DND_TYPE
+          t === PDF_QUOTE_DND_TYPE ||
+          t === SHEET_DND_TYPE
       );
     const setFileDragover = (on: boolean) => {
       el.classList.toggle("is-file-dragover", on);
@@ -5253,6 +5258,17 @@ export function createBoardPane(
         schedulePersist();
         setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
         handlers.onClaudeInsertText?.(card.id, pdfReference(pdf));
+        return;
+      }
+      const sheetId = e.dataTransfer?.getData(SHEET_DND_TYPE);
+      if (sheetId) {
+        const sheet = cards.find((c) => c.id === sheetId);
+        if (sheet?.kind !== "sheet") return;
+        sheet.sourceCardId = card.id;
+        updateLinks();
+        schedulePersist();
+        setFocus({ kind: "claude", cardId: card.id, tabId: card.tabId });
+        handlers.onClaudeInsertText?.(card.id, sheetReference(sheet));
         return;
       }
       const entryId = e.dataTransfer?.getData(INBOX_DND_TYPE);
@@ -6694,6 +6710,7 @@ export function createBoardPane(
           <button type="button" class="ghost sheet-zoom-level" title="100%" aria-label="100%"></button>
           <button type="button" class="icon ghost sheet-zoom-in" title="${t("board.pdf.zoomIn")}" aria-label="${t("board.pdf.zoomIn")}">${icons.plus(12)}</button>
           <button type="button" class="icon ghost board-card-refresh" title="${t("board.artifactRefresh")}" aria-label="${t("board.artifactRefresh")}">${icons.refresh(12)}</button>
+          <button type="button" class="icon ghost board-card-sheet-ai" title="${t("board.sheet.ask")}" aria-label="${t("board.sheet.ask")}">${icons.bot(12)}</button>
           ${editable ? `<button type="button" class="icon ghost board-card-open-editor" title="${t("board.artifactOpenEditor")}" aria-label="${t("board.artifactOpenEditor")}">${icons.pencil(12)}</button>` : ""}
           <button type="button" class="icon ghost board-card-min" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
           <button type="button" class="icon ghost board-card-close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
@@ -6756,6 +6773,23 @@ export function createBoardPane(
     onClick(".sheet-zoom-in", () => viewer.setZoom(viewer.getZoom() * 1.15));
     onClick(".sheet-zoom-level", () => viewer.setZoom(1));
     onClick(".board-card-refresh", () => void viewer.load());
+    // Click: talk about this file. Drag onto a Claude card: link + reference.
+    onClick(".board-card-sheet-ai", () => handlers.onSheetAsk?.(card.id));
+    const aiBtn = el.querySelector(".board-card-sheet-ai") as HTMLButtonElement;
+    aiBtn.draggable = true;
+    aiBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    aiBtn.addEventListener("dragstart", (e) => {
+      if (!e.dataTransfer) return;
+      e.stopPropagation();
+      e.dataTransfer.setData(SHEET_DND_TYPE, card.id);
+      e.dataTransfer.effectAllowed = "copy";
+      const chip = document.createElement("div");
+      chip.className = "handoff-drag-chip";
+      chip.textContent = card.title;
+      document.body.append(chip);
+      e.dataTransfer.setDragImage(chip, 12, 12);
+      setTimeout(() => chip.remove(), 0);
+    });
     onClick(".board-card-open-editor", () => handlers.onSheetOpenEditor?.(card.path));
     onClick(".board-card-min", () => handlers.onToggleMinimize(card.id));
     onClick(".board-card-close", () => handlers.onCloseCard(card.id));
@@ -7970,6 +8004,13 @@ export function createBoardPane(
   function pdfReference(pdf: PdfCard): string {
     const title = pdf.title.replace(/["\r\n]+/g, " ").trim();
     return `[pdf:${pdf.id} "${title}" "${pdf.path}"] `;
+  }
+
+  function sheetReference(sheet: SheetCard): string {
+    const clean = (s: string) => s.replace(/["\r\n]+/g, " ").trim();
+    // The tab the user is looking at; none picked yet = the first one.
+    const tab = sheet.sheet ? ` "${clean(sheet.sheet)}"` : "";
+    return `[sheet:${sheet.id} "${clean(sheet.title)}" "${sheet.path}"${tab}] `;
   }
 
   function buildArtifactCard(card: ArtifactCard): HTMLElement {
@@ -9599,7 +9640,7 @@ export function createBoardPane(
       return openSheetCard(input);
     },
     linkPdf(pdfCardId, claudeCardId) {
-      const pdf = cards.find((c): c is PdfCard => c.kind === "pdf" && c.id === pdfCardId);
+      const pdf = cards.find((c): c is PdfCard | SheetCard => (c.kind === "pdf" || c.kind === "sheet") && c.id === pdfCardId);
       if (!pdf || pdf.sourceCardId === claudeCardId) return;
       pdf.sourceCardId = claudeCardId;
       updateLinks();
@@ -9636,7 +9677,7 @@ export function createBoardPane(
       return anchor ? freeSpotBeside(anchor, w, h) : null;
     },
     linkedClaudeForPdf(pdfCardId) {
-      const pdf = cards.find((c): c is PdfCard => c.kind === "pdf" && c.id === pdfCardId);
+      const pdf = cards.find((c): c is PdfCard | SheetCard => (c.kind === "pdf" || c.kind === "sheet") && c.id === pdfCardId);
       if (!pdf?.sourceCardId) return undefined;
       const claude = cards.find((c) => c.id === pdf.sourceCardId);
       return claude?.kind === "claude" ? claude : undefined;
