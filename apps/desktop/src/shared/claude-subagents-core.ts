@@ -255,6 +255,11 @@ export function visibleSubagents(state: ClaudeSubagentState): ClaudeSubagentRun[
   return state.runs.filter((r) => r.linked);
 }
 
+/** A subagent is still at work (it may outlive the parent's turn). Waiting on the user does not count. */
+export function hasRunningSubagent(state: ClaudeSubagentState): boolean {
+  return visibleSubagents(state).some((r) => r.status === "running");
+}
+
 export type SubagentSummary = {
   total: number;
   finished: number;

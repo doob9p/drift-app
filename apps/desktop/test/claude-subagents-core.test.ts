@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   emptySubagentState,
   formatElapsed,
+  hasRunningSubagent,
   isSubagentHook,
   reduceSubagentHook,
   summarizeSubagents,
@@ -141,6 +142,14 @@ describe("reduceSubagentHook", () => {
     expect(reduceSubagentHook(s, "PreToolUse", { tool_name: "Read" }, 0)).toBe(s);
     expect(reduceSubagentHook(s, "Stop", {}, 0)).toBe(s);
     expect(reduceSubagentHook(s, "PreToolUse", "not json", 0)).toBe(s);
+  });
+});
+
+describe("hasRunningSubagent", () => {
+  it("stays true after the parent's turn until the background agent stops", () => {
+    const s = run([launch("a", "Engine"), start("a"), launched("a", "Engine"), ["Stop", {}]]);
+    expect(hasRunningSubagent(s)).toBe(true);
+    expect(hasRunningSubagent(run([["SubagentStop", { agent_id: "a" }]], s))).toBe(false);
   });
 });
 

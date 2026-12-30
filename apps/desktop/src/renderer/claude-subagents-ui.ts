@@ -7,6 +7,7 @@ import { t } from "./i18n.js";
 import {
   emptySubagentState,
   formatElapsed,
+  hasRunningSubagent,
   reduceSubagentHook,
   summarizeSubagents,
   visibleSubagents,
@@ -29,7 +30,10 @@ export type ClaudeSubagentsUi = {
   forget: (cardId: string) => void;
 };
 
-export function createClaudeSubagentsUi(root: HTMLElement): ClaudeSubagentsUi {
+export function createClaudeSubagentsUi(
+  root: HTMLElement,
+  onBusy: (cardId: string, busy: boolean) => void
+): ClaudeSubagentsUi {
   const states = new Map<string, ClaudeSubagentState>();
   const open = new Set<string>();
   let timer: number | undefined;
@@ -140,6 +144,7 @@ export function createClaudeSubagentsUi(root: HTMLElement): ClaudeSubagentsUi {
       const next = reduceSubagentHook(prev, event, raw, Date.now());
       if (next === prev) return;
       states.set(cardId, next);
+      onBusy(cardId, hasRunningSubagent(next));
       if (render(cardId, Date.now())) ensureTimer();
     },
     forget(cardId) {

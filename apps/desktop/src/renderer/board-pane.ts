@@ -551,6 +551,8 @@ export type BoardPane = {
     opts?: { spawn?: boolean }
   ) => void;
   setClaudeAgentStatus: (cardId: string, status: ClaudeAgentStatus) => void;
+  /** Claude's own subagents are still running: keeps the border light on after the turn ends. */
+  setClaudeSubagentsBusy: (cardId: string, busy: boolean) => void;
   /** Next-step suggestions under a Claude card (empty hides the strip). */
   setClaudeNextSteps: (cardId: string, picks: ClaudeNextPick[]) => void;
   /** Progress of a suggested Flow that is running (null clears it). */
@@ -1148,6 +1150,7 @@ export function createBoardPane(
   let zCounter = 1;
   let boardSelf: BoardPane | null = null;
   const cardEls = new Map<string, HTMLElement>();
+  const busySubagentCards = new Set<string>();
   /** Web card id → Claude web control hooks (permission, overlay, cursor). */
   const webAiHooks = new Map<
     string,
@@ -2577,7 +2580,7 @@ export function createBoardPane(
       if (card.kind === "claude" && card.agent) node.dataset.agent = card.agent;
       const unseen = UNSEEN.find((c) => cardEls.get(card.id)?.classList.contains(c));
       if (unseen) node.classList.add(unseen);
-      if (card.kind === "claude" && card.agentStatus === "running") {
+      if (card.kind === "claude" && isClaudeAtWork(card)) {
         node.classList.add("is-running");
       }
       if (cardEls.get(card.id)?.classList.contains("has-conflict")) {
@@ -3978,6 +3981,10 @@ export function createBoardPane(
     return el;
   }
 
+  function isClaudeAtWork(card: ClaudeCard): boolean {
+    return card.agentStatus === "running" || busySubagentCards.has(card.id);
+  }
+
   function syncClaudeStatusBadge(card: ClaudeCard): void {
     const el = cardEls.get(card.id);
     if (!el) return;
@@ -3989,7 +3996,7 @@ export function createBoardPane(
     badge.dataset.status = status;
     // Running is shown by the light orbiting the card border, not a pill.
     badge.classList.toggle("is-hidden", status === "idle" || status === "running");
-    const running = status === "running";
+    const running = isClaudeAtWork(card);
     el.classList.toggle("is-running", running);
     minimapWorld
       .querySelector(`[data-card-id="${CSS.escape(card.id)}"]`)
@@ -9384,6 +9391,13 @@ export function createBoardPane(
         setUnseen(el, attention && !seen ? status : undefined);
       }
       schedulePersist();
+    },
+    setClaudeSubagentsBusy(cardId, busy) {
+      if (busy === busySubagentCards.has(cardId)) return;
+      if (busy) busySubagentCards.add(cardId);
+      else busySubagentCards.delete(cardId);
+      const card = cards.find((c): c is ClaudeCard => c.kind === "claude" && c.id === cardId);
+      if (card) syncClaudeStatusBadge(card);
     },
     setClaudeNextSteps(cardId, picks) {
       if (picks.length) nextPicks.set(cardId, picks);

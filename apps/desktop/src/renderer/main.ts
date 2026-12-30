@@ -8013,7 +8013,9 @@ function handleClaudeHook(payload: ClaudeHookEvent): void {
   // alerts, since a quiet CLI may just be asking for approval.
   const fromActivity = payload.event === "activity";
   if (!payload.agent && !fromActivity) {
-    claudeSubagents ??= createClaudeSubagentsUi(board.root);
+    claudeSubagents ??= createClaudeSubagentsUi(board.root, (cardId, busy) =>
+      board.setClaudeSubagentsBusy(cardId, busy)
+    );
     claudeSubagents.onHook(payload.cardId, payload.event, payload.raw);
     // A background subagent's tool call that leaves the card's status as it
     // was: only its edits matter here (conflict tracking below).
