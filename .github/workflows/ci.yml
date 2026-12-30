@@ -32,3 +32,16 @@ jobs:
 
       - run: ./scripts/verify.sh
         shell: bash
+
+      # Drives the real app. macOS only: the tests use POSIX shell commands.
+      - if: runner.os == 'macOS'
+        run: npm run test:e2e
+
+      - if: failure() && runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: |
+            apps/desktop/test-results
+            apps/desktop/playwright-report
+          retention-days: 7

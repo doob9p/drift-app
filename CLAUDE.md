@@ -34,6 +34,7 @@ npm test             # @drift/desktop vitest run (test/**/*.test.ts)
 npm run test:coverage  # 커버리지 측정 (기준선 2026-12-30: 구문 19%, packages/core 98%. 임계값 없음)
 npm run build        # vite build → apps/desktop/dist(무시), dist-electron(추적)
 ./scripts/verify.sh  # typecheck → test → build (--fast: build 생략)
+npm run test:e2e     # build 후 Playwright로 실제 앱 실행(apps/desktop/e2e, macOS). 실행 중에는 키 입력이 테스트 창에 섞일 수 있다
 ```
 
 - `apps/desktop/dist-electron/*.js`는 저장소에 커밋된 빌드 산출물이다. 기능 변경 diff와 섞지 않는다 (`verify.sh`는 실행 전 깨끗했던 경우 원복한다).
@@ -45,6 +46,8 @@ npm run build        # vite build → apps/desktop/dist(무시), dist-electron(�
 2. 실패하면 에러 원문을 읽고 원인을 좁혀 고친 뒤 다시 시도한다. 같은 실패에 대한 재시도는 **최대 3회**.
 3. 3회 안에 풀리지 않으면 추측으로 우회하지 말고 멈춘다 — **Ask**: 지금까지 시도, 에러 로그, 의심 지점을 붙여 사용자에게 묻는다.
 4. 테스트를 통과시키려고 테스트·타입 검사·안전 검사를 약화하거나 삭제하지 않는다.
+5. 버그를 고칠 때는 고치기 전에 실패하는 재현 테스트를 함께 추가한다(순수 로직은 `apps/desktop/test/`, 화면에서만 드러나는 것은 `apps/desktop/e2e/`). 만들 수 없으면 종료 보고에 이유를 적는다.
+6. `board-pane.ts`·`main.ts`처럼 큰 파일은 통째로 쪼개지 않고, 이번에 고치는 로직만 따로 빼서 테스트한다.
 
 ## 절대 규칙 (안전 경계)
 

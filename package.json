@@ -14,6 +14,7 @@
     "typecheck": "npm run typecheck -ws --if-present",
     "test": "npm run test -w @drift/desktop",
     "test:coverage": "npm run test:coverage -w @drift/desktop",
+    "test:e2e": "npm run test:e2e -w @drift/desktop",
     "verify": "bash scripts/verify.sh",
     "rebuild:native": "npm run rebuild:native -w @drift/desktop",
     "dist:mac": "npm run dist:mac -w @drift/desktop",
