@@ -915,10 +915,20 @@ function wheelDeltaY(e: WheelEvent): number {
   return dy;
 }
 
+const SCROLL_PANELS =
+  ".claude-prompt-detail, .claude-prompt, .claude-agents-tray, .claude-chat-todos, .claude-chat-menu, .flow-step-cmd";
+
 function cardScrollSurface(target: Element): HTMLElement | null {
   // Only real log/chat scroll regions — not the flow node strip (board pans).
   const chatList = target.closest(".claude-chat-list");
   if (chatList instanceof HTMLElement) return chatList;
+  // Small panels that scroll on their own; they nest, so take the innermost
+  // one that actually overflows.
+  for (let el: Element | null = target; el; el = el.parentElement) {
+    if (el instanceof HTMLElement && el.matches(SCROLL_PANELS) && el.scrollHeight > el.clientHeight + 1) {
+      return el;
+    }
+  }
   const flowOut = target.closest(".flow-step-out");
   if (flowOut instanceof HTMLElement) return flowOut;
   const flowInspect = target.closest(".flow-inspect-body");
@@ -958,6 +968,18 @@ function cardScrollSurface(target: Element): HTMLElement | null {
     target.closest(".xterm-viewport") ??
     target.closest(".xterm")?.querySelector(".xterm-viewport");
   return term instanceof HTMLElement ? term : null;
+}
+
+/** True when something from `start` up to `owner` can still scroll sideways. */
+function canScrollSideways(start: Element, owner: Element, dx: number): boolean {
+  for (let el: Element | null = start; el && el !== owner; el = el.parentElement) {
+    if (el.scrollWidth <= el.clientWidth + 1) continue;
+    if (!/auto|scroll/.test(getComputedStyle(el).overflowX)) continue;
+    if (dx < 0 ? el.scrollLeft > 0 : el.scrollLeft + el.clientWidth < el.scrollWidth - 1) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** True when `el` can still move in the wheel's vertical direction. */
@@ -8489,6 +8511,15 @@ export function createBoardPane(
   viewport.addEventListener(
     "wheel",
     (e) => {
+      // A focused 3D card zooms its model (wheel, two fingers, pinch):
+      // leave the event for the viewer's own canvas listener.
+      if (
+        focus?.kind === "model3d" &&
+        e.target instanceof HTMLCanvasElement &&
+        cardEls.get(focus.cardId)?.contains(e.target)
+      ) {
+        return;
+      }
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         e.stopPropagation();
@@ -8527,23 +8558,26 @@ export function createBoardPane(
         target instanceof Element && Boolean(target.closest(".pt-win.is-focused"));
       if (target instanceof Element && (focus || inFocusedGame)) {
         const cardEl = focus ? cardEls.get(focus.cardId) : undefined;
-        const scrollSurface =
-          inFocusedGame || cardEl?.contains(target) ? cardScrollSurface(target) : null;
+        const owner = inFocusedGame
+          ? target.closest(".pt-win")
+          : cardEl?.contains(target)
+            ? cardEl
+            : null;
+        // Wide content under the pointer (code, tables, sheet, tab strips)
+        // takes a sideways swipe until it reaches its edge.
+        if (
+          owner &&
+          !e.shiftKey &&
+          Math.abs(e.deltaX) > Math.abs(e.deltaY) &&
+          canScrollSideways(target, owner, e.deltaX)
+        ) {
+          return;
+        }
+        const scrollSurface = owner ? cardScrollSurface(target) : null;
         if (scrollSurface) {
           const dx = e.deltaX;
           const dy = wheelDeltaY(e);
           // Shift+wheel or sideways-dominant trackpad → pan board left/right.
-          if (
-            !e.shiftKey &&
-            Math.abs(dx) > Math.abs(dy) &&
-            scrollSurface.classList.contains("pdf-body") &&
-            (dx < 0
-              ? scrollSurface.scrollLeft > 0
-              : scrollSurface.scrollLeft + scrollSurface.clientWidth <
-                scrollSurface.scrollWidth - 1)
-          ) {
-            return; // zoomed-in PDF wider than the card: scroll it sideways
-          }
           if (e.shiftKey || Math.abs(dx) > Math.abs(dy)) {
             e.preventDefault();
             e.stopPropagation();
