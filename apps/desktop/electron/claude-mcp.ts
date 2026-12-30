@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { spawn as ptySpawn } from "node-pty";
 import { localShellEnv } from "@drift/host-local";
 import { detectClaudeCli } from "./claude-host";
 
@@ -207,6 +208,68 @@ function runMcpList(cwd: string): Promise<McpHealthResult> {
 
 export type McpAuthResult = { ok: true } | { ok: false; error: string };
 
+/** Last readable line of the CLI's output. */
+export function mcpAuthError(output: string): string {
+  return (
+    output
+      // Terminal colour, cursor and hyperlink sequences.
+      .replace(/\x1b(\][^\x07\x1b]*(\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])/g, "")
+      // The output can hold a one-time sign-in URL: keep it out of the message.
+      .replace(/https?:\/\/\S+/g, "")
+      .split(/[\r\n]+/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .pop() ?? ""
+  );
+}
+
+type AuthProcess = {
+  onData: (cb: (data: string) => void) => void;
+  onExit: (cb: (code: number) => void) => void;
+  kill: () => void;
+};
+
+/** `claude mcp login` refuses to run unless it is on a terminal. */
+function spawnLogin(file: string, name: string, cwd: string, env: NodeJS.ProcessEnv): AuthProcess {
+  // cmd.exe would read more than one argument out of an odd name.
+  if (/\.(cmd|bat)$/i.test(file) && !/^[\w .:@-]+$/.test(name)) throw new Error("bad_name");
+  // Wide, so that an error is not wrapped over several lines.
+  const pty = ptySpawn(file, ["mcp", "login", name], {
+    cwd,
+    env: env as Record<string, string>,
+    cols: 1000,
+    rows: 30,
+  });
+  return {
+    onData: (cb) => void pty.onData(cb),
+    onExit: (cb) => void pty.onExit(({ exitCode }) => cb(exitCode)),
+    kill: () => pty.kill(),
+  };
+}
+
+function spawnLogout(file: string, name: string, cwd: string, env: NodeJS.ProcessEnv): AuthProcess {
+  const child = spawn(file, ["mcp", "logout", name], {
+    cwd,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  return {
+    onData: (cb) => {
+      child.stdout.on("data", (d) => cb(String(d)));
+      child.stderr.on("data", (d) => cb(String(d)));
+    },
+    onExit: (cb) => {
+      child.on("error", (err) => {
+        child.stderr.emit("data", err.message);
+        cb(1);
+      });
+      child.on("close", (code) => cb(code ?? 1));
+    },
+    kill: () => void child.kill(),
+  };
+}
+
 /**
  * `claude mcp login <name>` opens the sign-in page in the browser (a claude.ai
  * connector exits right away; an HTTP server waits for the browser to come back).
@@ -223,6 +286,13 @@ export function runMcpAuth(
   if (!cli.ok) return Promise.resolve({ ok: false, error: "claude_not_found" });
   const env = { ...localShellEnv(), ...process.env };
   return new Promise((resolve) => {
+    let proc: AuthProcess;
+    try {
+      proc = (action === "login" ? spawnLogin : spawnLogout)(cli.path, name, cwd || os.homedir(), env);
+    } catch (err) {
+      resolve({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
     let output = "";
     let done = false;
     const finish = (r: McpAuthResult) => {
@@ -231,23 +301,13 @@ export function runMcpAuth(
       clearTimeout(timer);
       resolve(r);
     };
-    const child = spawn(cli.path, ["mcp", action, name], {
-      cwd: cwd || os.homedir(),
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
     const timer = setTimeout(() => {
-      child.kill();
+      proc.kill();
       finish({ ok: false, error: "timeout" });
     }, 5 * 60_000);
-    child.stdout.on("data", (d) => (output += d));
-    child.stderr.on("data", (d) => (output += d));
-    child.on("error", (err) => finish({ ok: false, error: err.message }));
-    child.on("close", (code) => {
-      // The output can hold a one-time sign-in URL: keep it out of the message.
-      const last = output.replace(/https?:\/\/\S+/g, "").trim().split("\n").pop() ?? "";
-      finish(code === 0 ? { ok: true } : { ok: false, error: last || `exit ${code}` });
+    proc.onData((d) => (output += d));
+    proc.onExit((code) => {
+      finish(code === 0 ? { ok: true } : { ok: false, error: mcpAuthError(output) || `exit ${code}` });
     });
   });
 }

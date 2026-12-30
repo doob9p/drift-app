@@ -323,12 +323,20 @@ export function createMcpPane(api: McpPaneApi) {
     btn.dataset.focus = `login:${name}`;
     btn.disabled = at === "opening";
     btn.textContent = t("mcp.login");
-    if (typeof at === "object") {
-      btn.classList.add("is-error");
-      btn.title = at.error;
-    }
+    if (typeof at === "object") btn.classList.add("is-error");
     btn.addEventListener("click", () => void login(name));
     return btn;
+  }
+
+  function loginError(error: string): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "mcp-detail";
+    const p = document.createElement("p");
+    p.className = "is-error";
+    p.setAttribute("role", "alert");
+    p.textContent = error === "claude_not_found" ? t("mcp.err.noCli") : error;
+    box.append(p);
+    return box;
   }
 
   function renderRow(r: Row, scope: GroupKey, quiet = false): HTMLElement {
@@ -392,6 +400,8 @@ export function createMcpPane(api: McpPaneApi) {
     // The dot shares the row's state colour.
     pick.dataset.state = st.cls;
     pick.setAttribute("aria-label", `${r.displayName} — ${st.label || t("mcp.state.checking")}`);
+    const failed = logins.get(r.name);
+    if (typeof failed === "object") li.append(loginError(failed.error));
     if (open) li.append(renderDetail(r, scope, st.label));
     return li;
   }
