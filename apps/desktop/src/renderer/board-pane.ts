@@ -639,6 +639,7 @@ export type BoardPane = {
   }) => PdfCard;
   /** ⌘S on a focused sheet card. */
   saveSheet: (cardId: string) => void;
+  findInSheet: (cardId: string) => void;
   /** Open (or focus) a sheet card for a local spreadsheet file. */
   addSheet: (input: {
     path: string;
@@ -6844,6 +6845,10 @@ export function createBoardPane(
           copy: t("board.sheet.copy"),
           paste: t("board.sheet.paste"),
           clear: t("board.sheet.clear"),
+          find: t("editor.find"),
+          findNext: t("term.findNext"),
+          findPrev: t("term.findPrev"),
+          findClose: t("term.findClose"),
           saved: t("editor.saved"),
           saveError: (code) =>
             code === "array"
@@ -9743,6 +9748,9 @@ export function createBoardPane(
     },
     saveSheet(cardId) {
       void sheetViewers.get(cardId)?.save();
+    },
+    findInSheet(cardId) {
+      sheetViewers.get(cardId)?.find();
     },
     addSheet(input) {
       return openSheetCard(input);

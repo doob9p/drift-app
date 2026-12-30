@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cellsIn, rangeOf, usedSize, type Placed } from "../src/renderer/sheet-select";
+import { cellsIn, rangeOf, stepMatch, textMatches, usedSize, type Placed } from "../src/renderer/sheet-select";
 
 /** 3×3 grid with A1:B1 merged. */
 function grid(): Placed[][] {
@@ -28,5 +28,23 @@ describe("sheet selection", () => {
     expect(usedSize(texts, "col")).toEqual({ rows: 1, cols: 2 });
     expect(usedSize(texts, "row")).toEqual({ rows: 2, cols: 1 });
     expect(usedSize(texts, "all")).toEqual({ rows: 1, cols: 1 });
+  });
+});
+
+describe("sheet find", () => {
+  it("matches without regard to case or Korean composition", () => {
+    expect(textMatches("Total Sales", "sales")).toBe(true);
+    expect(textMatches("매출".normalize("NFD"), "매출")).toBe(true);
+    expect(textMatches("abc", "")).toBe(false);
+  });
+
+  it("steps through matches from the active cell and wraps", () => {
+    const hits = [{ ri: 0, ci: 1 }, { ri: 2, ci: 0 }, { ri: 2, ci: 3 }];
+    expect(stepMatch(hits, { ri: 2, ci: 0 }, 0)).toBe(1);
+    expect(stepMatch(hits, { ri: 2, ci: 0 }, 1)).toBe(2);
+    expect(stepMatch(hits, { ri: 2, ci: 0 }, -1)).toBe(0);
+    expect(stepMatch(hits, { ri: 2, ci: 3 }, 1)).toBe(0);
+    expect(stepMatch(hits, { ri: 0, ci: 0 }, -1)).toBe(2);
+    expect(stepMatch([], { ri: 0, ci: 0 }, 1)).toBe(-1);
   });
 });

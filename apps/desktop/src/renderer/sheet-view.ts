@@ -13,7 +13,17 @@ import {
   type SheetEdit,
   type SheetWidth,
 } from "../shared/sheet-input.js";
-import { cellsIn, rangeOf, usedSize, type Pos, type Range, type Whole } from "./sheet-select.js";
+import { icons } from "./icons.js";
+import {
+  cellsIn,
+  rangeOf,
+  stepMatch,
+  textMatches,
+  usedSize,
+  type Pos,
+  type Range,
+  type Whole,
+} from "./sheet-select.js";
 
 export const SHEET_ZOOM_MIN = 0.5;
 export const SHEET_ZOOM_MAX = 2.5;
@@ -52,6 +62,8 @@ export type SheetViewer = {
   confirmClose: () => Promise<boolean>;
   getZoom: () => number;
   setZoom: (zoom: number) => void;
+  /** ⌘F: show the find bar for the active sheet. */
+  find: () => void;
 };
 
 type Change = { r: number; c: number; before: string; after: string };
@@ -101,6 +113,10 @@ export function mountSheetViewer(
       copy: string;
       paste: string;
       clear: string;
+      find: string;
+      findNext: string;
+      findPrev: string;
+      findClose: string;
     };
   }
 ): SheetViewer {
@@ -150,6 +166,42 @@ export function mountSheetViewer(
   fx.rows = 1;
   bar.replaceChildren(ref, fx);
 
+  // A row of its own above the grid, so it never covers a match.
+  const findBar = document.createElement("div");
+  findBar.className = "sheet-find";
+  findBar.hidden = true;
+  const findInput = document.createElement("input");
+  findInput.type = "text";
+  findInput.className = "cm-simple-find-input";
+  findInput.placeholder = opts.text.find;
+  findInput.autocomplete = "off";
+  findInput.spellcheck = false;
+  const findCount = document.createElement("span");
+  findCount.className = "sheet-find-count";
+  const findButton = (icon: string, label: string, run: () => void): HTMLButtonElement => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cm-simple-find-btn";
+    btn.innerHTML = icon;
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    // Focus stays in the input.
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      run();
+    });
+    return btn;
+  };
+  findBar.append(
+    findInput,
+    findCount,
+    findButton(icons.chevronUp(14), opts.text.findPrev, () => runFind(-1)),
+    findButton(icons.chevronDown(14), opts.text.findNext, () => runFind(1)),
+    findButton(icons.close(14), opts.text.findClose, () => closeFind())
+  );
+  body.before(findBar);
+
   const readOnly = (): boolean => !!file?.readonly;
   const sheetEdits = (name = active!): Map<string, string> => {
     let map = edits.get(name);
@@ -174,6 +226,7 @@ export function mountSheetViewer(
     p.className = isError ? "sheet-status is-error" : "sheet-status";
     p.textContent = text;
     bar.hidden = true;
+    findBar.hidden = true;
     table = null;
     body.replaceChildren(p);
   };
@@ -251,6 +304,7 @@ export function mountSheetViewer(
       cursors.set(active!, { ...at, ...clamp(at), end: clamp(at.end) });
       highlight();
     }
+    if (!findBar.hidden) runFind(null);
   };
 
   function buildTable(sheet: SheetData): HTMLTableElement {
@@ -473,6 +527,53 @@ export function mountSheetViewer(
     select(ri + dr, ci + dc);
   };
 
+  /* ── Find ── */
+
+  /** Marks the matches of the active sheet; `dir` null only marks, without moving. */
+  function runFind(dir: -1 | 0 | 1 | null): void {
+    table?.querySelectorAll(".is-match").forEach((el) => el.classList.remove("is-match"));
+    const query = findInput.value;
+    // What is drawn is what gets searched: a merged cell once, hidden rows not at all.
+    const hits = table
+      ? [...new Set(grid.flat())].filter((s) => textMatches(s.td.textContent ?? "", query))
+      : [];
+    hits.sort((a, b) => a.ri - b.ri || a.ci - b.ci);
+    for (const s of hits) s.td.classList.add("is-match");
+    if (dir !== null) {
+      const next = hits[stepMatch(hits, current() ?? { ri: 0, ci: 0 }, dir)];
+      if (next) select(next.ri, next.ci);
+    }
+    const at = current();
+    findCount.textContent = query ? `${at ? hits.indexOf(at) + 1 : 0}/${hits.length}` : "";
+  }
+
+  function openFind(): void {
+    if (!table) return;
+    commit();
+    findBar.hidden = false;
+    findInput.focus({ preventScroll: true });
+    findInput.select();
+    runFind(null);
+  }
+
+  function closeFind(): void {
+    findBar.hidden = true;
+    table?.querySelectorAll(".is-match").forEach((el) => el.classList.remove("is-match"));
+    if (table) editor.focus({ preventScroll: true });
+  }
+
+  findInput.addEventListener("input", () => runFind(0));
+  findInput.addEventListener("keydown", (e) => {
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod) e.stopPropagation();
+    if (composing(e)) return;
+    if (e.key === "Escape") closeFind();
+    else if (e.key === "Enter" || (mod && e.code === "KeyG")) runFind(e.shiftKey ? -1 : 1);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+
   /* ── Changing cells ── */
 
   const blocked = (spot: { r: number; c: number }): boolean => {
@@ -500,6 +601,7 @@ export function mountSheetViewer(
     const spot = current();
     if (spot) showBar(spot);
     placeEditor();
+    if (!findBar.hidden) runFind(null);
   };
 
   const apply = (cells: Array<{ r: number; c: number; value: string }>): void => {
@@ -1110,6 +1212,7 @@ export function mountSheetViewer(
 
   return {
     load,
+    find: openFind,
     async reload() {
       commit();
       if (isDirty()) {

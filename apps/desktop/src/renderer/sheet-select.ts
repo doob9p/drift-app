@@ -69,3 +69,24 @@ export function usedSize(texts: string[][], whole?: Whole): { rows: number; cols
   }
   return { rows, cols };
 }
+
+/** Case-insensitive "contains". Korean names on macOS may be decomposed, so both sides are composed. */
+export function textMatches(text: string, query: string): boolean {
+  const fold = (s: string) => s.normalize("NFC").toLowerCase();
+  return !!query && fold(text).includes(fold(query));
+}
+
+/**
+ * Index of the match to go to from the active cell. `hits` is in reading order.
+ * `dir` 0 = this cell or the next one (typing), 1 = next, -1 = previous; all wrap around.
+ */
+export function stepMatch(hits: Pos[], at: Pos, dir: -1 | 0 | 1): number {
+  if (!hits.length) return -1;
+  const order = (p: Pos) => p.ri - at.ri || p.ci - at.ci;
+  if (dir < 0) {
+    for (let i = hits.length - 1; i >= 0; i--) if (order(hits[i]!) < 0) return i;
+    return hits.length - 1;
+  }
+  const next = hits.findIndex((p) => (dir ? order(p) > 0 : order(p) >= 0));
+  return Math.max(0, next);
+}

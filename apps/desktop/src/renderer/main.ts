@@ -5253,6 +5253,8 @@ function handleShortcut(payload: {
         editorPane.find();
       } else if (!document.activeElement?.closest(".xterm") && inboxPane?.find()) {
         /* 수신함 미리보기 창 본문 찾기 */
+      } else if (board.getFocus()?.kind === "sheet") {
+        board.findInSheet(board.getFocus()!.cardId);
       } else if (state.activeTabId && state.tabs.has(state.activeTabId)) {
         openTerminalFind(state.activeTabId);
       } else if (editorPane.isOpen()) {
