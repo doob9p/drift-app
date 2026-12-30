@@ -42,6 +42,11 @@ describe("parseClaudeChat", () => {
     ).toEqual([{ kind: "user", text: "/model opus" }, { kind: "interrupted" }, { kind: "user", text: "이것도" }]);
   });
 
+  it("unwraps a long paste, so the view can match it to what was sent", () => {
+    const wrapped = '[Image #1] \n\n<pasted_content id="a003">\n첫 줄\n\n둘째 줄\n</pasted_content id="a003">\n';
+    expect(said(jsonl(user(wrapped)))).toMatchObject([{ kind: "user", text: "[Image #1] \n\n첫 줄\n\n둘째 줄" }]);
+  });
+
   it("shows a question as something Claude said", () => {
     const ask = assistant({ type: "tool_use", name: "AskUserQuestion", input: { questions: [{ question: "배포할까요?" }] } });
     expect(said(jsonl(ask))).toEqual([{ kind: "assistant", text: "배포할까요?" }]);

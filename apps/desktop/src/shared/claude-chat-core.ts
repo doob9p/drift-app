@@ -41,7 +41,10 @@ type Block = {
 
 /** Text the CLI injects as a "user" turn that the user never typed. */
 function userText(raw: string): string {
-  const text = raw.trim();
+  // The CLI wraps a long paste in <pasted_content id="…">; only what was typed is shown.
+  const text = raw
+    .replace(/<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g, "$2")
+    .trim();
   const command = /<command-name>([^<]*)<\/command-name>/.exec(text)?.[1]?.trim();
   if (command) {
     const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1]?.trim() ?? "";
