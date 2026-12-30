@@ -801,7 +801,8 @@ function createPane(
   }
 
   function isVisible(name: string): boolean {
-    return showHidden || !isHiddenName(name);
+    // On a server dot files count as hidden, as `ls` has it.
+    return showHidden || !(isHiddenName(name) || (scope === "server" && name.startsWith(".")));
   }
 
   function syncShowHiddenBtn(): void {
