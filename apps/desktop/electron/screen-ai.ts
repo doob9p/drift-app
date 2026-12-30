@@ -8,6 +8,7 @@
  * this Drift run), a block list refuses terminals/keychain/settings/Drift itself,
  * and password-like typing is never auto-approved.
  */
+import { isSystemShortcut } from "./system-keys";
 import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,29 +18,37 @@ import {
   createAppControlPolicy,
   type AppControlPolicy,
 } from "./app-control-policy";
+import { isBlockedApp } from "./app-blocklist";
 
 type ToolResult = { text?: string; image?: { data: string; mimeType: string }; error?: string };
-type WinInfo = { id: number; x: number; y: number; w: number; h: number; owner: string };
+type WinInfo = { id: number; x: number; y: number; w: number; h: number; owner: string; pid: number; bundle: string };
 
 const JXA_WINDOW = `
 ObjC.import('CoreGraphics');
+ObjC.import('AppKit');
 function run(argv) {
   const want = argv[0].toLowerCase();
   const alias = /iphone\\s*mirroring|iphone\\s*미러링|^미러링$/.test(want) ? ['iphone mirroring', 'iphone 미러링'] : [want];
+  const exact = (w) => alias.includes(String(w.kCGWindowOwnerName).toLowerCase()) ? 1 : 0;
   const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, 0)));
   const ws = list.filter(w => w.kCGWindowLayer === 0 && alias.some(n => String(w.kCGWindowOwnerName).toLowerCase().includes(n)) && w.kCGWindowBounds.Width > 100 && w.kCGWindowBounds.Height > 100)
-    .sort((a, b) => b.kCGWindowBounds.Width * b.kCGWindowBounds.Height - a.kCGWindowBounds.Width * a.kCGWindowBounds.Height);
+    .sort((a, b) => exact(b) - exact(a) || b.kCGWindowBounds.Width * b.kCGWindowBounds.Height - a.kCGWindowBounds.Width * a.kCGWindowBounds.Height);
   const w = ws[0];
-  return JSON.stringify(w ? { id: w.kCGWindowNumber, x: w.kCGWindowBounds.X, y: w.kCGWindowBounds.Y, w: w.kCGWindowBounds.Width, h: w.kCGWindowBounds.Height, owner: w.kCGWindowOwnerName } : null);
+  const running = w && $.NSRunningApplication.runningApplicationWithProcessIdentifier(w.kCGWindowOwnerPID);
+  const bundle = running && !running.isNil() ? ObjC.unwrap(running.bundleIdentifier) || '' : '';
+  return JSON.stringify(w ? { id: w.kCGWindowNumber, x: w.kCGWindowBounds.X, y: w.kCGWindowBounds.Y, w: w.kCGWindowBounds.Width, h: w.kCGWindowBounds.Height, owner: w.kCGWindowOwnerName, pid: w.kCGWindowOwnerPID, bundle: bundle } : null);
 }`;
 
 const JXA_INPUT = `
 ObjC.import('ApplicationServices');
+ObjC.import('AppKit');
 const KEYS = { return: 36, enter: 36, tab: 48, space: 49, delete: 51, backspace: 51, escape: 53, esc: 53, left: 123, right: 124, down: 125, up: 126, home: 115, end: 119 };
 const sleep = (s) => delay(s);
 function mouse(t, x, y, b) { const e = $.CGEventCreateMouseEvent(null, t, { x: x, y: y }, b || 0); $.CGEventPost($.kCGHIDEventTap, e); }
 function run(argv) {
   const a = JSON.parse(argv[0]);
+  // Events go to whatever is in front: refuse unless that is the allowed app.
+  if ($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !== a.pid) return 'not frontmost';
   if (a.op === 'click') {
     mouse(5, a.x, a.y); sleep(0.08);
     const n = a.count || 1;
@@ -120,12 +129,21 @@ export function createScreenAi(
       if (!appName) return { error: "app is required (e.g. \"iPhone Mirroring\"). See screen_apps." };
       const win = await findWindow(appName);
       if (!win) return { error: `No visible window for "${appName}". Open the app first.` };
+      if (isBlockedApp(win.bundle)) {
+        return { error: `"${win.owner}" is blocked for screen control (terminals, keychain, settings, Drift itself).` };
+      }
       const denied = await ensureAllowed(appName, win.owner);
       if (denied) return { error: denied };
 
+      const front = () =>
+        osa(`function run(a){Application(a[0]).activate(); delay(0.3)}`, win.bundle || win.owner).catch(() => undefined);
+
       if (tool === "screen_screenshot") {
-        await osa(`function run(a){Application(a[0]).activate()}`, win.owner).catch(() => undefined);
+        await front();
         const fresh = (await findWindow(appName)) ?? win;
+        if (fresh.owner !== win.owner) {
+          return { error: `The "${appName}" window changed to "${fresh.owner}". Call screen_screenshot again.` };
+        }
         const dir = mkdtempSync(path.join(tmpdir(), "drift-screen-"));
         const file = path.join(dir, "shot.png");
         try {
@@ -154,22 +172,36 @@ export function createScreenAi(
         return { x: win.x + x * shot.scale, y: win.y + y * shot.scale };
       };
       const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : NaN);
-      const front = () => osa(`function run(a){Application(a[0]).activate()}`, win.owner).catch(() => undefined);
+      /** Sends input only if the allowed app is in front. Null on success. */
+      const input = async (event: Record<string, unknown>, timeout?: number): Promise<ToolResult | string> => {
+        await front();
+        const r = await osa(JXA_INPUT, JSON.stringify({ ...event, pid: win.pid }), timeout);
+        return r === "not frontmost"
+          ? { error: `Could not bring "${win.owner}" to the front, so nothing was sent. Ask the user to switch to it.` }
+          : r;
+      };
+      const inside = (p: { x: number; y: number }) =>
+        p.x >= win.x && p.y >= win.y && p.x < win.x + win.w && p.y < win.y + win.h;
+      const outside: ToolResult = {
+        error: `x/y are outside the "${win.owner}" window. Use pixel coordinates of the latest screen_screenshot.`,
+      };
 
       if (tool === "screen_click" || tool === "screen_double_click") {
         const x = num(args.x), y = num(args.y);
         if (Number.isNaN(x) || Number.isNaN(y)) return { error: "x and y are required." };
         const p = toScreen(x, y);
-        await front();
-        await osa(JXA_INPUT, JSON.stringify({ op: "click", ...p, count: tool === "screen_double_click" ? 2 : 1 }));
+        if (!inside(p)) return outside;
+        const r = await input({ op: "click", ...p, count: tool === "screen_double_click" ? 2 : 1 });
+        if (typeof r !== "string") return r;
         return { text: `Clicked (${x}, ${y}). Call screen_screenshot to see the result.` };
       }
       if (tool === "screen_drag") {
         const x = num(args.x), y = num(args.y), x2 = num(args.x2), y2 = num(args.y2);
         if ([x, y, x2, y2].some(Number.isNaN)) return { error: "x, y, x2, y2 are required." };
         const a = toScreen(x, y), b = toScreen(x2, y2);
-        await front();
-        await osa(JXA_INPUT, JSON.stringify({ op: "drag", x: a.x, y: a.y, x2: b.x, y2: b.y }));
+        if (!inside(a) || !inside(b)) return outside;
+        const r = await input({ op: "drag", x: a.x, y: a.y, x2: b.x, y2: b.y });
+        if (typeof r !== "string") return r;
         return { text: "Dragged. Call screen_screenshot to see the result." };
       }
       if (tool === "screen_scroll") {
@@ -177,8 +209,9 @@ export function createScreenAi(
         const p = Number.isNaN(x) || Number.isNaN(y) ? { x: win.x + win.w / 2, y: win.y + win.h / 2 } : toScreen(x, y);
         const dy = Number.isNaN(num(args.dy)) ? 0 : Math.round(num(args.dy));
         const dx = Number.isNaN(num(args.dx)) ? 0 : Math.round(num(args.dx));
-        await front();
-        await osa(JXA_INPUT, JSON.stringify({ op: "scroll", ...p, dy, dx }));
+        if (!inside(p)) return outside;
+        const r = await input({ op: "scroll", ...p, dy, dx });
+        if (typeof r !== "string") return r;
         return { text: "Scrolled. Call screen_screenshot to see the result." };
       }
       if (tool === "screen_type") {
@@ -187,16 +220,19 @@ export function createScreenAi(
         if (/password|passcode|암호|비밀번호/i.test(text)) {
           return { error: "Refusing to type what looks like a password. Ask the user to type it themselves." };
         }
-        await front();
-        await osa(JXA_INPUT, JSON.stringify({ op: "type", text }), 30000);
+        const r = await input({ op: "type", text }, 30000);
+        if (typeof r !== "string") return r;
         return { text: "Typed. Call screen_screenshot to see the result." };
       }
       if (tool === "screen_key") {
         const key = typeof args.key === "string" ? args.key : "";
         if (!key) return { error: "key is required (return, tab, escape, up, down, left, right, space, delete, home, end)." };
         const mods = Array.isArray(args.modifiers) ? args.modifiers.filter((m) => typeof m === "string") : [];
-        await front();
-        const r = await osa(JXA_INPUT, JSON.stringify({ op: "key", key, mods }));
+        if (isSystemShortcut(key, mods)) {
+          return { error: "System shortcuts (Spotlight, app switcher, force quit, ...) are not allowed." };
+        }
+        const r = await input({ op: "key", key: key.toLowerCase(), mods: mods.map((m) => m.toLowerCase()) });
+        if (typeof r !== "string") return r;
         return r === "ok" ? { text: `Pressed ${key}.` } : { error: `Unknown key "${key}".` };
       }
       return { error: `Unknown tool: ${tool}` };

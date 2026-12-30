@@ -12,6 +12,7 @@
  *   5. PATH as seen by a login shell (which/where)
  * macOS additionally needs Accessibility permission (`agent-desktop permissions --guide`).
  */
+import { isSystemShortcut } from "./system-keys";
 import { execFileSync, spawn } from "node:child_process";
 import { accessSync, constants, existsSync, readdirSync } from "node:fs";
 import os from "node:os";
@@ -455,24 +456,23 @@ export function collectSensitiveRefs(tree: unknown): Set<string> {
   return out;
 }
 
-/** Collect secure refs from a `find` result's match/matches array. */
+/** Collect secure refs from a `find` result's match/matches array (same rule as snapshots). */
 export function collectSensitiveRefsFromMatches(data: unknown): Set<string> {
   const out = new Set<string>();
-  if (!data || typeof data !== "object") return out;
+  for (const item of findMatches(data)) {
+    for (const ref of collectSensitiveRefs(item)) out.add(ref);
+  }
+  return out;
+}
+
+/** The nodes of a `find` result. */
+export function findMatches(data: unknown): unknown[] {
+  if (!data || typeof data !== "object") return [];
   const d = data as { match?: unknown; matches?: unknown };
-  const items = [
+  return [
     ...(Array.isArray(d.matches) ? d.matches : []),
     ...(d.match ? [d.match] : []),
   ];
-  for (const item of items) {
-    if (!item || typeof item !== "object") continue;
-    const n = item as TreeNode;
-    const ref = typeof n.ref_id === "string" ? n.ref_id : "";
-    if (!ref) continue;
-    const states = Array.isArray(n.states) ? n.states.map((s) => String(s).toLowerCase()) : [];
-    if (states.includes("secure")) out.add(ref);
-  }
-  return out;
 }
 
 /* ------------------------------------------------------------------ */
@@ -517,6 +517,17 @@ function intInRange(v: unknown, min: number, max: number): number | null | undef
 
 const DIRS = new Set(["up", "down", "left", "right"]);
 
+const PRINTABLE_KEY_NAMES =
+  /^(minus|equals?|plus|comma|period|dot|slash|backslash|semicolon|quote|apostrophe|grave|backtick|(left|right|open|close)bracket|underscore|hyphen)$/i;
+
+/** True when the combo would put a character into the focused field (press has no secure-field check). */
+function typesText(combo: string): boolean {
+  const parts = combo.split("+").filter(Boolean);
+  if (parts.some((p) => /^(cmd|command|meta|super|ctrl|control)$/i.test(p))) return false;
+  if (!parts.length) return true; // "+" itself
+  return parts.some((p) => p.length === 1 || PRINTABLE_KEY_NAMES.test(p));
+}
+
 /**
  * Turn a `desktop_act` tool call into agent-desktop argv.
  * Only the allow-listed semantic ref actions (and scoped `press`) are built;
@@ -541,6 +552,16 @@ export function buildActionArgs(raw: Record<string, unknown>): BuiltAction {
     if (!combo) return { ok: false, error: "press needs combo (e.g. \"return\", \"cmd+s\")." };
     if (!/^[A-Za-z0-9_+\-]+$/.test(combo)) {
       return { ok: false, error: "combo may only contain key names joined with + (e.g. cmd+shift+z)." };
+    }
+    if (typesText(combo)) {
+      return {
+        ok: false,
+        error: "press is for named keys and cmd/ctrl shortcuts. Use the type action with a ref to enter text.",
+      };
+    }
+    const parts = combo.split("+").filter(Boolean);
+    if (isSystemShortcut(parts[parts.length - 1] ?? "", parts.slice(0, -1))) {
+      return { ok: false, error: "System shortcuts (Spotlight, app switcher, force quit, ...) are not allowed." };
     }
     const app = str(raw.app);
     if (!app) {

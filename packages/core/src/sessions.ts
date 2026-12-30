@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
+import { readJsonSafe, writeFileAtomic } from "./atomic-file.js";
 import type { SavedSession } from "./types.js";
 
 export class SessionStore {
@@ -12,13 +13,7 @@ export class SessionStore {
   }
 
   async load(): Promise<SavedSession[]> {
-    try {
-      const raw = await readFile(this.filePath, "utf8");
-      const parsed = JSON.parse(raw) as SavedSession[];
-      this.sessions = Array.isArray(parsed) ? parsed : [];
-    } catch {
-      this.sessions = [];
-    }
+    this.sessions = (await readJsonSafe<SavedSession[]>(this.filePath, Array.isArray)) ?? [];
     return this.list();
   }
 
@@ -91,11 +86,7 @@ export class SessionStore {
 
   private async persist(): Promise<void> {
     await mkdir(path.dirname(this.filePath), { recursive: true });
-    await writeFile(
-      this.filePath,
-      JSON.stringify(this.sessions, null, 2),
-      "utf8"
-    );
+    await writeFileAtomic(this.filePath, JSON.stringify(this.sessions, null, 2));
   }
 }
 

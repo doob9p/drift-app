@@ -10,12 +10,12 @@ import {
   closeSync,
   readdirSync,
   readFileSync,
-  writeFileSync,
   statSync,
   unlinkSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { writeFileAtomicSync } from "@drift/core";
 
 export type ClaudeProjectFolder = {
   path: string;
@@ -335,7 +335,7 @@ export function forgetClaudeProject(
     };
   }
   try {
-    writeFileSync(file, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
+    writeFileAtomicSync(file, `${JSON.stringify(raw, null, 2)}\n`);
   } catch (err) {
     return {
       error: err instanceof Error ? err.message : String(err),

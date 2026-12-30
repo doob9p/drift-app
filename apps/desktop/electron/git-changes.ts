@@ -36,9 +36,12 @@ type Raw = { x: string; y: string; path: string; oldPath?: string };
 const DIFF_MAX_BYTES = 256 * 1024;
 const PROMPT_DIFF_BYTES = 24 * 1024;
 
+/** File names are never globs: `app/[id]/x` or `*.ts` must match only itself. */
+const LITERAL = ["--literal-pathspecs"];
+
 function git(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024, input?: string): Promise<string | null> {
   return new Promise((resolve) => {
-    const child = execFile("git", ["-C", cwd, ...args], { windowsHide: true, maxBuffer }, (err, out) =>
+    const child = execFile("git", [...LITERAL, "-C", cwd, ...args], { windowsHide: true, maxBuffer }, (err, out) =>
       resolve(err ? null : String(out ?? ""))
     );
     if (input != null) child.stdin?.end(input);
@@ -286,7 +289,7 @@ export async function readChangeDiff(
 
 function gitAllowDiffExit(cwd: string, args: string[]): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile("git", ["-C", cwd, ...args], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
+    execFile("git", [...LITERAL, "-C", cwd, ...args], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
       const code = (err as { code?: unknown } | null)?.code;
       resolve(!err || code === 1 ? String(out ?? "") : null);
     });

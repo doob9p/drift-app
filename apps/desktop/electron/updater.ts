@@ -153,10 +153,16 @@ function parseMacYmlZip(yml: string): { fileName: string; sha512: string; size?:
   return null;
 }
 
+/** The zip entry of a feed, only when the feed describes `version`. */
+export function macZipFromFeed(yml: string, version: string): { fileName: string; sha512: string; size?: number } | null {
+  const feedVersion = yml.match(/^version:\s*['"]?([^'"\s]+)/m)?.[1];
+  return feedVersion === version ? parseMacYmlZip(yml) : null;
+}
+
 async function fetchLiveMacZipMeta(version: string): Promise<{ fileName: string; sha512: string; size?: number } | null> {
   const urls = [
-    `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest/download/latest-mac.yml?t=${Date.now()}`,
     `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/v${version}/latest-mac.yml?t=${Date.now()}`,
+    `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest/download/latest-mac.yml?t=${Date.now()}`,
   ];
   for (const url of urls) {
     try {
@@ -166,10 +172,7 @@ async function fetchLiveMacZipMeta(version: string): Promise<{ fileName: string;
       });
       if (!res.ok) continue;
       const text = await res.text();
-      if (!text.includes(`version: ${version}`) && !text.includes(`version: '${version}'`)) {
-        // still accept if it's the only latest feed
-      }
-      const parsed = parseMacYmlZip(text);
+      const parsed = macZipFromFeed(text, version);
       if (parsed?.sha512) return parsed;
     } catch {
       /* try next */
@@ -353,7 +356,10 @@ function installMacUpdate(): void {
   setTimeout(() => app.quit(), 300);
 }
 
-export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
+export function initAutoUpdater(
+  getWindow: () => BrowserWindow | null,
+  unsaved: { allow: () => boolean; rearm: () => void },
+): void {
   if (started) return;
   started = true;
 
@@ -421,6 +427,8 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
 
   ipcMain.handle("updater:install", async () => {
     if (!app.isPackaged) return { ok: false as const, reason: "dev" as const };
+    // Ask before the installer starts: it replaces the app even if quitting is cancelled.
+    if (!unsaved.allow()) return { ok: false as const, reason: "cancelled" as const };
     try {
       if (process.platform === "darwin") {
         installMacUpdate();
@@ -429,6 +437,7 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
       autoUpdater.quitAndInstall(false, true);
       return { ok: true as const, version: downloadedVersion };
     } catch (err) {
+      unsaved.rearm();
       const message = err instanceof Error ? err.message : String(err);
       send(getWindow(), "updater:error", { message });
       return {

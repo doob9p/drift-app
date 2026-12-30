@@ -34,6 +34,7 @@ export type JournalFocusWhere = "end" | "start" | "preserve";
 export type JournalEditorController = {
   getMarkdown: () => string;
   setMarkdown: (md: string) => void;
+  setEditable: (editable: boolean) => void;
   focus: (where?: JournalFocusWhere) => void;
   isFocused: () => boolean;
   destroy: () => void;
@@ -780,6 +781,7 @@ export function mountJournalEditor(
       if (cur === next) return;
       editor.commands.setContent(mdToHtml(noteId, next), { emitUpdate: false });
     },
+    setEditable: (editable) => editor.setEditable(editable, false),
     focus: (where: JournalFocusWhere = "preserve") => {
       requestAnimationFrame(() => {
         if (where === "end") editor.commands.focus("end");

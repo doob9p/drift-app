@@ -1817,6 +1817,10 @@ body.is-resizing-col {
 
 .fs-dialog-body {
   margin: 0;
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
   color: var(--text-2);
   font-size: 0.82rem;
   line-height: 1.45;
@@ -5784,6 +5788,20 @@ body.is-resizing-editor {
   color: var(--text-3);
   font-size: 0.68rem;
   background: var(--panel);
+}
+
+.editor-encoding {
+  margin-left: 0.6rem;
+  padding: 0 0.3rem;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+}
+
+.editor-encoding:hover {
+  background: var(--hover);
 }
 
 .editor-status.dirty {

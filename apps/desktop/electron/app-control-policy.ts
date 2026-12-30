@@ -27,10 +27,10 @@ export function createAppControlPolicy(): AppControlPolicy {
     async ensureAllowed(app: string, owner?: string): Promise<string | null> {
       const label = owner || app;
       if (isBlockedApp(app, owner)) return blockedMessage(app, owner);
-      const keys = [app, owner]
-        .filter((n): n is string => typeof n === "string" && n.trim().length > 0)
-        .map((n) => n.trim().toLowerCase());
-      if (keys.some((k) => allowed.has(k))) return null;
+      // Consent belongs to the app that owns the window, not to what was asked
+      // for: "Code" also matches Xcode's window.
+      const key = label.trim().toLowerCase();
+      if (allowed.has(key)) return null;
       const r = await dialog.showMessageBox({
         type: "question",
         buttons: ["Allow", "Deny"],
@@ -41,7 +41,7 @@ export function createAppControlPolicy(): AppControlPolicy {
           "Claude will read this app's accessibility tree (and take screenshots when needed) and click or type in it until Drift restarts.",
       });
       if (r.response !== 0) return `The user denied control of "${label}".`;
-      for (const k of keys) allowed.add(k);
+      if (key) allowed.add(key);
       return null;
     },
   };

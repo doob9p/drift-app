@@ -215,7 +215,7 @@ export function conflictExtension(opts: Opts = {}): Extension {
   function replace(view: EditorView, r: ConflictRegion, lines: string[]): void {
     const from = view.state.doc.line(r.start + 1).from;
     const to = view.state.doc.line(r.end + 1).to;
-    const insert = lines.join("\n");
+    const insert = lines.join(view.state.lineBreak);
     // An empty result removes the whole lines, including the trailing newline.
     const hasNext = r.end + 1 < view.state.doc.lines;
     view.dispatch({
@@ -260,7 +260,7 @@ export function conflictExtension(opts: Opts = {}): Extension {
           // The file may have changed while Claude was thinking: only apply if this conflict is unchanged.
           const now = parseConflicts(view.state.doc.toString())[idx];
           if (!now || now.current.join("\n") !== r.current.join("\n") || now.incoming.join("\n") !== r.incoming.join("\n")) return;
-          replace(view, now, res.text.split("\n"));
+          replace(view, now, res.text.split(/\r?\n/));
         });
       }
       return true;

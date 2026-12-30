@@ -582,6 +582,7 @@ export async function readProcessCwd(pid: number): Promise<string | null> {
         env: process.env,
       });
       let out = "";
+      child.stdout.setEncoding("utf8");
       child.stdout.on("data", (d: Buffer) => {
         out += d.toString("utf8");
       });
@@ -787,9 +788,11 @@ function settleDetached(
     finish({ stdout, stderr, exitCode: null, timedOut: true }, true);
   }, timeoutMs);
 
+  child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", (d: Buffer) => {
     stdout += d.toString("utf8");
   });
+  child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (d: Buffer) => {
     stderr += d.toString("utf8");
   });

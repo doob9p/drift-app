@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import os from "node:os";
 import { localShellEnv } from "@drift/host-local";
 import { detectClaudeCli } from "./claude-host";
@@ -6,6 +6,14 @@ import { detectClaudeCli } from "./claude-host";
 export type ClaudePrintResult =
   | { ok: true; text: string }
   | { ok: false; error: string };
+
+const liveChildren = new Set<ChildProcess>();
+
+/** Stop every `claude -p` still running (app quit). */
+export function killClaudePrintChildren(): void {
+  for (const child of liveChildren) child.kill("SIGTERM");
+  liveChildren.clear();
+}
 
 /**
  * One-shot Claude Code CLI call (`claude -p`) for ask-style work like
@@ -64,6 +72,10 @@ export async function runClaudePrint(opts: {
       }
     );
 
+    liveChildren.add(child);
+    child.once("close", () => liveChildren.delete(child));
+    child.once("error", () => liveChildren.delete(child));
+
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -84,23 +96,28 @@ export async function runClaudePrint(opts: {
       finish({ ok: false, error: "timeout" });
     }, timeoutMs);
 
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      stdout += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    // Decode across chunk boundaries so Korean text is not split.
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdout += chunk;
     });
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      stderr += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    child.stderr?.on("data", (chunk: string) => {
+      stderr += chunk;
     });
+    // EPIPE when the CLI exits before reading the prompt; "close" reports why.
+    child.stdin?.on("error", () => undefined);
     child.on("error", (err) => {
       finish({ ok: false, error: err.message || "spawn_failed" });
     });
     child.on("close", (code) => {
       const text = stdout.trim();
-      if (text) {
+      if (code === 0 && text) {
         finish({ ok: true, text });
         return;
       }
-      const detail = stderr.trim() || `exit ${code ?? "?"}`;
-      finish({ ok: false, error: detail.slice(0, 500) || "empty" });
+      const detail = stderr.trim() || text || `exit ${code ?? "?"}`;
+      finish({ ok: false, error: detail.slice(0, 500) });
     });
 
     try {

@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { PipelineRun, PipelineStageKey } from "./pipelines";
 import type { ClaudeModelCatalog } from "./claude-models";
+import type { EditorReadResult, EditorWriteOptions, EditorWriteResult, TransferResult } from "../src/shared/editor-file";
 import type { CodexModel } from "../src/shared/codex-models";
 import type { GeminiModelOption } from "../src/shared/gemini-models";
 import type {
@@ -629,13 +630,7 @@ export type DesktopApi = {
     }>;
     error?: string;
   }>;
-  readFile: (
-    filePath: string
-  ) => Promise<
-    | { path: string; kind: "text"; content: string }
-    | { path: string; kind: "image"; mime: string; dataUrl: string }
-    | { error: string }
-  >;
+  readFile: (filePath: string, encoding?: string) => Promise<EditorReadResult>;
   /** OCR one rendered PDF page (macOS Vision); cached per file + page. */
   ocrPdfPage: (input: {
     path: string;
@@ -671,38 +666,38 @@ export type DesktopApi = {
   ) => Promise<{ path: string; bytes: number } | { canceled: true } | { error: string }>;
   writeFile: (
     filePath: string,
-    content: string
-  ) => Promise<{ ok: true; path: string } | { error: string }>;
-  readTabFile: (
-    tabId: string,
-    filePath: string
-  ) => Promise<
-    | { path: string; kind: "text"; content: string }
-    | { path: string; kind: "image"; mime: string; dataUrl: string }
-    | { error: string }
-  >;
+    content: string,
+    opts?: EditorWriteOptions
+  ) => Promise<EditorWriteResult>;
+  readTabFile: (tabId: string, filePath: string, encoding?: string) => Promise<EditorReadResult>;
   writeTabFile: (
     tabId: string,
     filePath: string,
-    content: string
-  ) => Promise<{ ok: true; path: string } | { error: string }>;
+    content: string,
+    opts?: EditorWriteOptions
+  ) => Promise<EditorWriteResult>;
+  /** Names of editor documents with unsaved changes (asked about on close/quit). */
+  setEditorDirty: (names: string[]) => void;
   copyFilesInto: (
     destDir: string,
     sources: string[],
-    transferId?: string
-  ) => Promise<{ ok?: true; copied?: string[]; error?: string }>;
+    transferId?: string,
+    overwrite?: boolean
+  ) => Promise<TransferResult>;
   uploadFilesToTab: (
     tabId: string,
     destDir: string,
     sources: string[],
-    transferId?: string
-  ) => Promise<{ ok?: true; error?: string }>;
+    transferId?: string,
+    overwrite?: boolean
+  ) => Promise<TransferResult>;
   downloadFilesFromTab: (
     tabId: string,
     destDir: string,
     sources: string[],
-    transferId?: string
-  ) => Promise<{ ok?: true; error?: string }>;
+    transferId?: string,
+    overwrite?: boolean
+  ) => Promise<TransferResult>;
   renamePath: (
     fromPath: string,
     toPath: string
@@ -1464,7 +1459,7 @@ const api: DesktopApi = {
   listDir: (dirPath) => ipcRenderer.invoke("fs:list", dirPath),
   listTabDir: (tabId, dirPath) =>
     ipcRenderer.invoke("fs:list-tab", { tabId, dirPath }),
-  readFile: (filePath) => ipcRenderer.invoke("fs:read-file", filePath),
+  readFile: (filePath, encoding) => ipcRenderer.invoke("fs:read-file", filePath, encoding),
   readPdf: (filePath) => ipcRenderer.invoke("fs:read-pdf", filePath),
   readSheet: (filePath) => ipcRenderer.invoke("fs:read-sheet", filePath),
   model3dRead: (modelId) => ipcRenderer.invoke("model3d:read", modelId),
@@ -1472,32 +1467,19 @@ const api: DesktopApi = {
   model3dExport: (modelId, target) => ipcRenderer.invoke("model3d:export", modelId, target),
   savePdfArea: (png) => ipcRenderer.invoke("pdf:save-area", png),
   ocrPdfPage: (input) => ipcRenderer.invoke("pdf:ocr", input),
-  writeFile: (filePath, content) =>
-    ipcRenderer.invoke("fs:write-file", { path: filePath, content }),
-  readTabFile: (tabId, filePath) =>
-    ipcRenderer.invoke("fs:read-tab-file", { tabId, path: filePath }),
-  writeTabFile: (tabId, filePath, content) =>
-    ipcRenderer.invoke("fs:write-tab-file", {
-      tabId,
-      path: filePath,
-      content,
-    }),
-  copyFilesInto: (destDir, sources, transferId) =>
-    ipcRenderer.invoke("fs:copy-into", { destDir, sources, transferId }),
-  uploadFilesToTab: (tabId, destDir, sources, transferId) =>
-    ipcRenderer.invoke("fs:upload-tab", {
-      tabId,
-      destDir,
-      sources,
-      transferId,
-    }),
-  downloadFilesFromTab: (tabId, destDir, sources, transferId) =>
-    ipcRenderer.invoke("fs:download-tab", {
-      tabId,
-      destDir,
-      sources,
-      transferId,
-    }),
+  writeFile: (filePath, content, opts) =>
+    ipcRenderer.invoke("fs:write-file", { ...opts, path: filePath, content }),
+  readTabFile: (tabId, filePath, encoding) =>
+    ipcRenderer.invoke("fs:read-tab-file", { tabId, path: filePath, encoding }),
+  writeTabFile: (tabId, filePath, content, opts) =>
+    ipcRenderer.invoke("fs:write-tab-file", { ...opts, tabId, path: filePath, content }),
+  setEditorDirty: (names) => ipcRenderer.send("editor:dirty", names),
+  copyFilesInto: (destDir, sources, transferId, overwrite) =>
+    ipcRenderer.invoke("fs:copy-into", { destDir, sources, transferId, overwrite }),
+  uploadFilesToTab: (tabId, destDir, sources, transferId, overwrite) =>
+    ipcRenderer.invoke("fs:upload-tab", { tabId, destDir, sources, transferId, overwrite }),
+  downloadFilesFromTab: (tabId, destDir, sources, transferId, overwrite) =>
+    ipcRenderer.invoke("fs:download-tab", { tabId, destDir, sources, transferId, overwrite }),
   renamePath: (fromPath, toPath) =>
     ipcRenderer.invoke("fs:rename", { fromPath, toPath }),
   deletePath: (targetPath) => ipcRenderer.invoke("fs:delete", { targetPath }),

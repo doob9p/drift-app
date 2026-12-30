@@ -26,7 +26,8 @@ import {
 } from "./i18n.js";
 import { icons } from "./icons.js";
 import { createEditorPane } from "./editor-pane.js";
-import { askFsConfirm, askFsText, createFilesBrowser } from "./files-tree.js";
+import { askFsChoice, askFsConfirm, askFsText, createFilesBrowser } from "./files-tree.js";
+import { confirmOverwrite } from "./overwrite.js";
 import {
   createMeetingPane,
   type MeetingPaneController,
@@ -92,6 +93,7 @@ import { mountRailLayout, type RailController } from "./rail-layout.js";
 import { mountUpdateBar } from "./update-bar.js";
 import { createPotomonWindow } from "./potomon-float.js";
 import { createPotomonBattleWindow } from "./potomon-battle-float.js";
+import { createRestoreLedger } from "./board-restore.js";
 import type {
   BoardFocus,
   BoardPersistedState,
@@ -374,7 +376,7 @@ app.innerHTML = `
           <span class="strip-metric-val" id="strip-gpu-val">—</span>
         </div>
         <button type="button" class="strip-metric strip-claude-btn hidden" id="strip-claude-5h" data-i18n-aria-label="strip.claude5hTitle" aria-label="Claude 5-hour remaining" aria-expanded="false" aria-controls="strip-claude-pop">
-          <span class="strip-metric-ico">${icons.bot(13)}</span>
+          <span class="strip-metric-ico">${icons.claudeMark(13)}</span>
           <span class="strip-metric-label" data-i18n="claude.usage.fiveHour">5h</span>
           <span class="strip-bar"><span id="strip-claude-5h-bar"></span><i class="strip-pace"></i></span>
           <span class="strip-metric-val" id="strip-claude-5h-val">—</span>
@@ -1260,11 +1262,34 @@ let boardSaveTimer: number | undefined;
 let board!: BoardPane;
 let subagentDeps!: SubagentFlowDeps;
 
+/** Holds back board saves until the saved cards are back on the board. */
+const boardRestore = createRestoreLedger();
+
+/** Cards that could not reopen stay in the board file until the user drops them here. */
+async function askAboutFailedCards(): Promise<void> {
+  const failed = boardRestore.failed(board?.toPersisted() ?? { cards: [] });
+  if (!failed.length) return;
+  const choice = await askFsChoice({
+    title: t("restore.failedTitle"),
+    body: failed.map((c) => [c.title, "cwd" in c ? c.cwd : ""].filter(Boolean).join(" — ")).join("\n"),
+    actions: [
+      { value: "remove", label: t("restore.remove"), kind: "danger" },
+      { value: "keep", label: t("restore.keep"), kind: "primary" },
+    ],
+    dismiss: "keep",
+    focus: "keep",
+  });
+  if (choice !== "remove") return;
+  boardRestore.drop(failed.map((c) => c.id));
+  scheduleBoardSave();
+}
+
 function scheduleBoardSave(): void {
   if (boardSaveTimer != null) window.clearTimeout(boardSaveTimer);
   boardSaveTimer = window.setTimeout(() => {
     boardSaveTimer = undefined;
-    void api.saveBoard(board.toPersisted());
+    const snapshot = boardRestore.snapshot(board.toPersisted());
+    if (snapshot) void api.saveBoard(snapshot);
   }, 400);
 }
 
@@ -1874,7 +1899,7 @@ function renderCodexStrip(): void {
       el.dataset.codexMinutes = String(w.windowMinutes);
       el.setAttribute("aria-haspopup", "dialog");
       el.setAttribute("aria-expanded", "false");
-      el.innerHTML = `${i === 0 ? `<span class="strip-metric-ico">${icons.terminal(13)}</span>` : ""}<span class="strip-metric-label"></span><span class="strip-bar"><span></span><i class="strip-pace"></i></span><span class="strip-metric-val"></span>`;
+      el.innerHTML = `${i === 0 ? `<span class="strip-metric-ico">${icons.openaiMark(13)}</span>` : ""}<span class="strip-metric-label"></span><span class="strip-bar"><span></span><i class="strip-pace"></i></span><span class="strip-metric-val"></span>`;
       const label = codexWindowLabel(w.windowMinutes);
       (el.querySelector(".strip-metric-label") as HTMLElement).textContent = label;
       paintStripUsage(
@@ -2643,6 +2668,17 @@ function restoreSavedBoardCards(
   saved: BoardPersistedState,
   tabIdMap: Map<string, string> = new Map()
 ): void {
+  // Cards pinned before `remote` was recorded: a saved SSH terminal tells.
+  const sshTabIds = new Set(
+    saved.cards.flatMap((c) =>
+      c.kind === "terminal" && c.sshSessionId ? [c.tabId] : []
+    )
+  );
+  for (const c of saved.cards) {
+    if (c.kind === "artifact" && c.sourceTabId && sshTabIds.has(c.sourceTabId)) {
+      c.remote = true;
+    }
+  }
   board.applyPersisted(
     remapPersistedTabIds(saved, tabIdMap),
     new Set(state.tabs.keys())
@@ -2679,23 +2715,28 @@ async function restoreSavedTerminals(
       z: raw.z,
     };
     let newTabId: string | null = null;
-    if (raw.sshSessionId?.trim()) {
-      newTabId = await openSsh(raw.sshSessionId.trim(), {
-        title: raw.title,
-        cardId: raw.id,
-        layout,
-        activate: false,
-      });
-    } else {
-      newTabId = await openLocal({
-        cwd: raw.cwd?.trim() || undefined,
-        title: raw.title,
-        cardId: raw.id,
-        layout,
-        activate: false,
-      });
+    try {
+      if (raw.sshSessionId?.trim()) {
+        newTabId = await openSsh(raw.sshSessionId.trim(), {
+          title: raw.title,
+          cardId: raw.id,
+          layout,
+          activate: false,
+        });
+      } else {
+        newTabId = await openLocal({
+          cwd: raw.cwd?.trim() || undefined,
+          title: raw.title,
+          cardId: raw.id,
+          layout,
+          activate: false,
+        });
+      }
+    } catch (err) {
+      console.warn("[board] terminal restore failed:", err);
     }
     if (newTabId) tabIdMap.set(raw.tabId, newTabId);
+    if (board.findCard(raw.id)) boardRestore.restored(raw.id);
   }
   return tabIdMap;
 }
@@ -4249,9 +4290,17 @@ api.onClaudeMcpCreate(({ reqId, sourceCardId, cwd, title, prompt }) => {
     await focusClaudeTab(live.tabId);
   })();
 });
+/** Open memo cards follow the disk, so their next save can't undo an outside edit. */
+function rehydrateJournalCards(): void {
+  for (const card of board.getCards()) {
+    if (card.kind === "journal") void journal.hydrateJournalCard(card.id);
+  }
+}
+
 // 메모가 앱 밖(/daily·/weekly 스킬 등)에서 추가·변경되면 목록을 다시 읽는다.
 api.onJournalChanged(() => {
   if (activeNav === "journal") void journal.refreshJournalList();
+  rehydrateJournalCards();
 });
 
 board.root.addEventListener("board:refit-terminals", () => {
@@ -5176,7 +5225,8 @@ function handleShortcut(payload: {
           closeFlowCard(focus.cardId);
           break;
         }
-        if (focus?.kind === "flowInspect") {
+        // Every other card without a terminal closes like its own × button.
+        if (focus && focus.kind !== "terminal" && focus.kind !== "claude") {
           board.removeCard(focus.cardId);
           break;
         }
@@ -6399,6 +6449,7 @@ async function restoreSavedClaude(saved: BoardPersistedState): Promise<void> {
         ...(raw.subagentBranch ? { subagentBranch: raw.subagentBranch } : {}),
       },
     });
+    if (board.findCard(raw.id)) boardRestore.restored(raw.id);
     if (card && raw.sourceCardId) board.linkClaude(card.id, raw.sourceCardId);
     // Chrome-only memory — real CLI mode may differ after resume.
     if (card && raw.permissionMode) {
@@ -7167,12 +7218,13 @@ function setBoardCollapsed(collapsed: boolean): void {
 
 const editorPane = createEditorPane({
   root: document.getElementById("editor-pane")!,
-  readLocal: (filePath) => api.readFile(filePath),
+  readLocal: (filePath, encoding) => api.readFile(filePath, encoding),
   indentConfig: (filePath) => api.getIndentConfig(filePath),
-  writeLocal: (filePath, content) => api.writeFile(filePath, content),
-  readRemote: (tabId, filePath) => api.readTabFile(tabId, filePath),
-  writeRemote: (tabId, filePath, content) =>
-    api.writeTabFile(tabId, filePath, content),
+  writeLocal: (filePath, content, writeOpts) => api.writeFile(filePath, content, writeOpts),
+  readRemote: (tabId, filePath, encoding) => api.readTabFile(tabId, filePath, encoding),
+  writeRemote: (tabId, filePath, content, writeOpts) =>
+    api.writeTabFile(tabId, filePath, content, writeOpts),
+  onDirtyChange: (names) => api.setEditorDirty(names),
   onResolveConflictAI: (filePath, payload) => gitChanges.resolveWithAI(filePath, payload),
   onVisibilityChange: setEditorVisible,
   onActivate: () => void revealActiveEditorFile(),
@@ -7323,6 +7375,21 @@ document
   });
 }
 
+/** One question per copy/upload/download, listing what would be replaced. */
+async function askOverwrite(names: string[]): Promise<boolean> {
+  const choice = await askFsChoice({
+    title: t("files.overwriteTitle"),
+    body: names.join("\n"),
+    actions: [
+      { value: "cancel", label: t("files.dialogCancel") },
+      { value: "overwrite", label: t("files.overwrite"), kind: "danger" },
+    ],
+    dismiss: "cancel",
+    focus: "cancel",
+  });
+  return choice === "overwrite";
+}
+
 const filesBrowser = createFilesBrowser({
   root: document.getElementById("files-panel")!,
   localMenuExtras: ({ path: p, kind }) =>
@@ -7407,16 +7474,15 @@ const filesBrowser = createFilesBrowser({
     return out;
   },
   onLocalImport: (destDir, sources, transferId) =>
-    api.copyFilesInto(destDir, sources, transferId),
+    confirmOverwrite((overwrite) => api.copyFilesInto(destDir, sources, transferId, overwrite), askOverwrite),
   onServerImport: async (destDir, sources, transferId) => {
-    if (!filesServerTabId) {
+    const tabId = filesServerTabId;
+    if (!tabId) {
       return { error: "No SSH tab" };
     }
-    return api.uploadFilesToTab(
-      filesServerTabId,
-      destDir,
-      sources,
-      transferId
+    return confirmOverwrite(
+      (overwrite) => api.uploadFilesToTab(tabId, destDir, sources, transferId, overwrite),
+      askOverwrite
     );
   },
   pickDownloadDirectory: () =>
@@ -7425,14 +7491,13 @@ const filesBrowser = createFilesBrowser({
       defaultPath: homeDirCache || undefined,
     }),
   onServerDownload: async (sources, destDir, transferId) => {
-    if (!filesServerTabId) {
+    const tabId = filesServerTabId;
+    if (!tabId) {
       return { error: "No SSH tab" };
     }
-    return api.downloadFilesFromTab(
-      filesServerTabId,
-      destDir,
-      sources,
-      transferId
+    return confirmOverwrite(
+      (overwrite) => api.downloadFilesFromTab(tabId, destDir, sources, transferId, overwrite),
+      askOverwrite
     );
   },
   onLocalRename: (fromPath, toPath) => api.renamePath(fromPath, toPath),
@@ -7521,6 +7586,12 @@ async function refreshArtifactCard(cardId: string): Promise<void> {
   if (!card || card.kind !== "artifact") return;
   const sourceTabId = card.sourceTabId;
   const sourceTab = sourceTabId ? state.tabs.get(sourceTabId) : undefined;
+  if (sourceTab?.kind === "ssh") card.remote = true;
+  // A server path must never be read from this computer instead.
+  if (card.remote && sourceTab?.kind !== "ssh") {
+    board.setArtifactContent(cardId, "", { error: t("board.artifactLoadFail") });
+    return;
+  }
   const result =
     sourceTab?.kind === "ssh"
       ? await api.readTabFile(sourceTabId!, card.path)
@@ -7554,6 +7625,10 @@ async function openArtifactInEditor(cardId: string): Promise<void> {
     if (!result.ok && result.error === "too_large") {
       await openLargeFileInPager("remote", card.path, sourceTabId!);
     }
+    return;
+  }
+  if (card.remote) {
+    showToast(t("board.artifactLoadFail"), "error");
     return;
   }
   const result = await editorPane.openLocal(card.path);
@@ -7622,6 +7697,8 @@ async function pinArtifact(opts: {
         ? sourceCard.tabId
         : opts.sourceTabId,
   });
+  // Re-pinned from a new SSH terminal: read through the one that is open now.
+  if (fromSsh && card.remote) card.sourceTabId = opts.sourceTabId;
   await refreshArtifactCard(card.id);
   if (opts.toast !== false) {
     showToast(t("board.artifactPinned", { name: card.title }), "ok");
@@ -7798,7 +7875,9 @@ async function showFileCardInFiles(cardId: string): Promise<void> {
     filesFollowTabId = source;
     await syncFilesPanelInner();
   }
-  if (card.path) await filesBrowser.revealLocal(card.path, true);
+  if (card.path && !(card.kind === "artifact" && card.remote)) {
+    await filesBrowser.revealLocal(card.path, true);
+  }
 }
 
 async function syncFilesPanel(_force = false): Promise<void> {
@@ -7806,7 +7885,11 @@ async function syncFilesPanel(_force = false): Promise<void> {
   void revealActiveEditorFile();
 }
 
+/** Bumped per sync; an older one that resumes after an await must not apply. */
+let filesSyncGen = 0;
+
 async function syncFilesPanelInner(): Promise<void> {
+  const gen = ++filesSyncGen;
   const tab = filesFollowTabId
     ? state.tabs.get(filesFollowTabId)
     : undefined;
@@ -7827,14 +7910,18 @@ async function syncFilesPanelInner(): Promise<void> {
       (await cwdForTab(tab.id)) ||
       homeDirCache ||
       (await api.getHomeDir());
+    if (gen !== filesSyncGen) return;
     await filesBrowser.setServer({ enabled: false });
+    if (gen !== filesSyncGen) return;
     await filesBrowser.setLocal({ enabled: true, rootPath: cwd });
     return;
   }
 
   filesServerTabId = tab.id;
   const cwd = (await cwdForTab(tab.id)) || "~";
+  if (gen !== filesSyncGen) return;
   await filesBrowser.setLocal({ enabled: false });
+  if (gen !== filesSyncGen) return;
   await filesBrowser.setServer({
     enabled: true,
     label: tab.title,
@@ -8915,6 +9002,7 @@ els.settingsBackupList.onclick = (e) => {
         return;
       }
       journal.state.activeId = null;
+      rehydrateJournalCards();
       await journal.refreshJournalList();
       await refreshJournalBackupList();
       showToast(t("settings.journalBackupRestored"), "info");
@@ -9353,6 +9441,10 @@ void (async () => {
     } catch {
       /* first launch */
     }
+    boardRestore.begin(
+      savedBoard,
+      new Set(state.sessions.map((s) => s.id))
+    );
     // Wait one frame so the terminal host has its final flex size.
     await new Promise<void>((r) => requestAnimationFrame(() => r()));
     board.setBoardSize(state.boardSize);
@@ -9364,7 +9456,10 @@ void (async () => {
       await openLocal();
     }
     restoreSavedBoardCards(savedBoard, termTabIdMap);
+    boardRestore.applied = true;
     await restoreSavedClaude(savedBoard);
+    boardRestore.finish();
+    scheduleBoardSave();
     applySnowOptionsToBoard();
     applyAutumnOptionsToBoard();
     applySakuraOptionsToBoard();
@@ -9403,6 +9498,9 @@ void (async () => {
     setSplashProgress(splashPercent, detail || t("splash.starting"));
     console.error(err);
   } finally {
+    // A later step failing must not leave the board unsaved for the whole run.
+    if (boardRestore.applied) boardRestore.finish();
     await dismissSplash();
+    void askAboutFailedCards();
   }
 })();

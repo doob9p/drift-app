@@ -605,9 +605,14 @@ export type BoardPane = {
     h?: number;
     activate?: boolean;
   }) => JournalCard;
+  /**
+   * Version of a memo card's text; take it before reading the note from disk
+   * and pass it back, so a late read never replaces newer typing. -1 = unsaved.
+   */
+  journalRevision: (cardId: string) => number;
   setJournalContent: (
     cardId: string,
-    content: { title?: string; body?: string; date?: string; noteKind?: "memo" | "summary" }
+    content: { title?: string; body?: string; date?: string; noteKind?: "memo" | "summary"; rev?: number }
   ) => void;
   findJournalByNoteId: (noteId: string) => JournalCard | undefined;
   /** Open (or focus) a PDF card for a local file. */
@@ -1193,6 +1198,23 @@ export function createBoardPane(
   const pdfZoomHooks = new Map<string, (factor: number) => void>();
   /** Flush a journal card's debounced body save (close / unload). */
   const journalFlushers = new Map<string, () => void>();
+  /** Per memo card: text version, unsaved flag, and the body last seen on disk. */
+  const journalSync = new Map<
+    string,
+    { rev: number; dirty: boolean; disk: string | null }
+  >();
+
+  /** Put a body read from disk into the card's editor. */
+  function loadJournalBody(cardId: string, body: string, rev?: number): void {
+    const sync = journalSync.get(cardId);
+    const editor = journalEditors.get(cardId);
+    if (!sync || !editor || sync.dirty) return;
+    if (rev != null && rev !== sync.rev) return;
+    // Our own save echoing back must not rebuild the document under the caret.
+    if (body !== sync.disk) editor.setMarkdown(body);
+    sync.disk = body;
+    editor.setEditable(true);
+  }
   window.addEventListener("beforeunload", () => {
     for (const flush of journalFlushers.values()) flush();
   });
@@ -3426,9 +3448,37 @@ export function createBoardPane(
     updateLinks();
   }
 
+  /**
+   * A click (or keyboard focus) inside a viewer / flow card's body makes it the
+   * board focus, so ⌘W closes that card and not the last terminal.
+   */
+  function wireBodyFocus(el: HTMLElement, cardId: string): void {
+    const claim = (e: Event): void => {
+      if ((e.target as HTMLElement).closest(".board-card-head")) return;
+      const card = cards.find((c) => c.id === cardId);
+      if (!card || focus?.cardId === cardId) return;
+      if (card.kind === "artifact") {
+        setFocus({ kind: "artifact", cardId, tabId: card.sourceTabId }, { skipDomMove: true });
+      } else if (
+        card.kind === "web" ||
+        card.kind === "pdf" ||
+        card.kind === "sheet" ||
+        card.kind === "model3d" ||
+        card.kind === "flow" ||
+        card.kind === "flowInspect"
+      ) {
+        setFocus({ kind: card.kind, cardId }, { skipDomMove: true });
+      }
+    };
+    el.addEventListener("pointerdown", claim, true);
+    // Clicks inside a webview never reach the host page; its focus does.
+    el.addEventListener("focusin", claim);
+  }
+
   function wireDrag(el: HTMLElement, cardId: string): void {
     const head = el.querySelector(".board-card-head") as HTMLElement | null;
     if (!head) return;
+    wireBodyFocus(el, cardId);
     let dragging = false;
     let startX = 0;
     let startY = 0;
@@ -8013,7 +8063,7 @@ export function createBoardPane(
 
   function buildJournalCard(
     card: JournalCard,
-    initialBody = ""
+    initialBody?: string
   ): HTMLElement {
     const el = document.createElement("article");
     el.className = "board-card board-card-journal";
@@ -8072,12 +8122,18 @@ export function createBoardPane(
       const body = pendingBody;
       pendingBody = null;
       const seq = ++saveSeq;
+      const sync = journalSync.get(card.id)!;
       setSaveStatus("saving");
       void Promise.resolve(
         handlers.onJournalChange(card.id, { body }, card.noteId)
       )
         .then((ok) => {
           if (seq !== saveSeq || pendingBody != null) return;
+          if (ok !== false) {
+            sync.dirty = false;
+            sync.disk = body;
+            sync.rev++;
+          }
           setSaveStatus(ok === false ? "error" : "saved");
         })
         .catch(() => {
@@ -8087,8 +8143,11 @@ export function createBoardPane(
     journalFlushers.set(card.id, flushSave);
     const controller = mountJournalEditor(host, {
       noteId: card.noteId,
-      initialMarkdown: initialBody,
+      initialMarkdown: initialBody ?? "",
       onChange: (body) => {
+        const sync = journalSync.get(card.id)!;
+        sync.dirty = true;
+        sync.rev++;
         pendingBody = body;
         setSaveStatus("dirty");
         window.clearTimeout(saveTimer);
@@ -8100,6 +8159,9 @@ export function createBoardPane(
       },
     });
     journalEditors.set(card.id, controller);
+    journalSync.set(card.id, { rev: 0, dirty: false, disk: initialBody ?? null });
+    // No typing before the note is read: it would be saved over the whole memo.
+    if (initialBody == null) controller.setEditable(false);
 
     el.querySelector(".board-card-more")!.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -8247,6 +8309,7 @@ export function createBoardPane(
     if (journal) {
       journal.destroy();
       journalEditors.delete(cardId);
+      journalSync.delete(cardId);
     }
     const gone = cardEls.get(cardId);
     cardEls.delete(cardId);
@@ -9975,7 +10038,7 @@ export function createBoardPane(
                 : t("journal.kindMemo");
           }
           if (input.body != null) {
-            journalEditors.get(existing.id)?.setMarkdown(input.body);
+            loadJournalBody(existing.id, input.body);
           }
         }
         bringToFront(existing.id);
@@ -10004,7 +10067,7 @@ export function createBoardPane(
       };
       clampCardInWorld(card);
       cards = [...cards, card];
-      const el = buildJournalCard(card, input.body ?? "");
+      const el = buildJournalCard(card, input.body);
       cardEls.set(card.id, el);
       surface.append(el);
       layoutCard(card);
@@ -10017,6 +10080,10 @@ export function createBoardPane(
       syncEmpty();
       schedulePersist();
       return card;
+    },
+    journalRevision(cardId) {
+      const sync = journalSync.get(cardId);
+      return sync && !sync.dirty ? sync.rev : -1;
     },
     setJournalContent(cardId, content) {
       const card = cards.find(
@@ -10046,7 +10113,7 @@ export function createBoardPane(
         }
       }
       if (content.body != null) {
-        journalEditors.get(card.id)?.setMarkdown(content.body);
+        loadJournalBody(card.id, content.body, content.rev);
       }
       markMinimapDirty();
     },

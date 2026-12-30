@@ -145,15 +145,12 @@ export function createJournalSidebar(deps: JournalSidebarDeps) {
   async function hydrateJournalCard(cardId: string): Promise<void> {
     const card = getBoard().findCard(cardId);
     if (!card || card.kind !== "journal") return;
+    const rev = getBoard().journalRevision(cardId);
     const note = await api.getJournalNote(card.noteId);
-    if (!note) {
-      getBoard().setJournalContent(cardId, {
-        body: "",
-        title: card.title,
-      });
-      return;
-    }
+    // A missing note leaves the card as it is (read-only if it never loaded).
+    if (!note) return;
     getBoard().setJournalContent(cardId, {
+      rev,
       title: note.meta.title,
       date: note.meta.date,
       noteKind: note.meta.kind,

@@ -12,6 +12,7 @@ import { Notification, app, net, powerMonitor, safeStorage } from "electron";
 import { io, type Socket } from "socket.io-client";
 import { runClaudePrint } from "../claude-print";
 import { wrapBrief } from "../../src/shared/claude-chat-refs-core";
+import { AWAITING_APPROVAL_ERROR, bracketedPaste, isAwaitingApproval } from "./paste";
 
 export const INBOX_CHANNELS = ["aos", "ios", "web", "back"] as const;
 export type InboxChannel = (typeof INBOX_CHANNELS)[number];
@@ -691,8 +692,9 @@ export function createInboxService(opts: {
     const msg = wrapBrief(e.title, e.from, e.chs.join(", "), top ? `${top}\n\n${entryText(e).trim()}` : entryText(e).trim());
     // 여러 줄을 한 덩어리로 넣으려고 붙여넣기(bracketed paste)로 보내고, Enter 는 따로 보낸다
     const inChat = intoChat && !run;
-    if (!inChat && !opts.writeToTab(s.tabId, `\x1b[200~${msg.replace(/\r?\n/g, "\r")}\x1b[201~`)) return { error: "세션 터미널에 쓸 수 없습니다" };
-    if (run) setTimeout(() => opts.writeToTab(s.tabId, "\r"), 300);
+    if (!inChat && isAwaitingApproval(s)) return { error: AWAITING_APPROVAL_ERROR };
+    if (!inChat && !opts.writeToTab(s.tabId, bracketedPaste(msg))) return { error: "세션 터미널에 쓸 수 없습니다" };
+    if (run) setTimeout(() => submit(cardId), 300);
     const done = e.parts.map((p) => ({ channel: p.ch, name: p.name, how: run ? "run" : "put" }));
     if (conn === "hidden") void brief(async (bs) => { for (const d of done) bs.emit("inbox:done", d); await new Promise((r) => setTimeout(r, 300)); });
     else for (const d of done) sock?.emit("inbox:done", d);
@@ -706,14 +708,21 @@ export function createInboxService(opts: {
     return inChat ? { ok: true, text: msg } : { ok: true };
   }
 
+  /** 붙여넣은 뒤의 Enter. 그사이 승인 대기가 됐으면 보내지 않는다 */
+  function submit(cardId: string) {
+    const s = opts.listClaudeSessions().find((x) => x.cardId === cardId);
+    if (s && !isAwaitingApproval(s)) opts.writeToTab(s.tabId, "\r");
+  }
+
   /** 아무 글이나 Claude 카드 입력칸에 (질문·답 탭의 "세션에 넣기") */
   function deliverText(cardId: string, text: string, run: boolean): { ok: true } | { error: string } {
     const s = opts.listClaudeSessions().find((x) => x.cardId === cardId);
     if (!s) return { error: "그 Claude 세션이 닫혔습니다" };
     const msg = String(text ?? "").trim();
     if (!msg) return { error: "넣을 내용이 없습니다" };
-    if (!opts.writeToTab(s.tabId, `\x1b[200~${msg.replace(/\r?\n/g, "\r")}\x1b[201~`)) return { error: "세션 터미널에 쓸 수 없습니다" };
-    if (run) setTimeout(() => opts.writeToTab(s.tabId, "\r"), 300);
+    if (isAwaitingApproval(s)) return { error: AWAITING_APPROVAL_ERROR };
+    if (!opts.writeToTab(s.tabId, bracketedPaste(msg))) return { error: "세션 터미널에 쓸 수 없습니다" };
+    if (run) setTimeout(() => submit(cardId), 300);
     return { ok: true };
   }
 
@@ -918,7 +927,7 @@ export function createInboxService(opts: {
       if (s) void deliverLate(s.cardId, a);
     }
   }
-  /** 늦게 온 답을 질문한 카드 입력칸에 넣고 실행한다. 카드가 일하는 중이면 끝날 때까지 기다린다(최대 30분) */
+  /** 늦게 온 답을 질문한 카드 입력칸에 넣고 실행한다. 카드가 일하거나 승인 대기 중이면 끝날 때까지 기다린다(최대 30분) */
   async function deliverLate(cardId: string, a: any) {
     const head = `[${a.to} 채널 답변 · ${a.by || "알 수 없음"}] 아까 한 질문: ${firstLine(a.question || "")}`;
     const msg = `${head}\n\n${String(a.text ?? "").trim()}`;
@@ -926,8 +935,8 @@ export function createInboxService(opts: {
     while (Date.now() < until) {
       const s = opts.listClaudeSessions().find((x) => x.cardId === cardId);
       if (!s) return;
-      if (s.status !== "running") {
-        if (opts.writeToTab(s.tabId, `\x1b[200~${msg.replace(/\r?\n/g, "\r")}\x1b[201~`)) setTimeout(() => opts.writeToTab(s.tabId, "\r"), 300);
+      if (s.status !== "running" && !isAwaitingApproval(s)) {
+        if (opts.writeToTab(s.tabId, bracketedPaste(msg))) setTimeout(() => submit(cardId), 300);
         toast(`${a.to} 채널 답을 ${s.title} 세션에 넣었습니다`, "ok");
         return;
       }

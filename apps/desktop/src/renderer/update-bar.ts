@@ -148,7 +148,7 @@ export function mountUpdateBar(opts: {
     goBtn.disabled = true;
     const r = await api.installUpdate();
     goBtn.disabled = false;
-    if (!r.ok) {
+    if (!r.ok && r.reason !== "cancelled") {
       visible = true;
       set({ phase: "error", error: r.message ?? r.reason });
     }

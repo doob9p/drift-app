@@ -1,8 +1,8 @@
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { app } from "electron";
-import { newId } from "@drift/core";
+import { newId, readJsonSafe, readTextSafe, withFileLock, writeFileAtomic } from "@drift/core";
 import { searchNotes, type JournalSearchHit } from "./journal-search";
 
 export type JournalNoteKind = "memo" | "summary";
@@ -50,23 +50,15 @@ async function ensureRoot(): Promise<void> {
 }
 
 async function readJson<T>(file: string): Promise<T | null> {
-  try {
-    return JSON.parse(await readFile(file, "utf8")) as T;
-  } catch {
-    return null;
-  }
+  return (await readJsonSafe<T>(file)) ?? null;
 }
 
 async function writeText(file: string, content: string): Promise<void> {
-  await writeFile(file, content, "utf8");
+  await writeFileAtomic(file, content);
 }
 
 async function readText(file: string): Promise<string> {
-  try {
-    return await readFile(file, "utf8");
-  } catch {
-    return "";
-  }
+  return (await readTextSafe(file)) ?? "";
 }
 
 export function localDateKey(d = new Date()): string {
@@ -156,7 +148,7 @@ async function writeFolders(folders: JournalFolder[]): Promise<void> {
   await writeText(foldersFile(), JSON.stringify(folders, null, 2));
 }
 
-export async function createJournalFolder(name: string): Promise<JournalFolder> {
+async function createJournalFolderNow(name: string): Promise<JournalFolder> {
   const trimmed = name.trim() || "Folder";
   const folders = await listJournalFolders();
   const now = new Date().toISOString();
@@ -171,7 +163,11 @@ export async function createJournalFolder(name: string): Promise<JournalFolder> 
   return folder;
 }
 
-export async function renameJournalFolder(
+export async function createJournalFolder(name: string): Promise<JournalFolder> {
+  return withFileLock("journal:folders", () => createJournalFolderNow(name));
+}
+
+async function renameJournalFolderNow(
   id: string,
   name: string
 ): Promise<JournalFolder | null> {
@@ -184,7 +180,14 @@ export async function renameJournalFolder(
   return hit;
 }
 
-export async function deleteJournalFolder(id: string): Promise<{ ok: true }> {
+export async function renameJournalFolder(
+  id: string,
+  name: string
+): Promise<JournalFolder | null> {
+  return withFileLock("journal:folders", () => renameJournalFolderNow(id, name));
+}
+
+async function deleteJournalFolderNow(id: string): Promise<{ ok: true }> {
   const folders = (await listJournalFolders()).filter((f) => f.id !== id);
   await writeFolders(folders);
   const notes = await listJournalNotes();
@@ -194,6 +197,10 @@ export async function deleteJournalFolder(id: string): Promise<{ ok: true }> {
     }
   }
   return { ok: true };
+}
+
+export async function deleteJournalFolder(id: string): Promise<{ ok: true }> {
+  return withFileLock("journal:folders", () => deleteJournalFolderNow(id));
 }
 
 export async function createJournalNote(input?: {
@@ -246,7 +253,7 @@ export async function getJournalNote(id: string): Promise<JournalNote | null> {
   };
 }
 
-export async function saveJournalNote(
+async function saveJournalNoteNow(
   id: string,
   patch: {
     title?: string;
@@ -272,6 +279,13 @@ export async function saveJournalNote(
   }
   await writeText(path.join(dir, "meta.json"), JSON.stringify(meta, null, 2));
   return getJournalNote(id);
+}
+
+export async function saveJournalNote(
+  id: string,
+  patch: Parameters<typeof saveJournalNoteNow>[1]
+): Promise<JournalNote | null> {
+  return withFileLock(`journal:note:${id}`, () => saveJournalNoteNow(id, patch));
 }
 
 export async function deleteJournalNote(id: string): Promise<{ ok: true }> {

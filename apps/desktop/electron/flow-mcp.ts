@@ -58,6 +58,8 @@ export function createFlowMcp(deps: {
   runner: FlowRunner;
   /** Put the Flow's card on the board so the user sees logs and can approve. */
   openCard?: (flowId: string) => Promise<{ cardId: string } | { error: string }>;
+  /** Ask the user before a run that Claude started. */
+  confirmRun: (flow: FlowDef) => Promise<boolean>;
   /** Saved SSH sessions, so steps can name one. */
   listSessions?: () => Promise<SavedSession[]> | SavedSession[];
 }) {
@@ -319,6 +321,15 @@ export function createFlowMcp(deps: {
           error:
             `No single flow matches "${key}". Use flow_list and pass the exact id or name.`,
         };
+      }
+      const approved = JSON.stringify(flow.steps);
+      if (!(await deps.confirmRun(flow))) {
+        return { error: "The user did not approve this run." };
+      }
+      // The Flow may have been edited while the dialog was open.
+      const current = (await deps.store.list()).find((f) => f.id === flow.id);
+      if (!current || JSON.stringify(current.steps) !== approved) {
+        return { error: "The Flow changed while waiting for approval, so it was not run." };
       }
       let cardId = fromCardId;
       if (deps.openCard) {

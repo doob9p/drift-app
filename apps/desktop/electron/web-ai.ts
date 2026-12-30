@@ -68,24 +68,76 @@ const SNAPSHOT_JS = `(() => {
   return { url: location.href, title: document.title, vw, vh, scrollY: Math.round(scrollY), docH: Math.round(document.documentElement.scrollHeight), elements: out, text };
 })()`;
 
+/** Fields that hold a password, including ones switched to "show password". */
+const IS_PASSWORD_JS = `(e) => !!e && !!e.getAttribute && ((e.getAttribute('type') || '').toLowerCase() === 'password' || /password/i.test(e.getAttribute('autocomplete') || ''))`;
+
+/** The element with focus, looking through shadow roots. */
+const FOCUSED_JS = `(() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a; })()`;
+
 const locateRefJs = (ref: number): string => `((ref) => {
   const el = document.querySelector('[data-drift-ref="' + ref + '"]');
   if (!el) return null;
   el.scrollIntoView({ block: 'center', inline: 'center' });
   const r = el.getBoundingClientRect();
   const raw = el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('placeholder') || '';
+  const type = (el.getAttribute('type') || '').toLowerCase();
   return {
     x: r.left + r.width / 2,
     y: r.top + r.height / 2,
     label: String(raw).trim().replace(/\\s+/g, ' ').slice(0, 80),
-    password: (el.getAttribute('type') || '').toLowerCase() === 'password',
+    password: (${IS_PASSWORD_JS})(el),
+    textEntry: el.isContentEditable || el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(button|submit|reset|image|checkbox|radio|file)$/.test(type)),
   };
 })(${ref})`;
 
+/** Label of the control a click at (x, y) CSS px would activate. */
+const hitLabelJs = (x: number, y: number): string => `((x, y) => {
+  let doc = document, el = doc.elementFromPoint(x, y);
+  while (el) {
+    if (el.shadowRoot) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (inner && inner !== el) { el = inner; continue; }
+    }
+    if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+      const r = el.getBoundingClientRect();
+      let child = null;
+      try { child = el.contentDocument; } catch {}
+      if (!child) return { frame: true, label: '' };
+      x -= r.left; y -= r.top; doc = child; el = doc.elementFromPoint(x, y);
+      continue;
+    }
+    break;
+  }
+  if (!el) return { frame: false, label: '' };
+  const control = el.closest('a[href],button,input,summary,label,[role=button],[role=link],[role=menuitem],[role=tab],[role=option],[role=switch],[role=checkbox],[role=radio],[onclick]');
+  const textEntry = (e) => e.isContentEditable || e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && !/^(button|submit|reset|image|checkbox|radio|file)$/i.test(e.getAttribute('type') || ''));
+  const target = control || el;
+  if (textEntry(target)) return { frame: false, label: '' };
+  const raw = String(target.getAttribute('aria-label') || target.innerText || target.value || target.getAttribute('title') || target.getAttribute('alt') || '').trim().replace(/\\s+/g, ' ');
+  // Without a control around it, long text is page content, not a button label.
+  return { frame: false, label: control || raw.length <= 40 ? raw.slice(0, 80) : '' };
+})(${JSON.stringify(x)}, ${JSON.stringify(y)})`;
+
+/** Labels of every button in a frame (for clicks Drift can't hit-test). */
+const FRAME_BUTTONS_JS = `Array.from(document.querySelectorAll('a[href],button,input[type=submit],input[type=button],[role=button]')).map((e) => String(e.getAttribute('aria-label') || e.innerText || e.value || '').trim().replace(/\\s+/g, ' ').slice(0, 80))`;
+
+/** What Enter (or Space on a button) would activate: the focused control, or its form's submit button. */
+const activationLabelsJs = (key: "Enter" | "Space"): string => `((key) => {
+  const a = ${FOCUSED_JS};
+  if (!a || a === document.body) return [];
+  const label = (e) => String(e.getAttribute('aria-label') || e.innerText || e.value || e.getAttribute('title') || e.getAttribute('alt') || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
+  const button = a.matches('button,a[href],summary,[role=button],[role=link],[role=menuitem],input[type=submit],input[type=button],input[type=image]');
+  if (button) return [label(a)];
+  if (key !== 'Enter' || !a.form) return [];
+  const submit = Array.from(a.form.elements).concat(Array.from(a.form.querySelectorAll('input[type=image]')))
+    .find((e) => (e.tagName === 'BUTTON' && e.type === 'submit') || (e.tagName === 'INPUT' && /^(submit|image)$/i.test(e.type)));
+  return submit ? [label(submit)] : [];
+})(${JSON.stringify(key)})`;
+
+const FOCUS_STATE_JS = `(() => { const a = ${FOCUSED_JS}; return { password: (${IS_PASSWORD_JS})(a), frame: !!a && (a.tagName === 'IFRAME' || a.tagName === 'FRAME') }; })()`;
+
 /** Center of the focused element (CSS px), or null. */
 const ACTIVE_CENTER_JS = `(() => { const a = document.activeElement; if (!a || a === document.body) return null; const r = a.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return null; return { x: r.left + Math.min(r.width / 2, 40), y: r.top + r.height / 2 }; })()`;
-
-const ACTIVE_IS_PASSWORD_JS = `(() => { const a = document.activeElement; return !!a && (a.getAttribute('type') || '').toLowerCase() === 'password'; })()`;
 
 const scrollJs = (dy: number, to: string): string => `((dy, to) => {
   const pick = () => {
@@ -234,6 +286,42 @@ export function createWebAi(deps: Deps) {
     return r?.ok === true;
   }
 
+  /** Runs js in every frame below the top one (cross-origin ones too). */
+  async function inSubframes(wc: WebContents, js: string): Promise<unknown[]> {
+    const top = wc.mainFrame;
+    const results = await Promise.all(
+      top.framesInSubtree
+        .filter((f) => f !== top)
+        .map((f) => f.executeJavaScript(js).catch(() => null))
+    );
+    return results.filter((r) => r != null);
+  }
+
+  async function passwordFocused(wc: WebContents): Promise<boolean> {
+    type State = { password?: boolean; frame?: boolean };
+    const top = (await wc.executeJavaScript(FOCUS_STATE_JS, true)) as State | null;
+    if (top?.password) return true;
+    if (!top?.frame) return false;
+    return ((await inSubframes(wc, FOCUS_STATE_JS)) as State[]).some((s) => s.password);
+  }
+
+  /** Asks the user before the first risky label; returns an error when declined. */
+  async function declined(labels: string[]): Promise<{ error: string } | null> {
+    const risky = labels.find((l) => RISKY_LABEL.test(l));
+    if (risky === undefined || (await confirmRisky(risky))) return null;
+    return { error: `The user declined clicking "${risky}".` };
+  }
+
+  /** The same confirmation as web_click for Enter / Space on a button or form. */
+  async function confirmKey(wc: WebContents, key: string): Promise<{ error: string } | null> {
+    if (key !== "Enter" && key !== "Space") return null;
+    const js = activationLabelsJs(key);
+    const top = (await wc.executeJavaScript(js, true)) as string[] | null;
+    const focus = (await wc.executeJavaScript(FOCUS_STATE_JS, true)) as { frame?: boolean } | null;
+    const inner = focus?.frame ? ((await inSubframes(wc, js)) as string[][]).flat() : [];
+    return declined([...(Array.isArray(top) ? top : []), ...inner]);
+  }
+
   /** Click by snapshot ref; returns the clicked label, or an error. */
   async function clickRef(
     card: WebAiCard,
@@ -246,6 +334,7 @@ export function createWebAi(deps: Deps) {
       y: number;
       label: string;
       password: boolean;
+      textEntry: boolean;
     } | null;
     if (!loc) {
       return { error: `Element [${ref}] not found. The page may have changed; call web_snapshot again.` };
@@ -253,10 +342,10 @@ export function createWebAi(deps: Deps) {
     if (opts.forTyping && loc.password) {
       return { error: "That is a password field. Ask the user to type passwords themselves." };
     }
-    if (!opts.forTyping && RISKY_LABEL.test(loc.label)) {
-      if (!(await confirmRisky(loc.label))) {
-        return { error: `The user declined clicking "${loc.label}".` };
-      }
+    // Clicking into a text field is harmless; web_type on anything else is a click.
+    if (!opts.forTyping || !loc.textEntry) {
+      const no = await declined([loc.label]);
+      if (no) return no;
     }
     await sleep(120); // let scrollIntoView settle
     const zoom = wc.getZoomFactor();
@@ -409,6 +498,16 @@ export function createWebAi(deps: Deps) {
         }
         if (typeof args.x === "number" && typeof args.y === "number") {
           const scale = shotScale.get(wc.id) ?? 1;
+          const zoom = wc.getZoomFactor();
+          const hit = (await wc.executeJavaScript(
+            hitLabelJs((args.x * scale) / zoom, (args.y * scale) / zoom),
+            true
+          )) as { frame?: boolean; label?: string } | null;
+          const labels = hit?.frame
+            ? ((await inSubframes(wc, FRAME_BUTTONS_JS)) as string[][]).flat()
+            : [hit?.label ?? ""];
+          const no = await declined(labels);
+          if (no) return no;
           await clickAt(card, wc, args.x * scale, args.y * scale);
           return { text: `Clicked at (${args.x}, ${args.y}). Call web_snapshot or web_screenshot to see the result.` };
         }
@@ -421,7 +520,8 @@ export function createWebAi(deps: Deps) {
         if (args.ref !== undefined) {
           const r = await clickRef(card, wc, Number(args.ref), { forTyping: true });
           if ("error" in r) return r;
-        } else if (await wc.executeJavaScript(ACTIVE_IS_PASSWORD_JS, true)) {
+        }
+        if (await passwordFocused(wc)) {
           return { error: "The focused field is a password field. Ask the user to type passwords themselves." };
         }
         deps.tell("active", { cardId: card.cardId });
@@ -447,6 +547,8 @@ export function createWebAi(deps: Deps) {
         await wc.insertText(textArg);
         if (args.submit === true) {
           await sleep(80);
+          const no = await confirmKey(wc, "Enter");
+          if (no) return { error: `Typed ${textArg.length} characters but did not press Enter. ${no.error}` };
           deps.tell("cursor", { cardId: card.cardId, badge: { kind: "key", key: "Enter" } });
           await pressKey(wc, "Enter");
           await sleep(250);
@@ -461,6 +563,8 @@ export function createWebAi(deps: Deps) {
         deps.tell("active", { cardId: card.cardId });
         deps.tell("cursor", { cardId: card.cardId, badge: { kind: "key", key: name } });
         await sleep(200);
+        const no = await confirmKey(wc, name);
+        if (no) return no;
         await pressKey(wc, name);
         await sleep(150);
         await waitForLoad(wc, 4000);

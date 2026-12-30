@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import {
   FLOW_TAG_COLORS,
@@ -7,6 +7,9 @@ import {
   type FlowStep,
   type FlowTag,
   type FlowTagColor,
+  readJsonSafe,
+  withFileLock,
+  writeFileAtomic,
 } from "@drift/core";
 
 const TAG_NAME_MAX = 32;
@@ -135,9 +138,11 @@ export function createFlowsStore(getDir: () => string) {
   type FileData = { flows: FlowDef[]; tags: FlowTag[] };
 
   async function loadFile(): Promise<FileData> {
-    try {
-      const raw = await readFile(filePath(), "utf8");
-      const parsed = JSON.parse(raw) as unknown;
+    const parsed = await readJsonSafe(
+      filePath(),
+      (v) => Array.isArray(v) || Array.isArray((v as { flows?: unknown } | null)?.flows)
+    );
+    {
       const obj =
         parsed && typeof parsed === "object" && !Array.isArray(parsed)
           ? (parsed as { flows?: unknown; tags?: unknown })
@@ -161,17 +166,14 @@ export function createFlowsStore(getDir: () => string) {
           .filter((f): f is FlowDef => Boolean(f)),
         tags,
       };
-    } catch {
-      return { flows: [], tags: [] };
     }
   }
 
   async function saveFile(data: FileData): Promise<void> {
     await mkdir(getDir(), { recursive: true });
-    await writeFile(
+    await writeFileAtomic(
       filePath(),
-      JSON.stringify({ flows: data.flows, tags: data.tags }, null, 2),
-      "utf8"
+      JSON.stringify({ flows: data.flows, tags: data.tags }, null, 2)
     );
   }
 
@@ -185,7 +187,7 @@ export function createFlowsStore(getDir: () => string) {
     await saveFile({ flows, tags });
   }
 
-  return {
+  const store = {
     list: loadAll,
     async get(id: string): Promise<FlowDef | null> {
       const all = await loadAll();
@@ -303,6 +305,18 @@ export function createFlowsStore(getDir: () => string) {
       await saveAll(next);
       return true;
     },
+  };
+
+  const locked = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
+    (...args: A): Promise<R> => withFileLock(`flows:${filePath()}`, () => fn(...args));
+
+  return {
+    ...store,
+    upsert: locked(store.upsert),
+    saveTag: locked(store.saveTag),
+    deleteTag: locked(store.deleteTag),
+    setFlowTags: locked(store.setFlowTags),
+    remove: locked(store.remove),
   };
 }
 

@@ -266,15 +266,20 @@ export function sshKnownHostsPath(): string {
   return toOpenSshPath(path.join(sshDriftDir(), "known_hosts"));
 }
 
+/** ssh splits `-o` values on spaces, so a path with one needs its own quotes. */
+export function sshOptionPath(p: string): string {
+  return /\s/.test(p) ? `"${p}"` : p;
+}
+
 function pushHostKeyOptions(args: string[]): void {
   args.push("-o", "StrictHostKeyChecking=accept-new");
-  args.push("-o", `UserKnownHostsFile=${sshKnownHostsPath()}`);
+  args.push("-o", `UserKnownHostsFile=${sshOptionPath(sshKnownHostsPath())}`);
 }
 
 function pushMuxOptions(args: string[], session: SavedSession): void {
   if (sshMuxSupported()) {
     args.push("-o", "ControlMaster=auto");
-    args.push("-o", `ControlPath=${sshControlPath(session)}`);
+    args.push("-o", `ControlPath=${sshOptionPath(sshControlPath(session))}`);
     args.push("-o", "ControlPersist=600");
     return;
   }
@@ -491,9 +496,11 @@ export async function installAuthorizedKey(
         child.kill("SIGKILL");
         resolve({ stdout, stderr, exitCode: null, timedOut: true });
       }, 45_000);
+      child.stdout.setEncoding("utf8");
       child.stdout.on("data", (d: Buffer) => {
         stdout += d.toString("utf8");
       });
+      child.stderr.setEncoding("utf8");
       child.stderr.on("data", (d: Buffer) => {
         stderr += d.toString("utf8");
       });
@@ -593,6 +600,40 @@ function rsyncSupportsProgress2(bin: string): boolean {
   return progress2Support;
 }
 
+/** rsync splits `-e` on spaces and knows quotes, but no backslash escapes. */
+export function rsyncShellWord(word: string): string {
+  if (!/[\s"']/.test(word)) return word;
+  if (!word.includes("'")) return `'${word}'`;
+  return `"${word.replace(/"/g, '""')}"`;
+}
+
+/** Whether `rsync --version` output is from an rsync (3.2.4+) that escapes remote paths itself. */
+export function rsyncProtectsArgs(versionOutput: string): boolean {
+  if (/openrsync/i.test(versionOutput)) return false;
+  const m = versionOutput.match(/version\s+v?(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return false;
+  const [major, minor, patch] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return major > 3 || (major === 3 && (minor > 2 || (minor === 2 && patch >= 4)));
+}
+
+/** Path part of `user@host:path`. Older rsync hands it to the remote shell unquoted. */
+export function rsyncRemotePath(p: string, protectsArgs: boolean): string {
+  if (protectsArgs) return p;
+  // A leading `~/` stays bare so the remote shell still expands it.
+  const home = p.match(/^(~[\w.-]*)(?:\/([\s\S]*))?$/);
+  if (!home) return shellQuote(p);
+  return home[2] ? `${home[1]}/${shellQuote(home[2])}` : p;
+}
+
+let protectArgsSupport: boolean | null = null;
+
+function localRsyncProtectsArgs(): boolean {
+  if (protectArgsSupport != null) return protectArgsSupport;
+  const probe = spawnSync(rsyncBinary(), ["--version"], { encoding: "utf8", timeout: 3000 });
+  protectArgsSupport = !process.env.RSYNC_OLD_ARGS && rsyncProtectsArgs(probe.stdout || "");
+  return protectArgsSupport;
+}
+
 /** ssh command string for `rsync -e` (reuses the tab ControlMaster). */
 function buildRsyncShell(
   session: SavedSession,
@@ -611,7 +652,7 @@ function buildRsyncShell(
   } else {
     parts.push("-o", "BatchMode=yes");
   }
-  return parts.map((p) => (/\s/.test(p) ? `"${p.replace(/"/g, '\\"')}"` : p)).join(" ");
+  return parts.map(rsyncShellWord).join(" ");
 }
 
 /** Samba rsync --info=progress2: first number is cumulative bytes. */
@@ -811,6 +852,7 @@ function probeRemoteFileSize(
       child.kill("SIGKILL");
       done(null);
     }, 8_000);
+    child.stdout.setEncoding("utf8");
     child.stdout.on("data", (d: Buffer) => {
       stdout += d.toString("utf8");
     });
@@ -880,7 +922,10 @@ export async function uploadFilesViaScp(
         "-e",
         buildRsyncShell(session, { passwordAuth }),
         ...cleaned,
-        dest,
+        `${session.user}@${session.host}:${rsyncRemotePath(
+          `${remote.replace(/\/?$/, "/")}`,
+          localRsyncProtectsArgs()
+        )}`,
       ];
       const child = spawn(rsyncBinary(), args, {
         env: transferEnv,
@@ -953,7 +998,9 @@ export async function uploadFilesViaScp(
         const latest = applyClassicProgress(classicState, text, total);
         if (latest) onProgress(latest);
       };
+      child.stdout.setEncoding("utf8");
       child.stdout.on("data", onChunk);
+      child.stderr.setEncoding("utf8");
       child.stderr.on("data", onChunk);
       child.on("error", (err) => {
         if ((err as NodeJS.ErrnoException).code === "ENOENT") finish("missing");
@@ -1089,10 +1136,12 @@ export async function uploadFilesViaScp(
           else emitPartial(lastRemoteBytes, true);
         });
       }, 1_000);
+      child.stderr.setEncoding("utf8");
       child.stderr.on("data", (d: Buffer) => {
         watch?.touch();
         stderr += d.toString("utf8");
       });
+      child.stdout?.setEncoding("utf8");
       child.stdout?.on("data", () => watch?.touch());
       child.on("error", (err) => finish({ error: err.message }));
       child.on("close", (code) => {
@@ -1182,7 +1231,9 @@ export async function downloadFilesViaScp(
           : ["--progress"]),
         "-e",
         buildRsyncShell(session, { passwordAuth }),
-        ...remotes,
+        ...cleaned.map(
+          (p) => `${session.user}@${session.host}:${rsyncRemotePath(p, localRsyncProtectsArgs())}`
+        ),
         dest,
       ];
       const child = spawn(rsyncBinary(), args, {
@@ -1244,7 +1295,9 @@ export async function downloadFilesViaScp(
         );
         if (latest) onProgress(latest);
       };
+      child.stdout.setEncoding("utf8");
       child.stdout.on("data", onChunk);
+      child.stderr.setEncoding("utf8");
       child.stderr.on("data", onChunk);
       child.on("error", (err) => {
         if ((err as NodeJS.ErrnoException).code === "ENOENT") finish("missing");
@@ -1362,10 +1415,12 @@ export async function downloadFilesViaScp(
             if (!settled) emitPartial(lastLocalBytes, true);
           });
       }, 500);
+      child.stderr.setEncoding("utf8");
       child.stderr.on("data", (d: Buffer) => {
         watch.touch();
         stderr += d.toString("utf8");
       });
+      child.stdout?.setEncoding("utf8");
       child.stdout?.on("data", () => watch.touch());
       child.on("error", (err) => finish({ error: err.message }));
       child.on("close", (code) => {
@@ -1505,9 +1560,11 @@ function runSshExec(
       finish({ stdout, stderr, exitCode: null, timedOut: true }, true);
     }, timeoutMs);
 
+    child.stdout.setEncoding("utf8");
     child.stdout.on("data", (d: Buffer) => {
       push(d.toString("utf8"), "stdout");
     });
+    child.stderr.setEncoding("utf8");
     child.stderr.on("data", (d: Buffer) => {
       push(d.toString("utf8"), "stderr");
     });

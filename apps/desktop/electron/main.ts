@@ -31,7 +31,18 @@ import {
   stat,
   statfs,
   writeFile,
+  realpath,
 } from "node:fs/promises";
+import {
+  isSameFile,
+  remoteRenameCommand,
+  remoteWriteCommand,
+  renameNoClobber,
+  localCopyConflicts,
+  downloadConflicts,
+  remoteExistingCommand,
+  RENAME_TARGET_EXISTS,
+} from "./safe-fs";
 import { pipeline } from "node:stream/promises";
 import os from "node:os";
 import {
@@ -39,6 +50,8 @@ import {
   newId,
   parseSshConfig,
   type SavedSession,
+  readJsonSafe,
+  writeFileAtomic,
 } from "@drift/core";
 import {
   createLocalPty,
@@ -82,7 +95,7 @@ import {
   createJournalBackup,
   shouldRunScheduledJournalBackup,
 } from "./journal-backup";
-import { runClaudePrint } from "./claude-print";
+import { runClaudePrint, killClaudePrintChildren } from "./claude-print";
 import { detectExternalEditors, launchExternalEditor } from "./external-editors";
 import { createClaudeModelStore } from "./claude-models";
 import { queryCodexModels } from "./codex-models";
@@ -121,6 +134,7 @@ import { createAppControlPolicy } from "./app-control-policy";
 import { randomUUID as webAiRequestId } from "node:crypto";
 import { createFlowRunner } from "./flow-runner";
 import { createFlowMcp } from "./flow-mcp";
+import { confirmFlowRun } from "./flow-confirm";
 import { createNextStepHost } from "./next-step-host";
 import type { FlowStep } from "@drift/core";
 import {
@@ -174,6 +188,15 @@ import {
   unstagePaths,
 } from "./git-changes";
 import { findCommitSession, readCommit, readFileDiff } from "./git-commit";
+import {
+  contentVersion,
+  decodeText,
+  encodeText,
+  isTextEncoding,
+  saveConflict,
+} from "./text-encoding";
+import { createUnsavedGuard } from "./unsaved-guard";
+import type { EditorReadResult, EditorWriteOptions, EditorWriteResult } from "../src/shared/editor-file";
 import { searchFiles } from "./file-search";
 import { resolveIndentConfig } from "./editor-config";
 import { readBranchPrs } from "./git-prs";
@@ -215,6 +238,12 @@ function stripAnsi(s: string): string {
 let cwdPollTimer: NodeJS.Timeout | null = null;
 
 let mainWindow: BrowserWindow | null = null;
+/** No-op once the window is gone (macOS keeps the app running without it). */
+function sendToWindow(channel: string, ...args: unknown[]): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+  win.webContents.send(channel, ...args);
+}
 let sessionStore: SessionStore;
 let flowsStore: ReturnType<typeof createFlowsStore>;
 let flowRunner: ReturnType<typeof createFlowRunner>;
@@ -225,7 +254,7 @@ const nextSteps = createNextStepHost({
   listFlows: () => flowsStore.list(),
   cwdOf: (cardId) => claudeSessions.get(cardId)?.cwd,
   cardIds: () => [...claudeSessions.keys()],
-  send: (payload) => mainWindow?.webContents.send("claude:next-steps", payload),
+  send: (payload) => sendToWindow("claude:next-steps", payload),
 });
 const tabs = new Map<string, Tab>();
 /** Open Claude board cards (for MCP list_sessions / send_to_session). */
@@ -410,7 +439,7 @@ function askRenderer(type: string, payload: unknown, timeoutMs = 8000): Promise<
     });
 }
 function tellRenderer(type: string, payload: unknown): void {
-  mainWindow?.webContents.send("web:ai-request", { reqId: "", type, payload });
+  sendToWindow("web:ai-request", { reqId: "", type, payload });
 }
 const model3dEngine = createModel3dEngine(path.join(app.getPath("userData"), "drift", "models3d"));
 const model3dHost = createModel3dHost({
@@ -422,7 +451,7 @@ const model3dHost = createModel3dHost({
 const webAi = createWebAi({
   ask: askRenderer,
   tell: (type, payload) => {
-    mainWindow?.webContents.send("web:ai-request", { reqId: "", type, payload });
+    sendToWindow("web:ai-request", { reqId: "", type, payload });
   },
 });
 
@@ -445,7 +474,7 @@ function ensureClaudeHost(): ClaudeHost {
       const session = (payload.raw as { session_id?: unknown } | null)?.session_id;
       if (!payload.agent && typeof session === "string") claudeLiveSessions.set(payload.cardId, session);
       if (payload.agent) noteAgentChatFile(payload.cardId, payload.agent, payload.raw);
-      mainWindow?.webContents.send("claude:hook", payload);
+      sendToWindow("claude:hook", payload);
       nextSteps.onHook(payload);
       notifyClaudeStatus({
         win: mainWindow,
@@ -457,9 +486,9 @@ function ensureClaudeHost(): ClaudeHost {
         raw: payload.raw,
       });
     },
-    onPromptOpen: (prompt) => mainWindow?.webContents.send("claude:prompt", prompt),
+    onPromptOpen: (prompt) => sendToWindow("claude:prompt", prompt),
     onPromptClose: (cardId, id) =>
-      mainWindow?.webContents.send("claude:prompt-closed", { cardId, id }),
+      sendToWindow("claude:prompt-closed", { cardId, id }),
     onUsage: (payload) => {
       if (payload.fiveHour || payload.sevenDay) {
         void saveClaudeUsageCache({
@@ -468,7 +497,7 @@ function ensureClaudeHost(): ClaudeHost {
           updatedAt: payload.updatedAt,
         });
       }
-      mainWindow?.webContents.send("claude:usage", payload);
+      sendToWindow("claude:usage", payload);
     },
     writeToTab: (tabId, data) => {
       const tab = tabs.get(tabId);
@@ -479,13 +508,13 @@ function ensureClaudeHost(): ClaudeHost {
     listOtherSessions: (fromCardId) =>
       [...claudeSessions.values()].filter((s) => s.cardId !== fromCardId),
     onSessionSend: (fromCardId, toCardId) => {
-      mainWindow?.webContents.send("board:handoff", { fromCardId, toCardId });
+      sendToWindow("board:handoff", { fromCardId, toCardId });
     },
     createSession: createSessionFromMcp,
     webTool: (fromCardId, tool, args) => {
       const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
       const hint = typeof a.pdf === "string" ? a.pdf : typeof a.card === "string" ? a.card : "";
-      mainWindow?.webContents.send("board:ai-activity", { fromCardId, tool, hint });
+      sendToWindow("board:ai-activity", { fromCardId, tool, hint });
       if (tool.startsWith("model3d_")) return model3dHost.handleTool(fromCardId, tool, args);
       return webAi.handleTool(fromCardId, tool, args);
     },
@@ -514,7 +543,7 @@ function endLostTurn(cardId: string): void {
   const prev = rec.status;
   rec.status = "error";
   claudeHost?.noteStatus(cardId, "error");
-  mainWindow?.webContents.send("claude:hook", {
+  sendToWindow("claude:hook", {
     cardId,
     event: "ProcessExit",
     status: "error",
@@ -670,7 +699,7 @@ function registerAutomations(): void {
     dataDir,
     locale: () => appSettings.locale,
     canOpenCard: () => automationsRendererReady && !!mainWindow && !mainWindow.isDestroyed(),
-    send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
+    send: (channel, payload) => sendToWindow(channel, payload),
     runPrint: runClaudePrint,
     notify: ({ title, body, automationId }) => {
       if (!Notification.isSupported()) return;
@@ -800,11 +829,7 @@ async function saveClaudeUsageCache(next: ClaudeUsageCache): Promise<void> {
   const cleaned = sanitizeClaudeUsageCache(next);
   if (!cleaned) return;
   await mkdir(dataDir(), { recursive: true });
-  await writeFile(
-    claudeUsageCachePath(),
-    JSON.stringify(cleaned, null, 2),
-    "utf8"
-  );
+  await writeFileAtomic(claudeUsageCachePath(), JSON.stringify(cleaned, null, 2));
 }
 
 function normalizeLocale(value: unknown): AppLocale {
@@ -813,8 +838,11 @@ function normalizeLocale(value: unknown): AppLocale {
 
 async function loadSettings(): Promise<AppSettings> {
   try {
-    const raw = await readFile(settingsPath(), "utf8");
-    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const parsed = await readJsonSafe<Partial<AppSettings>>(
+      settingsPath(),
+      (v) => !!v && typeof v === "object"
+    );
+    if (!parsed) throw new Error("no settings");
     return {
       locale: normalizeLocale(parsed.locale),
       localShell: normalizeLocalShell(parsed.localShell),
@@ -876,10 +904,10 @@ async function loadSettings(): Promise<AppSettings> {
 }
 
 async function saveSettings(next: AppSettings): Promise<void> {
-  const { mkdir, writeFile } = await import("node:fs/promises");
+  const { mkdir } = await import("node:fs/promises");
   await mkdir(dataDir(), { recursive: true });
   appSettings = next;
-  await writeFile(settingsPath(), JSON.stringify(next, null, 2), "utf8");
+  await writeFileAtomic(settingsPath(), JSON.stringify(next, null, 2));
 }
 
 let journalBackupInFlight: Promise<
@@ -931,7 +959,7 @@ function sendShortcut(
   action: string,
   payload?: Record<string, unknown>
 ): void {
-  mainWindow?.webContents.send("app:shortcut", { action, ...payload });
+  sendToWindow("app:shortcut", { action, ...payload });
 }
 
 function setWindowZoom(factor: number): void {
@@ -1213,13 +1241,34 @@ async function askWebCardPermission(origin: string, kinds: AskKind[]): Promise<b
   return true;
 }
 
+const unsavedGuard = createUnsavedGuard((names) => {
+  const ko = appSettings.locale === "ko";
+  const opts: Electron.MessageBoxSyncOptions = {
+    type: "warning",
+    buttons: ko ? ["저장하지 않고 닫기", "취소"] : ["Discard changes", "Cancel"],
+    defaultId: 1,
+    cancelId: 1,
+    message: ko ? "저장하지 않은 변경 사항이 있습니다" : "You have unsaved changes",
+    detail: names.join("\n"),
+  };
+  const response = mainWindow ? dialog.showMessageBoxSync(mainWindow, opts) : dialog.showMessageBoxSync(opts);
+  return response === 0;
+});
+ipcMain.on("editor:dirty", (e, names: unknown) => {
+  if (e.sender !== mainWindow?.webContents || !Array.isArray(names)) return;
+  unsavedGuard.set(names.map(String));
+});
+
+let webContentsGuarded = false;
+
 function createWindow(): void {
   const icon = loadAppIcon();
   // Match renderer --chrome so the caption overlay blends with the titlebar.
   const chromeBg = "#0b0d11";
   const chromeFg = "#8b95a1";
   // Guard <webview> guests used by board web cards: no preload, no Node, http(s) only.
-  app.on("web-contents-created", (_event, contents) => {
+  // Once per app: the window is recreated on macOS after it is closed.
+  if (!webContentsGuarded) app.on("web-contents-created", (_event, contents) => {
     if (contents.getType() === "webview") {
       // Browser behavior for window.open / target=_blank inside a web card:
       // - a link opened as a tab (target=_blank, Cmd+click) → new board web card
@@ -1234,7 +1283,7 @@ function createWindow(): void {
           (details.disposition === "foreground-tab" ||
             details.disposition === "background-tab")
         ) {
-          mainWindow?.webContents.send("web:open-tab", {
+          sendToWindow("web:open-tab", {
             webContentsId: contents.id,
             url,
           });
@@ -1260,7 +1309,7 @@ function createWindow(): void {
         const template = webCardMenuTemplate(contents, params, {
           ko: appSettings.locale === "ko",
           openInCard: (url) => {
-            mainWindow?.webContents.send("web:open-tab", { webContentsId: contents.id, url });
+            sendToWindow("web:open-tab", { webContentsId: contents.id, url });
           },
           copyText: (text) => clipboard.writeText(text),
         });
@@ -1304,7 +1353,7 @@ function createWindow(): void {
         }
         event.preventDefault();
         contents.setZoomFactor(next);
-        mainWindow?.webContents.send("web:zoom", {
+        sendToWindow("web:zoom", {
           webContentsId: contents.id,
           factor: next,
         });
@@ -1318,6 +1367,8 @@ function createWindow(): void {
       if (!/^https?:\/\//i.test(params.src ?? "")) event.preventDefault();
     });
   });
+
+  webContentsGuarded = true;
 
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -1363,8 +1414,17 @@ function createWindow(): void {
   });
   // Automations may open cards only after the renderer mounted its listeners.
   automationsRendererReady = false;
-  mainWindow.on("closed", () => {
+  const created = mainWindow;
+  created.on("close", (e) => {
+    if (!unsavedGuard.allow()) e.preventDefault();
+  });
+  // A new renderer (dev reload, crash) has no edits to protect.
+  created.webContents.on("did-finish-load", () => unsavedGuard.set([]));
+  created.webContents.on("render-process-gone", () => unsavedGuard.set([]));
+  created.on("closed", () => {
+    unsavedGuard.set([]);
     automationsRendererReady = false;
+    if (mainWindow === created) mainWindow = null;
   });
 
   // Cmd/Ctrl+R and F5 still fire as browser reload even without the menu item.
@@ -1439,7 +1499,7 @@ function emitTabCwd(tabId: string, cwd: string): void {
   ) {
     tab.backend.setCwd(cwd);
   }
-  mainWindow?.webContents.send("term:cwd", { tabId, cwd });
+  sendToWindow("term:cwd", { tabId, cwd });
 }
 
 /** Local interactive shell has a foreground/background child (command running). */
@@ -1543,7 +1603,7 @@ function attachBackend(tabId: string, backend: Backend): void {
     if (!pendingOut) return;
     const data = pendingOut;
     pendingOut = "";
-    mainWindow?.webContents.send("term:data", { tabId, data });
+    sendToWindow("term:data", { tabId, data });
   };
 
   const unsubData = backend.onData((data) => {
@@ -1576,7 +1636,7 @@ function attachBackend(tabId: string, backend: Backend): void {
       return;
     }
     flushOut();
-    mainWindow?.webContents.send("term:data", { tabId, data: msg });
+    sendToWindow("term:data", { tabId, data: msg });
   });
   tab.unsub = unsub;
   tab.unsubExit = unsubExit;
@@ -1632,7 +1692,7 @@ type TransferProgressPayload = {
 };
 
 function emitTransferProgress(payload: TransferProgressPayload): void {
-  mainWindow?.webContents.send("fs:transfer-progress", payload);
+  sendToWindow("fs:transfer-progress", payload);
 }
 
 type LocalCopyItem = {
@@ -1656,6 +1716,10 @@ async function collectLocalCopyItems(
   ): Promise<void> {
     const st = await stat(src);
     if (st.isFile()) {
+      // Writing the destination would empty the source.
+      if (await isSameFile(src, dest)) {
+        throw new Error(`Source and destination are the same file: ${name}`);
+      }
       items.push({ src, dest, size: st.size, name });
       total += st.size;
       return;
@@ -1674,10 +1738,13 @@ async function collectLocalCopyItems(
     const base = path.basename(src);
     if (!base || base === "." || base === "..") continue;
     const dest = path.join(destReal, base);
-    const srcResolved = path.resolve(src);
-    const destResolved = path.resolve(dest);
+    // Real paths: the destination folder may be a symlink back to the source.
+    const real = (p: string) => realpath(p).catch(() => path.resolve(p));
+    const srcResolved = await real(src);
+    const destDirReal = await real(destReal);
+    const destResolved = await real(path.join(destDirReal, base));
     if (
-      srcResolved === destReal ||
+      srcResolved === destDirReal ||
       destResolved === srcResolved ||
       destResolved.startsWith(srcResolved + path.sep)
     ) {
@@ -2032,11 +2099,6 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   ".svg": "image/svg+xml",
 };
 
-type EditorReadResult =
-  | { path: string; kind: "text"; content: string }
-  | { path: string; kind: "image"; mime: string; dataUrl: string }
-  | { error: string };
-
 function shellSingleQuote(value: string): string {
   return `'${value.replace(/'/g, `'\"'\"'`)}'`;
 }
@@ -2044,17 +2106,6 @@ function shellSingleQuote(value: string): string {
 function imageMimeFromPath(filePath: string): string | null {
   const ext = path.extname(filePath).toLowerCase();
   return IMAGE_MIME_BY_EXT[ext] ?? null;
-}
-
-function looksBinary(buf: Buffer): boolean {
-  const sample = buf.subarray(0, Math.min(buf.length, 8000));
-  if (sample.includes(0)) return true;
-  let weird = 0;
-  for (const b of sample) {
-    if (b === 9 || b === 10 || b === 13) continue;
-    if (b < 32) weird += 1;
-  }
-  return weird > sample.length * 0.05;
 }
 
 function toImageResult(
@@ -2116,8 +2167,31 @@ async function readLocalSheet(
   }
 }
 
+function toTextResult(target: string, buf: Buffer, encoding?: string): EditorReadResult {
+  const decoded = decodeText(buf, isTextEncoding(encoding) ? encoding : undefined);
+  if ("binary" in decoded) return { error: "binary" };
+  const { text, ...info } = decoded;
+  return { path: target, kind: "text", content: text, version: contentVersion(buf), ...info };
+}
+
+/** The bytes to store, or why they can't be. */
+function editorBytes(content: string, opts: EditorWriteOptions): { data: Buffer } | { error: string } {
+  const encoding = isTextEncoding(opts.encoding) ? opts.encoding : "utf8";
+  const out = encodeText(content, encoding, !!opts.bom);
+  if ("unmappable" in out) {
+    return {
+      error:
+        appSettings.locale === "ko"
+          ? `이 인코딩으로 저장할 수 없는 문자가 있습니다: ${out.unmappable}`
+          : `This encoding cannot represent: ${out.unmappable}`,
+    };
+  }
+  return out.data.length > EDITOR_MAX_BYTES ? { error: "too_large" } : out;
+}
+
 async function readLocalTextFile(
-  filePath?: string
+  filePath?: string,
+  encoding?: string
 ): Promise<EditorReadResult> {
   const target = path.resolve((filePath || "").trim());
   if (!target) return { error: "No path" };
@@ -2129,8 +2203,7 @@ async function readLocalTextFile(
     if (st.size > maxBytes) return { error: "too_large" };
     const buf = await readFile(target);
     if (mime) return toImageResult(target, mime, buf);
-    if (looksBinary(buf)) return { error: "binary" };
-    return { path: target, kind: "text", content: buf.toString("utf8") };
+    return toTextResult(target, buf, encoding);
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -2138,54 +2211,74 @@ async function readLocalTextFile(
 
 async function writeLocalTextFile(
   filePath: string | undefined,
-  content: string
-): Promise<{ ok: true; path: string } | { error: string }> {
+  content: string,
+  opts: EditorWriteOptions = {}
+): Promise<EditorWriteResult> {
   const target = path.resolve((filePath || "").trim());
   if (!target) return { error: "No path" };
   try {
-    const bytes = Buffer.byteLength(content, "utf8");
-    if (bytes > EDITOR_MAX_BYTES) return { error: "too_large" };
-    await writeFile(target, content, "utf8");
-    return { ok: true, path: target };
+    const next = editorBytes(content, opts);
+    if ("error" in next) return next;
+    if (opts.version && !opts.force) {
+      const current = await readFile(target).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") return null;
+        throw err;
+      });
+      const conflict = saveConflict(current, opts.version, next.data);
+      if (conflict) return { conflict };
+    }
+    // A deleted file may have taken its folder with it.
+    if (opts.force) await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, next.data);
+    return { ok: true, path: target, version: contentVersion(next.data) };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
 }
 
+/** Bytes of a remote file; null when there is no file at `target`. */
+async function readRemoteBytes(
+  backend: Backend,
+  target: string,
+  maxBytes: number
+): Promise<Buffer | null | "too_large"> {
+  const q = shellSingleQuote(target);
+  // `test`/`[` do not accept `--`; a quoted path is enough.
+  const probe = await backend.exec(
+    `if [ -f ${q} ]; then wc -c < ${q}; else exit 41; fi`,
+    { timeoutMs: 12_000, shell: "plain" }
+  );
+  if (probe.exitCode === 41) return null;
+  if (probe.timedOut || (probe.exitCode != null && probe.exitCode !== 0)) {
+    throw new Error((probe.stderr || "").trim() || "Read failed");
+  }
+  const size = Number((probe.stdout || "").trim());
+  if (Number.isFinite(size) && size > maxBytes) return "too_large";
+  const result = await backend.exec(`base64 < ${q}`, {
+    timeoutMs: 30_000,
+    shell: "plain",
+  });
+  if (result.timedOut) throw new Error("Read timed out");
+  if (result.exitCode != null && result.exitCode !== 0) {
+    throw new Error((result.stderr || "").trim() || "Read failed");
+  }
+  return Buffer.from((result.stdout || "").replace(/\s+/g, ""), "base64");
+}
+
 async function readRemoteTextFile(
   backend: Backend,
-  filePath?: string
+  filePath?: string,
+  encoding?: string
 ): Promise<EditorReadResult> {
   const target = (filePath || "").trim();
   if (!target) return { error: "No path" };
-  const q = shellSingleQuote(target);
   const mime = imageMimeFromPath(target);
-  const maxBytes = mime ? IMAGE_MAX_BYTES : EDITOR_MAX_BYTES;
   try {
-    // `test`/`[` do not accept `--`; a quoted path is enough.
-    const probe = await backend.exec(
-      `if [ -f ${q} ]; then wc -c < ${q}; else exit 41; fi`,
-      { timeoutMs: 12_000, shell: "plain" }
-    );
-    if (probe.exitCode === 41) return { error: "Not a file" };
-    const size = Number((probe.stdout || "").trim());
-    if (Number.isFinite(size) && size > maxBytes) {
-      return { error: "too_large" };
-    }
-    const result = await backend.exec(`base64 < ${q}`, {
-      timeoutMs: 30_000,
-      shell: "plain",
-    });
-    if (result.timedOut) return { error: "Read timed out" };
-    if (result.exitCode != null && result.exitCode !== 0) {
-      return {
-        error: (result.stderr || "").trim() || "Read failed",
-      };
-    }
-    const buf = Buffer.from((result.stdout || "").replace(/\s+/g, ""), "base64");
+    const buf = await readRemoteBytes(backend, target, mime ? IMAGE_MAX_BYTES : EDITOR_MAX_BYTES);
+    if (buf === null) return { error: "Not a file" };
+    if (buf === "too_large") return { error: "too_large" };
     if (mime) return toImageResult(target, mime, buf);
-    if (looksBinary(buf)) return { error: "binary" };
-    return { path: target, kind: "text", content: buf.toString("utf8") };
+    return toTextResult(target, buf, encoding);
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -2194,28 +2287,35 @@ async function readRemoteTextFile(
 async function writeRemoteTextFile(
   backend: Backend,
   filePath: string | undefined,
-  content: string
-): Promise<{ ok: true; path: string } | { error: string }> {
+  content: string,
+  opts: EditorWriteOptions = {}
+): Promise<EditorWriteResult> {
   const target = (filePath || "").trim();
   if (!target) return { error: "No path" };
-  const bytes = Buffer.byteLength(content, "utf8");
-  if (bytes > EDITOR_MAX_BYTES) return { error: "too_large" };
-  const q = shellSingleQuote(target);
-  const b64 = Buffer.from(content, "utf8").toString("base64");
   try {
+    const next = editorBytes(content, opts);
+    if ("error" in next) return next;
+    if (opts.version && !opts.force) {
+      const current = await readRemoteBytes(backend, target, EDITOR_MAX_BYTES);
+      // Grown past the editor limit: certainly not what was read.
+      const conflict =
+        current === "too_large" ? "changed" : saveConflict(current, opts.version, next.data);
+      if (conflict) return { conflict };
+    }
     // Pipe base64 on stdin — do not put the body in argv. Windows
     // CreateProcess fails with spawn ENAMETOOLONG for medium/large files.
-    const result = await backend.exec(
-      `(base64 -d 2>/dev/null || base64 -D) > ${q}`,
-      { timeoutMs: 30_000, stdin: b64, shell: "plain" }
-    );
+    const result = await backend.exec(remoteWriteCommand(target, next.data.length), {
+      timeoutMs: 30_000,
+      stdin: next.data.toString("base64"),
+      shell: "plain",
+    });
     if (result.timedOut) return { error: "Write timed out" };
-    if (result.exitCode != null && result.exitCode !== 0) {
+    if (result.exitCode !== 0) {
       return {
         error: (result.stderr || "").trim() || "Write failed",
       };
     }
-    return { ok: true, path: target };
+    return { ok: true, path: target, version: contentVersion(next.data) };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -3032,7 +3132,7 @@ function registerIpc(): void {
     const pending = tab.buffer.splice(0);
     for (const data of pending) {
       consumeOsc7(tab, data);
-      mainWindow?.webContents.send("term:data", { tabId, data });
+      sendToWindow("term:data", { tabId, data });
     }
     void pollTabCwd(tabId);
   });
@@ -3098,17 +3198,13 @@ function registerIpc(): void {
   ipcMain.handle("settings:get", async () => appSettings);
 
   ipcMain.handle("board:get", async () => {
-    try {
-      const raw = await readFile(boardPath(), "utf8");
-      return JSON.parse(raw) as unknown;
-    } catch {
-      return { cards: [], camera: { x: 0, y: 0, zoom: 1 } };
-    }
+    const board = await readJsonSafe(boardPath(), (v) => !!v && typeof v === "object");
+    return board ?? { cards: [], camera: { x: 0, y: 0, zoom: 1 } };
   });
 
   ipcMain.handle("board:save", async (_e, state: unknown) => {
     await mkdir(dataDir(), { recursive: true });
-    await writeFile(boardPath(), JSON.stringify(state, null, 2), "utf8");
+    await writeFileAtomic(boardPath(), JSON.stringify(state, null, 2));
     return { ok: true as const };
   });
 
@@ -3692,8 +3788,8 @@ function registerIpc(): void {
     }
   );
 
-  ipcMain.handle("fs:read-file", async (_e, filePath?: string) => {
-    return readLocalTextFile(filePath);
+  ipcMain.handle("fs:read-file", async (_e, filePath?: string, encoding?: string) => {
+    return readLocalTextFile(filePath, encoding);
   });
 
   ipcMain.handle("fs:read-pdf", async (_e, filePath?: string) => {
@@ -3771,32 +3867,32 @@ function registerIpc(): void {
 
   ipcMain.handle(
     "fs:write-file",
-    async (_e, input: { path?: string; content?: string }) => {
-      return writeLocalTextFile(input?.path, input?.content ?? "");
+    async (_e, input: { path?: string; content?: string } & EditorWriteOptions) => {
+      return writeLocalTextFile(input?.path, input?.content ?? "", input);
     }
   );
 
   ipcMain.handle(
     "fs:read-tab-file",
-    async (_e, input: { tabId: string; path?: string }) => {
+    async (_e, input: { tabId: string; path?: string; encoding?: string }) => {
       const tab = tabs.get(input.tabId);
       if (!tab?.backend) return { error: "No tab" };
       if (tab.backend.target.kind === "local") {
-        return readLocalTextFile(input.path);
+        return readLocalTextFile(input.path, input.encoding);
       }
-      return readRemoteTextFile(tab.backend, input.path);
+      return readRemoteTextFile(tab.backend, input.path, input.encoding);
     }
   );
 
   ipcMain.handle(
     "fs:write-tab-file",
-    async (_e, input: { tabId: string; path?: string; content?: string }) => {
+    async (_e, input: { tabId: string; path?: string; content?: string } & EditorWriteOptions) => {
       const tab = tabs.get(input.tabId);
       if (!tab?.backend) return { error: "No tab" };
       if (tab.backend.target.kind === "local") {
-        return writeLocalTextFile(input.path, input.content ?? "");
+        return writeLocalTextFile(input.path, input.content ?? "", input);
       }
-      return writeRemoteTextFile(tab.backend, input.path, input.content ?? "");
+      return writeRemoteTextFile(tab.backend, input.path, input.content ?? "", input);
     }
   );
 
@@ -3805,7 +3901,7 @@ function registerIpc(): void {
     "fs:copy-into",
     async (
       _e,
-      input: { destDir: string; sources: string[]; transferId?: string }
+      input: { destDir: string; sources: string[]; transferId?: string; overwrite?: boolean }
     ) => {
       const destDir = (input.destDir || "").trim();
       const sources = (input.sources || [])
@@ -3814,6 +3910,10 @@ function registerIpc(): void {
       const transferId = (input.transferId || "").trim() || newId();
       if (!destDir) return { error: "No destination" };
       if (!sources.length) return { error: "No files" };
+      if (!input.overwrite) {
+        const conflicts = await localCopyConflicts(sources, destDir);
+        if (conflicts.length) return { conflicts };
+      }
       return copyLocalWithProgress(sources, destDir, transferId);
     }
   );
@@ -3828,6 +3928,7 @@ function registerIpc(): void {
         destDir: string;
         sources: string[];
         transferId?: string;
+        overwrite?: boolean;
       }
     ) => {
       const tab = tabs.get(input.tabId);
@@ -3843,6 +3944,20 @@ function registerIpc(): void {
       if (!sources.length) return { error: "No files" };
       {
         const ssh = backend as SshPtyBackend;
+        if (!input.overwrite) {
+          const names = sources.map((s) => path.basename(s));
+          const probe = await ssh.exec(remoteExistingCommand(destDir, names), {
+            timeoutMs: 30_000,
+            shell: "plain",
+          });
+          if (probe.timedOut || (probe.exitCode != null && probe.exitCode !== 0)) {
+            return { error: (probe.stderr || "").trim() || "Could not check the destination" };
+          }
+          const conflicts = names.filter(
+            (name, i) => names.indexOf(name) < i || probe.stdout.split(/\s+/).includes(String(i))
+          );
+          if (conflicts.length) return { conflicts: [...new Set(conflicts)] };
+        }
         return uploadFilesViaScp(ssh.session, sources, destDir, {
           password: ssh.authPassword,
           onProgress: (p) =>
@@ -3868,6 +3983,7 @@ function registerIpc(): void {
         destDir: string;
         sources: string[];
         transferId?: string;
+        overwrite?: boolean;
       }
     ) => {
       const tab = tabs.get(input.tabId);
@@ -3882,6 +3998,10 @@ function registerIpc(): void {
       const transferId = (input.transferId || "").trim() || newId();
       if (!destDir) return { error: "No destination" };
       if (!sources.length) return { error: "No files" };
+      if (!input.overwrite) {
+        const conflicts = await downloadConflicts(sources, destDir);
+        if (conflicts.length) return { conflicts };
+      }
       try {
         await mkdir(destDir, { recursive: true });
       } catch (err) {
@@ -3916,7 +4036,7 @@ function registerIpc(): void {
         return { error: "Invalid path" };
       }
       try {
-        await rename(fromPath, toPath);
+        await renameNoClobber(fromPath, toPath);
         return { ok: true as const };
       } catch (err) {
         return {
@@ -3959,7 +4079,7 @@ function registerIpc(): void {
       }
       if (tab.backend.target.kind === "local") {
         try {
-          await rename(fromPath, toPath);
+          await renameNoClobber(fromPath, toPath);
           return { ok: true as const };
         } catch (err) {
           return {
@@ -3967,12 +4087,14 @@ function registerIpc(): void {
           };
         }
       }
-      const q = (p: string) => `'${p.replace(/'/g, `'\"'\"'`)}'`;
       const result = await tab.backend.exec(
-        `mv -- ${q(fromPath)} ${q(toPath)}`,
+        remoteRenameCommand(fromPath, toPath),
         { cwd: "~", timeoutMs: 30_000, shell: "plain" }
       );
       if (result.timedOut) return { error: "Rename timed out" };
+      if (result.exitCode === RENAME_TARGET_EXISTS) {
+        return { error: `Already exists: ${path.posix.basename(toPath)}` };
+      }
       if (result.exitCode !== 0) {
         return {
           error: (result.stderr || result.stdout || "Rename failed")
@@ -4213,15 +4335,19 @@ app.whenReady().then(async () => {
     emit: (event) => {
       flowMcp?.observe(event);
       nextSteps.onFlowEvent(event);
-      mainWindow?.webContents.send("flows:event", event);
+      sendToWindow("flows:event", event);
     },
   });
-  flowMcp = createFlowMcp({ store: flowsStore, runner: flowRunner, openCard: openFlowCardOnBoard, listSessions: () => sessionStore.list() });
+  flowMcp = createFlowMcp({ store: flowsStore, runner: flowRunner, openCard: openFlowCardOnBoard, listSessions: () => sessionStore.list(), confirmRun: async (flow) => {
+    const sessions = await sessionStore.list();
+    const sessionName = (id: string) => sessions.find((s) => s.id === id)?.name ?? (id || "?");
+    return confirmFlowRun(mainWindow, flow, sessionName, appSettings.locale === "ko");
+  } });
   registerIpc();
   inboxService = createInboxService({
     dataDir: dataDir(),
     appVersion: app.getVersion(),
-    send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
+    send: (channel, payload) => sendToWindow(channel, payload),
     listClaudeSessions: () => [...claudeSessions.values()],
     writeToTab: (tabId, data) => {
       const tab = tabs.get(tabId);
@@ -4250,7 +4376,7 @@ app.whenReady().then(async () => {
     createPotomonService({
       dataDir: dataDir(),
       appVersion: app.getVersion(),
-      send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
+      send: (channel, payload) => sendToWindow(channel, payload),
       // 수신함이 같은 서버에 붙어 있으면 그 소켓을 같이 쓴다(접속자 목록에 한 번만)
       shared: inboxService.shared,
     })
@@ -4263,7 +4389,7 @@ app.whenReady().then(async () => {
   buildApplicationMenu();
   createWindow();
   watchClaudeProcesses();
-  initAutoUpdater(() => mainWindow);
+  initAutoUpdater(() => mainWindow, unsavedGuard);
   void maybeRunScheduledJournalBackup();
   void watchJournal(() => {
     for (const win of BrowserWindow.getAllWindows()) {
@@ -4276,9 +4402,16 @@ app.whenReady().then(async () => {
   });
 });
 
+// Ask before unsaved editor changes are dropped. Registered first: the quit
+// steps below must not run when the user cancels.
+app.on("before-quit", (e) => {
+  if (!unsavedGuard.allow()) e.preventDefault();
+});
+
 // A live meeting recording is written to audio.wav before the app exits.
 let meetingQuitSave: "idle" | "saving" | "done" = "idle";
 app.on("before-quit", (e) => {
+  if (unsavedGuard.blocked()) return;
   if (meetingQuitSave === "done") return;
   // Another quit hook (journal backup) may re-trigger quit mid-save — hold it.
   if (meetingQuitSave === "saving") {
@@ -4297,6 +4430,7 @@ app.on("before-quit", (e) => {
 
 let journalBackupQuitStarted = false;
 app.on("before-quit", (e) => {
+  if (unsavedGuard.blocked()) return;
   if (journalBackupQuitStarted) return;
   if (!appSettings.journalBackupEnabled) return;
   if (!appSettings.journalBackupPath?.trim()) return;
@@ -4317,6 +4451,8 @@ app.on("before-quit", (e) => {
       app.quit();
     });
 });
+
+app.on("will-quit", () => killClaudePrintChildren());
 
 app.on("window-all-closed", () => {
   disposeAllTabs();

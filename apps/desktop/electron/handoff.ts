@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ClaudeSessionRecord } from "./claude-host";
 import { runClaudePrint } from "./claude-print";
+import { AWAITING_APPROVAL_ERROR, bracketedPaste, isAwaitingApproval, sanitizePaste } from "./inbox/paste";
 
 /**
  * 넘기기 (card → card handoff).
@@ -193,12 +194,15 @@ export function registerHandoffIpc(ipc: IpcMain, deps: HandoffDeps): void {
     (_e, input: { targetCardId?: string; text?: string }) => {
       const s = findSession(input?.targetCardId);
       if (!s) return { error: "session_closed" };
-      const text = String(input?.text ?? "").trim();
+      const text = sanitizePaste(String(input?.text ?? "")).trim();
       if (!text) return { error: "empty" };
-      const pasted = `\x1b[200~${text.replace(/\r?\n/g, "\r")}\x1b[201~`;
-      if (!deps.writeToTab(s.tabId, pasted)) return { error: "pty_unavailable" };
+      if (isAwaitingApproval(s)) return { error: AWAITING_APPROVAL_ERROR };
+      if (!deps.writeToTab(s.tabId, bracketedPaste(text))) return { error: "pty_unavailable" };
       // Submit after the paste lands (same delay as inbox delivery).
-      setTimeout(() => deps.writeToTab(s.tabId, "\r"), 300);
+      setTimeout(() => {
+        const now = findSession(s.cardId);
+        if (now && !isAwaitingApproval(now)) deps.writeToTab(now.tabId, "\r");
+      }, 300);
       return { ok: true };
     }
   );

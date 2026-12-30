@@ -176,6 +176,8 @@ export type ArtifactCard = BoardCardBase & {
   /** Claude/terminal card that pinned this, for soft link + placement. */
   sourceCardId?: string;
   sourceTabId?: string;
+  /** `path` is on an SSH server: never read it locally. */
+  remote?: boolean;
   minimized?: boolean;
 };
 

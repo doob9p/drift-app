@@ -43,6 +43,9 @@ import { fileIconSvg } from "./file-icons.js";
 import { showToast } from "./toast.js";
 import { conflictExtension, conflictTheme, gotoConflict, type ConflictAiPayload } from "./conflict-ext.js";
 import { hasConflictMarkers } from "./conflict-marks.js";
+import { askFsChoice, openFsMenu } from "./files-tree.js";
+import { ENCODING_CHOICES, encodingLabel } from "./editor-encodings.js";
+import type { EditorReadResult, EditorWriteOptions, EditorWriteResult } from "../shared/editor-file";
 
 export type EditorScope = "local" | "remote";
 
@@ -59,14 +62,15 @@ export type EditorDoc = {
   mime?: string;
   dirty: boolean;
   readonly?: boolean;
+  /** Text docs: how the file is encoded, and which bytes it was last read/saved as. */
+  encoding?: string;
+  bom?: boolean;
+  version?: string;
+  /** The encoding the user picked in "reopen with encoding". */
+  pickedEncoding?: string;
 };
 
-type ReadResult =
-  | { path: string; kind: "text"; content: string }
-  | { path: string; kind: "image"; mime: string; dataUrl: string }
-  | { path: string; content: string }
-  | { error: string };
-type WriteResult = { ok: true; path: string } | { error: string };
+type TextRead = Extract<EditorReadResult, { kind: "text" }>;
 
 function basename(p: string): string {
   const parts = p.replace(/\\/g, "/").split("/");
@@ -336,15 +340,18 @@ export function createEditorPane(opts: {
   root: HTMLElement;
   /** 열린 .md 를 수신함으로 보내기 (에디터 상단 버튼·⌘⇧I) */
   onSendToInbox?: (doc: { path: string; dirty: boolean }) => void;
-  readLocal: (path: string) => Promise<ReadResult>;
+  readLocal: (path: string, encoding?: string) => Promise<EditorReadResult>;
   indentConfig?: (path: string) => Promise<{ useTabs?: boolean; tabWidth?: number }>;
-  writeLocal: (path: string, content: string) => Promise<WriteResult>;
-  readRemote: (tabId: string, path: string) => Promise<ReadResult>;
+  writeLocal: (path: string, content: string, opts: EditorWriteOptions) => Promise<EditorWriteResult>;
+  readRemote: (tabId: string, path: string, encoding?: string) => Promise<EditorReadResult>;
   writeRemote: (
     tabId: string,
     path: string,
-    content: string
-  ) => Promise<WriteResult>;
+    content: string,
+    opts: EditorWriteOptions
+  ) => Promise<EditorWriteResult>;
+  /** Names of the documents with unsaved changes, whenever that list changes. */
+  onDirtyChange?: (names: string[]) => void;
   onVisibilityChange?: (open: boolean) => void;
   /** 보고 있는 문서가 바뀔 때(탭 전환·새로 열기). */
   onActivate?: (doc: { path: string; scope: EditorScope; tabId?: string }) => void;
@@ -423,7 +430,6 @@ export function createEditorPane(opts: {
 
   const docs: EditorDoc[] = [];
   let activeId: string | null = null;
-  let applyingDoc = false;
   let langLoadToken = 0;
 
   const languageCompartment = new Compartment();
@@ -556,7 +562,26 @@ export function createEditorPane(opts: {
     const stateLabel = doc.dirty ? t("editor.dirty") : t("editor.saved");
     statusEl.textContent = `${stateLabel}  ·  ${cursorLabel()}`;
     statusEl.classList.toggle("dirty", doc.dirty);
+    // Plain UTF-8 needs no label, unless the user picked it over what was detected.
+    if (doc.encoding && (doc.encoding !== "utf8" || doc.bom || doc.pickedEncoding)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "editor-encoding";
+      btn.textContent = encodingLabel(doc.encoding, !!doc.bom);
+      statusEl.append(btn);
+    }
   }
+
+  statusEl.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest(".editor-encoding") as HTMLElement | null;
+    const doc = activeDoc();
+    if (!btn || !doc) return;
+    e.stopPropagation();
+    openFsMenu(
+      btn,
+      ENCODING_CHOICES.map(({ id, label }) => ({ label, run: () => void reopenAs(doc, id) }))
+    );
+  });
 
   function renderTabs(): void {
     tabsEl.innerHTML = docs
@@ -566,12 +591,17 @@ export function createEditorPane(opts: {
         return `<button type="button" class="editor-tab${active}${dirty}" data-id="${escapeHtml(d.id)}" title="${escapeHtml(d.path)}"><span class="editor-tab-ico">${fileIconSvg(d.name, 14)}</span><span class="editor-tab-name">${escapeHtml(d.name)}${d.dirty ? " •" : ""}</span><span class="editor-tab-close" data-close="${escapeHtml(d.id)}" aria-label="Close">${icons.close(12)}</span></button>`;
       })
       .join("");
+    const names = docs.filter((d) => d.dirty).map((d) => d.name);
+    if (names.join("\0") !== reportedDirty) {
+      reportedDirty = names.join("\0");
+      opts.onDirtyChange?.(names);
+    }
   }
 
   function persistActiveFromView(): void {
     const doc = activeDoc();
-    if (!doc || applyingDoc || doc.kind !== "text") return;
-    doc.content = view.state.doc.toString();
+    if (!doc || doc.kind !== "text" || doc.id !== shownId) return;
+    doc.content = view.state.sliceDoc();
     doc.dirty = doc.content !== doc.original;
   }
 
@@ -609,59 +639,141 @@ export function createEditorPane(opts: {
     });
   }
 
+  /** A fresh state = a fresh undo history; each file keeps its own. */
+  function freshState(text: string): EditorState {
+    // A CRLF file stays CRLF (and is not "changed" just by being opened).
+    const crlf = text.includes("\r\n") && !/(^|[^\r])\n/.test(text);
+    return EditorState.create({
+      doc: text,
+      extensions: crlf ? [EditorState.lineSeparator.of("\r\n"), extensions] : extensions,
+    });
+  }
+
+  /** Park the state of the doc the view is showing, then swap `doc`'s in. */
+  function showState(doc: EditorDoc | null): void {
+    if (shownId && docs.some((d) => d.id === shownId)) states.set(shownId, view.state);
+    shownId = doc?.id ?? null;
+    const saved = doc ? states.get(doc.id) : undefined;
+    const reuse = !!saved && saved.sliceDoc() === doc!.content;
+    view.setState(reuse ? saved : freshState(doc?.content ?? ""));
+    view.dispatch({
+      effects: [
+        readOnlyCompartment.reconfigure(EditorState.readOnly.of(!doc || !!doc.readonly)),
+        wrapCompartment.reconfigure(wrapOn ? EditorView.lineWrapping : []),
+      ],
+    });
+    if (reuse) view.dispatch({ scrollIntoView: true });
+  }
+
   async function loadDocIntoView(doc: EditorDoc | null): Promise<void> {
-    applyingDoc = true;
-    try {
-      if (!doc) {
-        imageEl.removeAttribute("src");
-        showMode("none");
-        view.dispatch({
-          changes: {
-            from: 0,
-            to: view.state.doc.length,
-            insert: "",
-          },
-          effects: [
-            languageCompartment.reconfigure([]),
-            readOnlyCompartment.reconfigure(EditorState.readOnly.of(true)),
-          ],
-        });
-        return;
-      }
-      if (doc.kind === "image") {
-        showMode("image");
-        imageEl.alt = doc.name;
-        imageEl.onload = () => syncChrome();
-        imageEl.onerror = () => {
-          statusEl.textContent = t("editor.imageFail");
-        };
-        imageEl.src = doc.dataUrl || "";
-        return;
-      }
-      showMode("text");
+    // A language still loading for the previous file must not land on this one.
+    langLoadToken++;
+    if (!doc) {
       imageEl.removeAttribute("src");
-      view.dispatch({
-        changes: {
-          from: 0,
-          to: view.state.doc.length,
-          insert: doc.content,
-        },
-        selection: { anchor: 0 },
-        effects: [
-          readOnlyCompartment.reconfigure(
-            EditorState.readOnly.of(!!doc.readonly)
-          ),
-        ],
-      });
-      await applyLanguage(doc.path);
-      await applyIndent(doc);
-      syncPreviewChrome();
-      renderPreview();
-      previewEl.scrollTop = 0;
-      view.focus();
-    } finally {
-      applyingDoc = false;
+      showMode("none");
+      showState(null);
+      return;
     }
+    if (doc.kind === "image") {
+      showMode("image");
+      imageEl.alt = doc.name;
+      imageEl.onload = () => syncChrome();
+      imageEl.onerror = () => {
+        statusEl.textContent = t("editor.imageFail");
+      };
+      imageEl.src = doc.dataUrl || "";
+      return;
+    }
+    showMode("text");
+    imageEl.removeAttribute("src");
+    showState(doc);
+    await applyLanguage(doc.path);
+    await applyIndent(doc);
+    syncPreviewChrome();
+    renderPreview();
+    previewEl.scrollTop = 0;
+    view.focus();
+  }
+
+  function readDoc(doc: EditorDoc): Promise<EditorReadResult> {
+    return doc.scope === "local"
+      ? opts.readLocal(doc.path, doc.pickedEncoding)
+      : opts.readRemote(doc.tabId!, doc.path, doc.pickedEncoding);
+  }
+
+  function applyRead(doc: EditorDoc, read: TextRead): void {
+    doc.content = read.content;
+    doc.original = read.content;
+    doc.dirty = false;
+    doc.version = read.version;
+    doc.encoding = read.encoding;
+    doc.bom = read.bom;
+    if (read.lossy && !doc.readonly) showToast(t("editor.lossy"), "error");
+    doc.readonly = read.lossy;
+  }
+
+  /** Put what was just read on screen, keeping the cursor and scroll position. */
+  async function replaceDoc(doc: EditorDoc, read: TextRead): Promise<void> {
+    applyRead(doc, read);
+    states.delete(doc.id);
+    renderTabs();
+    if (activeDoc() !== doc) return;
+    const { anchor } = view.state.selection.main;
+    const top = view.scrollDOM.scrollTop;
+    shownId = null;
+    await loadDocIntoView(doc);
+    if (activeDoc() !== doc) return;
+    view.dispatch({ selection: { anchor: Math.min(anchor, view.state.doc.length) } });
+    view.scrollDOM.scrollTop = top;
+    syncChrome();
+  }
+
+  /** Pick up edits made outside (agents, git). Unsaved work is never replaced. */
+  async function refreshFromDisk(doc: EditorDoc): Promise<void> {
+    if (doc.kind !== "text" || doc.dirty) return;
+    const before = doc.version;
+    let result: EditorReadResult;
+    try {
+      result = await readDoc(doc);
+    } catch {
+      return;
+    }
+    if ("error" in result || result.kind !== "text") return;
+    // Typed, saved or closed while reading: what we read is stale.
+    if (doc.dirty || doc.version !== before || !docs.includes(doc)) return;
+    if (result.version === before) return;
+    await replaceDoc(doc, result);
+  }
+
+  /** Read the file again, dropping what is in the editor. */
+  async function reloadDoc(doc: EditorDoc, encoding = doc.pickedEncoding): Promise<void> {
+    const previous = doc.pickedEncoding;
+    doc.pickedEncoding = encoding;
+    const result = await readDoc(doc);
+    if ("error" in result || result.kind !== "text") {
+      doc.pickedEncoding = previous;
+      showToast("error" in result ? mapError(result.error) : t("editor.loadFail"), "error");
+      return;
+    }
+    if (docs.includes(doc)) await replaceDoc(doc, result);
+  }
+
+  async function reopenAs(doc: EditorDoc, encoding: string): Promise<void> {
+    if (activeDoc() === doc) persistActiveFromView();
+    if (doc.dirty) {
+      const choice = await askFsChoice({
+        title: t("editor.discardReopen", { name: doc.name }),
+        body: "",
+        actions: [
+          { value: "cancel", label: t("files.dialogCancel") },
+          { value: "reload", label: t("editor.reload"), kind: "danger" },
+        ],
+        dismiss: "cancel",
+        focus: "cancel",
+      });
+      if (choice !== "reload") return;
+    }
+    await reloadDoc(doc, encoding);
   }
 
   async function renderActive(): Promise<void> {
@@ -679,10 +791,12 @@ export function createEditorPane(opts: {
     renderTabs();
   }
 
-  async function activate(id: string): Promise<void> {
+  async function activate(id: string, reread = true): Promise<void> {
     if (activeId && activeId !== id) persistActiveFromView();
     activeId = id;
     await renderActive();
+    const shown = activeDoc();
+    if (reread && shown) await refreshFromDisk(shown);
     const d = activeDoc();
     if (d) opts.onActivate?.({ path: d.path, scope: d.scope, tabId: d.tabId });
   }
@@ -697,29 +811,68 @@ export function createEditorPane(opts: {
       if (!ok) return;
     }
     docs.splice(idx, 1);
+    states.delete(id);
     if (activeId === id) {
       activeId = docs[idx]?.id ?? docs[idx - 1]?.id ?? null;
     }
     await renderActive();
+    const next = activeDoc();
+    if (next) await refreshFromDisk(next);
   }
+
+  /** A second ⌘S while one is saving (or asking) would read as an outside change. */
+  const saving = new Set<string>();
 
   async function saveActive(): Promise<boolean> {
     const doc = activeDoc();
     if (!doc || doc.readonly || doc.kind !== "text") return false;
     persistActiveFromView();
     if (!doc.dirty) return true;
+    if (saving.has(doc.id)) return false;
+    saving.add(doc.id);
+    try {
+      return await writeDoc(doc);
+    } finally {
+      saving.delete(doc.id);
+    }
+  }
+
+  async function writeDoc(doc: EditorDoc, force = false): Promise<boolean> {
     const content = doc.content;
+    const writeOpts = { encoding: doc.encoding, bom: doc.bom, version: doc.version, force };
     const result =
       doc.scope === "local"
-        ? await opts.writeLocal(doc.path, content)
-        : await opts.writeRemote(doc.tabId!, doc.path, content);
+        ? await opts.writeLocal(doc.path, content, writeOpts)
+        : await opts.writeRemote(doc.tabId!, doc.path, content, writeOpts);
     if ("error" in result) {
       showToast(mapError(result.error) || t("editor.saveFail"), "error");
       return false;
     }
-    doc.content = content;
+    if ("conflict" in result) {
+      const changed = result.conflict === "changed";
+      const choice = await askFsChoice({
+        title: t(changed ? "editor.conflictChanged" : "editor.conflictDeleted", { name: doc.name }),
+        body: doc.path,
+        actions: [
+          { value: "cancel", label: t("files.dialogCancel") },
+          ...(changed ? [{ value: "reload" as const, label: t("editor.reload") }] : []),
+          {
+            value: "overwrite" as const,
+            label: t(changed ? "editor.overwrite" : "editor.save"),
+            kind: changed ? ("danger" as const) : ("primary" as const),
+          },
+        ],
+        dismiss: "cancel",
+        focus: "cancel",
+      });
+      if (!docs.includes(doc)) return false;
+      if (choice === "reload") await reloadDoc(doc);
+      return choice === "overwrite" ? writeDoc(doc, true) : false;
+    }
+    // Typing during a slow save stays in doc.content and stays dirty.
     doc.original = content;
-    doc.dirty = false;
+    doc.version = result.version;
+    doc.dirty = doc.content !== content;
     syncChrome();
     renderTabs();
     showToast(t("editor.saved"), "ok");
@@ -783,8 +936,7 @@ export function createEditorPane(opts: {
       return { ok: false, error: result.error };
     }
     const filePath = result.path || input.path;
-    const isImage = "kind" in result && result.kind === "image";
-    const doc: EditorDoc = isImage
+    const doc: EditorDoc = result.kind === "image"
       ? {
           id: `ed-${++docSeq}`,
           scope: input.scope,
@@ -806,131 +958,130 @@ export function createEditorPane(opts: {
           path: filePath,
           name: basename(filePath),
           kind: "text",
-          content: "content" in result ? result.content : "",
-          original: "content" in result ? result.content : "",
+          content: "",
+          original: "",
           dirty: false,
         };
+    if (result.kind === "text") applyRead(doc, result);
     docs.push(doc);
-    await activate(doc.id);
+    await activate(doc.id, false);
     jumpToLocation(input.line, input.column, input.length);
     // A file in the middle of a merge opens on its first conflict.
     if (input.line == null && doc.kind === "text" && hasConflictMarkers(doc.content)) gotoConflict(view, 1);
     return { ok: true };
   }
 
-  const view = new EditorView({
-    parent: bodyEl,
-    state: EditorState.create({
-      doc: "",
-      extensions: [
-        basicSetup,
-        oneDarkTheme,
-        syntaxHighlighting(driftHighlightStyle),
-        indentCompartment.of([]),
-        wrapCompartment.of(wrapOn ? EditorView.lineWrapping : []),
-        driftEditorTheme,
-        conflictTheme,
-        conflictExtension({
-          resolveWithAI: opts.onResolveConflictAI
-            ? async (payload) => {
-                const doc = activeDoc();
-                if (!doc || doc.scope !== "local") return { error: "not_local" };
-                return opts.onResolveConflictAI!(doc.path, payload);
-              }
-            : undefined,
-          onError: (code) => showToast(code === "claude_not_found" ? t("gc.noClaude") : t("cf.aiFailed"), "error"),
-        }),
-        search({
-          top: true,
-          createPanel: createSimpleSearchPanel,
-        }),
-        languageCompartment.of([]),
-        readOnlyCompartment.of(EditorState.readOnly.of(true)),
-        // Fallback when no language module supplies commentTokens (e.g. unknown ext).
-        Prec.lowest(
-          EditorState.languageData.of(() => [
-            {
-              commentTokens: {
-                line: "//",
-                block: { open: "/*", close: "*/" },
-              },
-            },
-          ])
-        ),
-        Prec.highest(
-          keymap.of([
-            indentWithTab,
-            {
-              key: "Mod-s",
-              run: () => {
-                void saveActive();
-                return true;
-              },
-            },
-            {
-              key: "Mod-f",
-              run: () => openFind(),
-            },
-            {
-              key: "Mod-Shift-v",
-              run: () => togglePreview(),
-            },
-            {
-              key: "Alt-z",
-              run: () => {
-                wrapOn = !wrapOn;
-                try {
-                  localStorage.setItem(WRAP_KEY, wrapOn ? "1" : "0");
-                } catch {
-                  /* ignore */
-                }
-                view.dispatch({
-                  effects: wrapCompartment.reconfigure(
-                    wrapOn ? EditorView.lineWrapping : []
-                  ),
-                });
-                return true;
-              },
-            },
-            {
-              key: "Mod-/",
-              run: toggleComment,
-            },
-            {
-              key: "Mod-]",
-              run: indentMore,
-            },
-            {
-              key: "Mod-[",
-              run: indentLess,
-            },
-            {
-              key: "Mod-w",
-              run: () => {
-                const doc = activeDoc();
-                if (doc) void closeDoc(doc.id);
-                return true;
-              },
-            },
-          ])
-        ),
-        cmPlaceholder(t("editor.placeholder")),
-        EditorView.updateListener.of((update) => {
-          const doc = activeDoc();
-          if (!doc || doc.kind !== "text") return;
-          if (update.docChanged && !applyingDoc) {
-            doc.content = update.state.doc.toString();
-            doc.dirty = doc.content !== doc.original;
-            schedulePreview();
-            renderTabs();
-            syncChrome();
-          } else if (update.selectionSet) {
-            syncChrome();
+  const extensions: Extension[] = [
+    basicSetup,
+    oneDarkTheme,
+    syntaxHighlighting(driftHighlightStyle),
+    indentCompartment.of([]),
+    wrapCompartment.of(wrapOn ? EditorView.lineWrapping : []),
+    driftEditorTheme,
+    conflictTheme,
+    conflictExtension({
+      resolveWithAI: opts.onResolveConflictAI
+        ? async (payload) => {
+            const doc = activeDoc();
+            if (!doc || doc.scope !== "local") return { error: "not_local" };
+            return opts.onResolveConflictAI!(doc.path, payload);
           }
-        }),
-      ],
+        : undefined,
+      onError: (code) => showToast(code === "claude_not_found" ? t("gc.noClaude") : t("cf.aiFailed"), "error"),
     }),
-  });
+    search({
+      top: true,
+      createPanel: createSimpleSearchPanel,
+    }),
+    languageCompartment.of([]),
+    readOnlyCompartment.of(EditorState.readOnly.of(true)),
+    // Fallback when no language module supplies commentTokens (e.g. unknown ext).
+    Prec.lowest(
+      EditorState.languageData.of(() => [
+        {
+          commentTokens: {
+            line: "//",
+            block: { open: "/*", close: "*/" },
+          },
+        },
+      ])
+    ),
+    Prec.highest(
+      keymap.of([
+        indentWithTab,
+        {
+          key: "Mod-s",
+          run: () => {
+            void saveActive();
+            return true;
+          },
+        },
+        {
+          key: "Mod-f",
+          run: () => openFind(),
+        },
+        {
+          key: "Mod-Shift-v",
+          run: () => togglePreview(),
+        },
+        {
+          key: "Alt-z",
+          run: () => {
+            wrapOn = !wrapOn;
+            try {
+              localStorage.setItem(WRAP_KEY, wrapOn ? "1" : "0");
+            } catch {
+              /* ignore */
+            }
+            view.dispatch({
+              effects: wrapCompartment.reconfigure(
+                wrapOn ? EditorView.lineWrapping : []
+              ),
+            });
+            return true;
+          },
+        },
+        {
+          key: "Mod-/",
+          run: toggleComment,
+        },
+        {
+          key: "Mod-]",
+          run: indentMore,
+        },
+        {
+          key: "Mod-[",
+          run: indentLess,
+        },
+        {
+          key: "Mod-w",
+          run: () => {
+            const doc = activeDoc();
+            if (doc) void closeDoc(doc.id);
+            return true;
+          },
+        },
+      ])
+    ),
+    cmPlaceholder(t("editor.placeholder")),
+    EditorView.updateListener.of((update) => {
+      const doc = activeDoc();
+      if (!doc || doc.kind !== "text") return;
+      if (update.docChanged) {
+        doc.content = update.state.sliceDoc();
+        doc.dirty = doc.content !== doc.original;
+        schedulePreview();
+        renderTabs();
+        syncChrome();
+      } else if (update.selectionSet) {
+        syncChrome();
+      }
+    }),
+  ];
+  let reportedDirty = "";
+  const states = new Map<string, EditorState>();
+  let shownId: string | null = null;
+  const view = new EditorView({ parent: bodyEl, state: freshState("") });
 
   // Keep the preview roughly aligned with the source while scrolling.
   view.scrollDOM.addEventListener("scroll", () => {

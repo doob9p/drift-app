@@ -13,7 +13,7 @@ const flow: FlowDef = {
   ],
 };
 
-function setup() {
+function setup(approve = true, onConfirm?: () => void) {
   let events: ((e: FlowEvent) => void) | null = null;
   const runner = {
     async start() {
@@ -29,6 +29,10 @@ function setup() {
   const mcp = createFlowMcp({
     store,
     runner,
+    confirmRun: async () => {
+      onConfirm?.();
+      return approve;
+    },
     openCard: async (id: string) => {
       opened.push(id);
       return { cardId: "card-" + id };
@@ -61,6 +65,23 @@ describe("flow-mcp", () => {
     const r = (await mcp.handle("c", "flow_status", { run: "r1" })) as { result: string };
     expect(r.result).toContain("waiting");
     expect(r.result).toContain("Do not try to approve");
+  });
+
+  it("does not run a flow the user did not approve", async () => {
+    const mcp = setup(false);
+    const r = await mcp.handle("c", "flow_run", { flow: "f1" });
+    expect("error" in r).toBe(true);
+    expect((mcp as unknown as { opened: string[] }).opened).toEqual([]);
+  });
+
+  it("does not run a flow edited while the approval was open", async () => {
+    const original = flow.steps;
+    const mcp = setup(true, () => {
+      flow.steps = [{ id: "s1", kind: "local", label: "Build", command: "other" }];
+    });
+    const r = await mcp.handle("c", "flow_run", { flow: "f1" });
+    flow.steps = original;
+    expect("error" in r).toBe(true);
   });
 
   it("rejects an unknown flow", async () => {

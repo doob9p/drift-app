@@ -4,6 +4,8 @@ import {
   mkdir,
   readdir,
   readFile,
+  realpath,
+  rename,
   rm,
   stat,
   writeFile,
@@ -38,6 +40,9 @@ export type JournalBackupEntry = {
 
 const KEEP_DEFAULT = 10;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Half-written files from atomic saves come and go during a copy. */
+const notTempFile = (p: string) => !/^\..*\.[0-9a-f]{12}\.tmp$/.test(path.basename(p));
 
 function stampForName(d = new Date()): string {
   return d.toISOString().replace(/[:.]/g, "-");
@@ -130,10 +135,12 @@ export async function listJournalBackups(
 
 async function pruneJournalBackups(
   backupRoot: string,
-  keep = KEEP_DEFAULT
+  keep = KEEP_DEFAULT,
+  protect?: string
 ): Promise<void> {
   const entries = await listJournalBackups(backupRoot);
   for (const old of entries.slice(Math.max(1, keep))) {
+    if (protect && path.resolve(old.path) === path.resolve(protect)) continue;
     await rm(old.path, { recursive: true, force: true }).catch(() => undefined);
   }
 }
@@ -141,6 +148,8 @@ async function pruneJournalBackups(
 export async function createJournalBackup(opts: {
   backupRoot: string;
   keep?: number;
+  /** A snapshot that pruning must not remove. */
+  protect?: string;
 }): Promise<
   | { ok: true; path: string; exportedAt: string }
   | { error: string }
@@ -165,7 +174,7 @@ export async function createJournalBackup(opts: {
 
   try {
     await mkdir(dest, { recursive: true });
-    await cp(src, journalDest, { recursive: true, force: true });
+    await cp(src, journalDest, { recursive: true, force: true, filter: notTempFile });
     const manifest: JournalBackupManifest = {
       version: 1,
       kind: "drift-journal",
@@ -177,7 +186,7 @@ export async function createJournalBackup(opts: {
       JSON.stringify(manifest, null, 2),
       "utf8"
     );
-    await pruneJournalBackups(backupRoot, opts.keep ?? KEEP_DEFAULT);
+    await pruneJournalBackups(backupRoot, opts.keep ?? KEEP_DEFAULT, opts.protect);
     return { ok: true, path: dest, exportedAt };
   } catch (err) {
     await rm(dest, { recursive: true, force: true }).catch(() => undefined);
@@ -196,26 +205,55 @@ export async function restoreJournalBackup(opts: {
   const journalSrc = path.join(snap, "journal");
   if (!existsSync(journalSrc)) return { error: "invalid_backup" };
 
-  const dest = journalRoot();
-  // Safety snapshot of current state into the same backup root when possible.
-  if (opts.backupRoot && existsSync(opts.backupRoot)) {
-    await createJournalBackup({ backupRoot: opts.backupRoot });
-  }
-
+  const dest = await realpath(journalRoot()).catch(() => journalRoot());
   const tmp = `${dest}.restoring-${Date.now()}`;
   try {
-    await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+    // Copy the source out first: nothing below can then take it away.
     await cp(journalSrc, tmp, { recursive: true, force: true });
-    await rm(dest, { recursive: true, force: true }).catch(() => undefined);
-    await cp(tmp, dest, { recursive: true, force: true });
-    await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+    // Safety snapshot of current state into the same backup root when possible.
+    if (opts.backupRoot && existsSync(opts.backupRoot)) {
+      const safety = await createJournalBackup({ backupRoot: opts.backupRoot, protect: snap });
+      if ("error" in safety) return { error: safety.error };
+    }
+    await swapDir(tmp, dest);
     return { ok: true };
   } catch (err) {
-    await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
     return {
       error: err instanceof Error ? err.message : String(err),
     };
+  } finally {
+    await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+/** Put `next` where `dest` is. The current `dest` survives any failure. */
+async function swapDir(next: string, dest: string): Promise<void> {
+  if (!existsSync(dest)) return rename(next, dest);
+  const old = `${dest}.before-restore-${Date.now()}`;
+  try {
+    await rename(dest, old);
+  } catch {
+    // Windows will not rename a folder that is being watched: copy instead.
+    await cp(dest, old, { recursive: true, force: true });
+    try {
+      for (const name of await readdir(dest)) {
+        await rm(path.join(dest, name), { recursive: true, force: true });
+      }
+      await cp(next, dest, { recursive: true, force: true });
+    } catch (err) {
+      await cp(old, dest, { recursive: true, force: true });
+      throw err;
+    }
+    await rm(old, { recursive: true, force: true }).catch(() => undefined);
+    return;
+  }
+  try {
+    await rename(next, dest);
+  } catch (err) {
+    await rename(old, dest);
+    throw err;
+  }
+  await rm(old, { recursive: true, force: true }).catch(() => undefined);
 }
 
 /** Delete one snapshot. Only direct children of the backup root named drift-journal-* are removable. */

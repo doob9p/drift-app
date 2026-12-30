@@ -25,6 +25,7 @@ import {
   buildSnapshotArgs,
   collectSensitiveRefs,
   collectSensitiveRefsFromMatches,
+  findMatches,
   formatAdError,
   notInstalledMessage,
   parseRef,
@@ -82,6 +83,8 @@ export function createDesktopAi(deps: DesktopAiDeps) {
       const oldest = snapshots.keys().next().value;
       if (oldest) snapshots.delete(oldest);
     }
+    const known = snapshots.get(snapshotId);
+    if (known && known.app === app) for (const ref of known.sensitive) sensitive.add(ref);
     snapshots.set(snapshotId, { app, sensitive });
   }
 
@@ -219,9 +222,13 @@ export function createDesktopAi(deps: DesktopAiDeps) {
         if (!r.ok) return failure(r);
         const data = r.envelope.data as Record<string, unknown> | undefined;
         const snapshotId = data && typeof data.snapshot_id === "string" ? data.snapshot_id : "";
-        if (snapshotId) {
-          rememberSnapshot(snapshotId, app, collectSensitiveRefsFromMatches(data));
+        const ids = new Set(snapshotId ? [snapshotId] : []);
+        for (const item of findMatches(data)) {
+          const parsed = parseRef((item as { ref_id?: unknown } | null)?.ref_id);
+          if (parsed) ids.add(parsed.snapshotId);
         }
+        const sensitive = collectSensitiveRefsFromMatches(data);
+        for (const id of ids) rememberSnapshot(id, app, new Set(sensitive));
         return { text: JSON.stringify(data) };
       }
 
@@ -253,17 +260,11 @@ export function createDesktopAi(deps: DesktopAiDeps) {
                 error: `Ref ${built.ref} is a secure/password field. Ask the user to type it themselves.`,
               };
             }
-          } else if (givenApp) {
-            if (isBlockedApp(givenApp)) {
-              return { error: `"${givenApp}" is blocked for screen control (terminals, keychain, settings, Drift itself).` };
-            }
-            const denied = await deps.policy.ensureAllowed(givenApp);
-            if (denied) return { error: denied };
-            app = givenApp;
           } else {
+            // Which app owns it and whether it is a secure field are unknown.
             return {
               error:
-                "This ref is from a snapshot Drift did not record in this run. Call desktop_snapshot again (or pass app) and use its refs.",
+                "This ref is from a snapshot Drift did not record in this run. Call desktop_snapshot again and use its refs.",
             };
           }
         }

@@ -1,7 +1,7 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { newId } from "@drift/core";
+import { newId, readJsonSafe, writeFileAtomic } from "@drift/core";
 import {
   classifyTick,
   nextDueAt,
@@ -161,29 +161,35 @@ export function createAutomationsService(deps: Deps) {
   let items: AutomationItem[] = [];
   let runs: AutomationRun[] = [];
   const running = new Set<string>();
-  let loaded = false;
+  let loading: Promise<void> | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
   let writing: Promise<void> = Promise.resolve();
 
-  async function load(): Promise<void> {
-    if (loaded) return;
-    loaded = true;
-    try {
-      const parsed = JSON.parse(await readFile(file(), "utf8")) as {
-        items?: unknown[];
-        runs?: unknown[];
-      };
-      const t = now().getTime();
-      items = (parsed.items ?? [])
-        .map((x) => normalizeItem(x, t))
-        .filter((x): x is AutomationItem => x !== null);
-      runs = (Array.isArray(parsed.runs) ? (parsed.runs as AutomationRun[]) : []).slice(0, MAX_RUNS);
-    } catch {
-      // First launch (or unreadable file): start from the two presets.
+  /** Every caller waits for the same first read. */
+  function load(): Promise<void> {
+    loading ??= readState().catch((err) => {
+      loading = null;
+      throw err;
+    });
+    return loading;
+  }
+
+  async function readState(): Promise<void> {
+    const parsed = await readJsonSafe<{ items?: unknown[]; runs?: unknown[] }>(file(), (v) =>
+      Array.isArray((v as { items?: unknown } | null)?.items)
+    );
+    if (!parsed) {
+      // First launch (or unreadable file, kept as a copy): start from the two presets.
       items = presets(deps.locale(), now().getTime());
       runs = [];
       await persist();
+      return;
     }
+    const t = now().getTime();
+    items = (parsed.items ?? [])
+      .map((x) => normalizeItem(x, t))
+      .filter((x): x is AutomationItem => x !== null);
+    runs = (Array.isArray(parsed.runs) ? (parsed.runs as AutomationRun[]) : []).slice(0, MAX_RUNS);
   }
 
   function persist(): Promise<void> {
@@ -191,7 +197,7 @@ export function createAutomationsService(deps: Deps) {
       .catch(() => undefined)
       .then(async () => {
         await mkdir(path.dirname(file()), { recursive: true });
-        await writeFile(file(), JSON.stringify({ items, runs }, null, 2), "utf8");
+        await writeFileAtomic(file(), JSON.stringify({ items, runs }, null, 2));
       });
     return writing;
   }
@@ -252,14 +258,22 @@ export function createAutomationsService(deps: Deps) {
     }
 
     running.add(item.id);
-    deps.send("automations:changed", snapshot());
-    const result = await deps.runPrint({
-      prompt: action.prompt,
-      cwd: action.cwd,
-      timeoutMs: 10 * 60_000,
-      allowedTools: action.allowedTools,
-    });
-    running.delete(item.id);
+    let result: ClaudePrintResult;
+    try {
+      deps.send("automations:changed", snapshot());
+      result = await deps.runPrint({
+        prompt: action.prompt,
+        cwd: action.cwd,
+        timeoutMs: 10 * 60_000,
+        allowedTools: action.allowedTools,
+      });
+    } catch (err) {
+      result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      running.delete(item.id);
+    }
+    // The item may have been edited while Claude was running.
+    item = items.find((i) => i.id === item.id) ?? item;
     const doneAt = now().getTime();
     item.lastRunAt = doneAt;
     item.lastResult = result.ok ? "ok" : "error";
@@ -291,6 +305,8 @@ export function createAutomationsService(deps: Deps) {
       item.handledDueAt = verdict.dueAt;
       changed = true;
       if (verdict.kind === "due") {
+        // Saved before running, so a quit mid-run does not replay the slot.
+        await persist();
         const r = await execute(item, "schedule");
         // Card needs a live window; without one the slot becomes a missed run.
         if (r.ok || r.error !== "no_window") continue;

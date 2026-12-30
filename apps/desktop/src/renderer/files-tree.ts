@@ -22,7 +22,7 @@ type ListDir = (dirPath?: string) => Promise<ListDirResult>;
 
 type PaneScope = "local" | "server";
 
-type ImportResult = { error?: string } | void;
+type ImportResult = { error?: string } | { cancelled: true } | void;
 
 export type TransferProgress = {
   transferId: string;
@@ -361,6 +361,90 @@ export function askFsConfirm(opts: {
   });
 }
 
+/**
+ * Like askFsConfirm with any number of buttons. Each call gets its own dialog,
+ * so two questions at once stack instead of losing one.
+ */
+export function askFsChoice<T extends string>(opts: {
+  title: string;
+  body: string;
+  actions: Array<{ value: T; label: string; kind?: "primary" | "danger" }>;
+  /** Escape or a click outside. */
+  dismiss: T;
+  /** Button that Enter presses. */
+  focus: T;
+}): Promise<T> {
+  return new Promise((resolve) => {
+    const root = document.createElement("div");
+    root.className = "fs-dialog-backdrop";
+    root.innerHTML = `
+      <div class="fs-dialog" role="dialog" aria-modal="true">
+        <div class="fs-dialog-title"></div>
+        <p class="fs-dialog-body"></p>
+        <div class="fs-dialog-actions"></div>
+      </div>
+    `;
+    root.querySelector(".fs-dialog-title")!.textContent = opts.title;
+    root.querySelector(".fs-dialog-body")!.textContent = opts.body;
+    const before = document.activeElement as HTMLElement | null;
+    const finish = (value: T) => {
+      root.remove();
+      before?.focus();
+      resolve(value);
+    };
+    let focusBtn: HTMLButtonElement | null = null;
+    for (const action of opts.actions) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `fs-dialog-ok${action.kind ? ` ${action.kind}` : ""}`;
+      btn.textContent = action.label;
+      btn.onclick = () => finish(action.value);
+      if (action.value === opts.focus) focusBtn = btn;
+      root.querySelector(".fs-dialog-actions")!.append(btn);
+    }
+    root.onclick = (e) => {
+      if (e.target === root) finish(opts.dismiss);
+    };
+    root.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        finish(opts.dismiss);
+      }
+    };
+    document.body.append(root);
+    focusBtn?.focus();
+  });
+}
+
+/** A small menu (the file tree's context menu style) under or above `anchor`. */
+export function openFsMenu(
+  anchor: HTMLElement,
+  items: Array<{ label: string; run: () => void }>
+): void {
+  const menu = ensureFsMenu();
+  menu.replaceChildren(
+    ...items.map((item) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fs-menu-item";
+      btn.setAttribute("role", "menuitem");
+      btn.textContent = item.label;
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        hideFsMenu();
+        item.run();
+      };
+      return btn;
+    })
+  );
+  menu.classList.remove("hidden");
+  const at = anchor.getBoundingClientRect();
+  const { offsetWidth: w, offsetHeight: h } = menu;
+  menu.style.left = `${Math.max(8, Math.min(at.left, window.innerWidth - w - 8))}px`;
+  menu.style.top = `${at.bottom + h > window.innerHeight - 8 ? Math.max(8, at.top - h - 4) : at.bottom + 4}px`;
+}
+
 type PaneApi = {
   setEnabled: (on: boolean, message?: string) => void;
   clear: () => void;
@@ -453,6 +537,10 @@ function createPane(
   let sessionKey = "";
   let home = "";
   let rootPath = "";
+  /** Bumped when the pane moves to another terminal (host) or is emptied. */
+  let hostGen = 0;
+  /** Bumped on every root change; a late listing for an older one is dropped. */
+  let rootGen = 0;
   let enabled = false;
   let emptyMessage = "";
   let metaLabel = "";
@@ -584,6 +672,15 @@ function createPane(
     }
   }
 
+  function forgetListing(): void {
+    hostGen++;
+    rootGen++;
+    renderGen++;
+    cache.clear();
+    errors.clear();
+    treeEl.innerHTML = "";
+  }
+
   function setSessionKey(next: string | null): void {
     const key = next || "";
     if (sessionKey && sessionKey !== key) {
@@ -595,6 +692,9 @@ function createPane(
       return;
     }
     sessionKey = key;
+    // Another terminal may be another machine: nothing listed so far applies.
+    forgetListing();
+    rootPath = "";
     expanded.clear();
     const saved = key ? sessionExpanded.get(key) : undefined;
     if (saved) {
@@ -634,6 +734,7 @@ function createPane(
     expanded.clear();
     expanded.add(next);
     rootPath = next;
+    rootGen++;
     syncUpBtn();
     void opts.onOpenDir(rootPath);
     void render();
@@ -714,7 +815,9 @@ function createPane(
         endPathEdit(true);
         return;
       }
+      const gen = hostGen;
       const res = await opts.listDir(next);
+      if (gen !== hostGen) return;
       if (res.error) {
         showToast(t("files.pathEditFail"), "error", {
           detail: res.error,
@@ -785,7 +888,9 @@ function createPane(
 
   async function load(dir: string): Promise<FsEntry[]> {
     if (cache.has(dir)) return cache.get(dir)!;
+    const gen = hostGen;
     const res = await opts.listDir(dir);
+    if (gen !== hostGen) return [];
     if (res.home) home = res.home;
     if (res.path && res.path !== dir) {
       // Remote ls may resolve to a canonical path.
@@ -1009,6 +1114,8 @@ function createPane(
     e.preventDefault();
     e.stopPropagation();
     const targetPath = row.dataset.path;
+    // The menu and its dialogs outlive a terminal switch; the path must not.
+    const menuGen = hostGen;
     const kind = (row.dataset.kind as "file" | "dir") || "file";
     const name = pathBasename(targetPath);
     const menu = ensureFsMenu();
@@ -1057,6 +1164,7 @@ function createPane(
       btn.onclick = (ev) => {
         ev.stopPropagation();
         hideFsMenu();
+        if (menuGen !== hostGen) return;
         const action = btn.dataset.action;
         if (action?.startsWith("extra-")) {
           extras[Number(action.slice(6))]?.run();
@@ -1084,7 +1192,7 @@ function createPane(
             okLabel: t("files.rename"),
             cancelLabel: t("files.dialogCancel"),
           }).then((next) => {
-            if (next == null) return;
+            if (next == null || menuGen !== hostGen) return;
             const trimmed = next.trim();
             if (!trimmed || trimmed === name) return;
             if (trimmed.includes("/") || trimmed.includes("\\")) {
@@ -1118,7 +1226,7 @@ function createPane(
             cancelLabel: t("files.dialogCancel"),
             danger: true,
           }).then((ok) => {
-            if (!ok) return;
+            if (!ok || menuGen !== hostGen) return;
             void opts.onDeletePath!(targetPath).then(async (res) => {
               if (res && "error" in res && res.error) {
                 showToast(t("files.deleteFail"), "error", {
@@ -1139,7 +1247,7 @@ function createPane(
             const dest = opts.pickDownloadDir
               ? await opts.pickDownloadDir()
               : null;
-            if (!dest) return;
+            if (!dest || menuGen !== hostGen) return;
             const transferId = newTransferId();
             importing = true;
             showTransferProgress({
@@ -1161,6 +1269,10 @@ function createPane(
                 dest,
                 transferId
               );
+              if (res && "cancelled" in res) {
+                hideTransferProgress();
+                return;
+              }
               if (res && "error" in res && res.error) {
                 hideTransferProgress();
                 showToast(
@@ -1328,6 +1440,10 @@ function createPane(
       void opts
         .onImportFiles(dest, sources, transferId)
         .then(async (res) => {
+          if (res && "cancelled" in res) {
+            hideTransferProgress();
+            return;
+          }
           if (res && "error" in res && res.error) {
             hideTransferProgress();
             showToast(t(failKey), "error", { detail: res.error });
@@ -1359,9 +1475,7 @@ function createPane(
       if (!on) {
         clearPaneDrop();
         rootPath = "";
-        cache.clear();
-        errors.clear();
-        treeEl.innerHTML = "";
+        forgetListing();
         showEmpty(emptyMessage);
         return;
       }
@@ -1373,9 +1487,7 @@ function createPane(
       enabled = false;
       emptyMessage = "";
       rootPath = "";
-      cache.clear();
-      errors.clear();
-      treeEl.innerHTML = "";
+      forgetListing();
       root.classList.add("disabled");
       clearPaneDrop();
       endPathEdit(false);
@@ -1389,6 +1501,7 @@ function createPane(
     setSessionKey,
     async setRoot(next) {
       if (!next) return;
+      const gen = ++rootGen;
       if (
         rootPath &&
         samePath(rootPath, next) &&
@@ -1416,6 +1529,7 @@ function createPane(
       cache.clear();
       errors.clear();
       const res = await opts.listDir(next);
+      if (gen !== rootGen) return;
       if (res.home) home = res.home;
       if (res.error) errors.set(res.path || next, res.error);
       else cache.set(res.path || next, res.entries);
