@@ -1,5 +1,5 @@
 /**
- * Read-only MCP server overview for a Claude project folder.
+ * MCP server overview for a Claude project folder, with sign-in for servers that need it.
  * Config (scopes) loads instantly; live health from `claude mcp list` fills
  * in afterwards since it takes several seconds.
  */
@@ -30,6 +30,10 @@ export type McpPaneApi = {
   checkClaudeMcpHealth: (
     cwd: string | null
   ) => Promise<{ ok: true; servers: ServerHealth[] } | { ok: false; error: string }>;
+  loginClaudeMcp: (
+    cwd: string | null,
+    name: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
 };
 
 type GroupKey = Scope | "claudeai" | "other";
@@ -106,6 +110,8 @@ export function createMcpPane(api: McpPaneApi) {
   let checking = false;
   let loadSeq = 0;
   let showIdleConnectors = false;
+  /** Sign-ins started here, by server name. */
+  const logins = new Map<string, "opening" | "opened" | { error: string }>();
 
   function applyStaticText(): void {
     titleEl.textContent = t("mcp.title");
@@ -126,6 +132,7 @@ export function createMcpPane(api: McpPaneApi) {
   async function open(folder: string | null): Promise<void> {
     cwd = folder;
     showIdleConnectors = false;
+    logins.clear();
     applyStaticText();
     backdrop.classList.remove("hidden");
     backdrop.setAttribute("aria-hidden", "false");
@@ -204,6 +211,37 @@ export function createMcpPane(api: McpPaneApi) {
     return { cls: "unknown", label: t("mcp.state.unknown") };
   }
 
+  async function login(name: string): Promise<void> {
+    logins.set(name, "opening");
+    render();
+    const res = await api
+      .loginClaudeMcp(cwd, name)
+      .catch((err) => ({ ok: false as const, error: String(err) }));
+    logins.set(name, res.ok ? "opened" : { error: res.error });
+    render();
+  }
+
+  function loginControl(name: string): HTMLElement {
+    const at = logins.get(name);
+    if (at === "opened") {
+      const done = document.createElement("span");
+      done.className = "mcp-state";
+      done.textContent = t("mcp.loginOpened");
+      return done;
+    }
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mcp-login";
+    btn.disabled = at === "opening";
+    btn.textContent = t("mcp.login");
+    if (typeof at === "object") {
+      btn.classList.add("is-error");
+      btn.title = at.error;
+    }
+    btn.addEventListener("click", () => void login(name));
+    return btn;
+  }
+
   function renderRow(r: Row, scope: GroupKey, quiet = false): HTMLElement {
     const li = document.createElement("li");
     li.className = "mcp-row";
@@ -237,7 +275,8 @@ export function createMcpPane(api: McpPaneApi) {
 
     li.append(dot, main);
     // Connected is the default — the dot says enough. Only call out the rest.
-    if (st.label && st.cls !== "connected" && !quiet) {
+    if (st.cls === "auth") li.append(loginControl(r.name));
+    else if (st.label && st.cls !== "connected" && !quiet) {
       const state = document.createElement("span");
       state.className = "mcp-state";
       state.textContent = st.label;

@@ -52,6 +52,8 @@ export type ClaudeChatDeps = Pick<ComposeDeps, "commands" | "files" | "saveImage
   /** The CLI ran a turn but never said which session it is: nothing to draw. */
   unreadable: (cardId: string) => boolean;
   send: (cardId: string, text: string, images: string[]) => Promise<void>;
+  /** A command Drift answers with its own window instead of the CLI's menu. */
+  runCommand: (cardId: string, text: string) => boolean;
   interrupt: (cardId: string) => void;
 };
 
@@ -262,6 +264,11 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const typed = input.value.replace(/\x1b/g, "").trim();
     const v = view(id);
     if ((!typed && !loadImages(id).length && !loadRefs(id).length) || input.readOnly) return;
+    if (deps.runCommand(id, typed)) {
+      input.value = "";
+      saveDraft(id, "");
+      return;
+    }
     if (!deps.canType(id)) {
       notice.classList.remove("is-hidden");
       return;

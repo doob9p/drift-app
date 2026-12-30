@@ -247,6 +247,10 @@ export type DesktopApi = {
       }
     | { ok: false; error: string }
   >;
+  loginClaudeMcp: (
+    cwd: string | null,
+    name: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
   resolveGitRoot: (cwd: string) => Promise<{ root: string | null }>;
   listGitBranches: (
     repo: string
@@ -1201,6 +1205,7 @@ const api: DesktopApi = {
   pickPipelineSpec: () => ipcRenderer.invoke("pipeline:pick-spec"),
   getClaudeMcpConfig: (cwd) => ipcRenderer.invoke("claude:mcp-config", cwd),
   checkClaudeMcpHealth: (cwd) => ipcRenderer.invoke("claude:mcp-health", cwd),
+  loginClaudeMcp: (cwd, name) => ipcRenderer.invoke("claude:mcp-login", cwd, name),
   resolveGitRoot: (cwd) => ipcRenderer.invoke("git:resolve-root", cwd),
   listGitBranches: (repo) => ipcRenderer.invoke("git:branches", repo),
   previewWorktree: (input) => ipcRenderer.invoke("git:worktree-preview", input),

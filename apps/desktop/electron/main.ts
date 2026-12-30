@@ -149,7 +149,7 @@ import type { ClaudePromptAnswer } from "../src/shared/claude-prompts-core";
 import { AGENT_LABEL, detectAgentCli, isAgentKind } from "./agent-cli";
 import { deleteAgentTranscript, listCodexTranscripts, listGeminiTranscripts } from "./agent-transcripts";
 import { readCodexUsage } from "./codex-usage";
-import { checkMcpHealth, listMcpConfig } from "./claude-mcp";
+import { checkMcpHealth, listMcpConfig, loginMcpServer } from "./claude-mcp";
 import { notifyClaudeStatus } from "./claude-notify";
 import {
   createRun as createPipelineRun,
@@ -3046,6 +3046,12 @@ function registerIpc(): void {
   );
   ipcMain.handle("claude:mcp-health", async (_e, cwd: unknown) =>
     checkMcpHealth(typeof cwd === "string" && cwd.trim() ? cwd.trim() : null)
+  );
+  ipcMain.handle("claude:mcp-login", async (_e, cwd: unknown, name: unknown) =>
+    loginMcpServer(
+      typeof cwd === "string" && cwd.trim() ? cwd.trim() : null,
+      typeof name === "string" ? name : ""
+    )
   );
 
   ipcMain.handle(

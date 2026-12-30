@@ -10270,6 +10270,27 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   color: var(--text-3);
 }
 
+.mcp-login {
+  flex-shrink: 0;
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.66rem;
+  cursor: pointer;
+}
+
+.mcp-login.is-error {
+  color: var(--danger);
+}
+
+.mcp-login:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .mcp-row[data-state="auth"] .mcp-state {
   color: var(--warn);
 }

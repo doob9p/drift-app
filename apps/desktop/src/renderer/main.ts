@@ -8205,6 +8205,13 @@ const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
     // that did not stop says so with its next hook.
     handleClaudeHook({ cardId, event: "activity", status: "idle", agent: card.agent });
   },
+  runCommand: (cardId, text) => {
+    const card = board.findCard(cardId);
+    // Codex and Gemini have their own /mcp.
+    if (text !== "/mcp" || card?.kind !== "claude" || card.agent) return false;
+    void mcpPane.open(claudeCardCwd(cardId) || null);
+    return true;
+  },
   commands: async (cardId) => {
     const card = board.findCard(cardId);
     return card?.kind === "claude" && card.agent ? agentCommands(card.agent) : api.claudeCommands(claudeCardCwd(cardId));

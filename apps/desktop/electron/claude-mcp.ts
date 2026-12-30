@@ -204,3 +204,45 @@ function runMcpList(cwd: string): Promise<McpHealthResult> {
     });
   });
 }
+
+export type McpLoginResult = { ok: true } | { ok: false; error: string };
+
+/**
+ * `claude mcp login <name>`: opens the sign-in page in the browser. A claude.ai
+ * connector exits right away; an HTTP server waits for the browser to come back.
+ */
+export function loginMcpServer(cwd: string | null, name: string): Promise<McpLoginResult> {
+  // A name is one argument, never an option.
+  if (!name.trim() || name.startsWith("-")) return Promise.resolve({ ok: false, error: "bad_name" });
+  const cli = detectClaudeCli();
+  if (!cli.ok) return Promise.resolve({ ok: false, error: "claude_not_found" });
+  const env = { ...localShellEnv(), ...process.env };
+  return new Promise((resolve) => {
+    let output = "";
+    let done = false;
+    const finish = (r: McpLoginResult) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(r);
+    };
+    const child = spawn(cli.path, ["mcp", "login", name], {
+      cwd: cwd || os.homedir(),
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const timer = setTimeout(() => {
+      child.kill();
+      finish({ ok: false, error: "timeout" });
+    }, 5 * 60_000);
+    child.stdout.on("data", (d) => (output += d));
+    child.stderr.on("data", (d) => (output += d));
+    child.on("error", (err) => finish({ ok: false, error: err.message }));
+    child.on("close", (code) => {
+      // The output can hold a one-time sign-in URL: keep it out of the message.
+      const last = output.replace(/https?:\/\/\S+/g, "").trim().split("\n").pop() ?? "";
+      finish(code === 0 ? { ok: true } : { ok: false, error: last || `exit ${code}` });
+    });
+  });
+}
