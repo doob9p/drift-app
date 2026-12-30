@@ -650,7 +650,13 @@ export type DesktopApi = {
   /** Raw bytes of a local spreadsheet (board sheet cards). */
   readSheet: (
     filePath: string
-  ) => Promise<{ path: string; data: Uint8Array } | { error: string }>;
+  ) => Promise<
+    ({ path: string; data: Uint8Array } & import("./sheet-file").SheetMeta) | { error: string }
+  >;
+  /** Write a sheet card's cell edits back to the file. */
+  writeSheet: (
+    req: import("./sheet-file").SheetSaveRequest
+  ) => Promise<import("./sheet-file").SheetSaveResult>;
   /** Raw bytes of a local PDF (board PDF cards). */
   readPdf: (
     filePath: string
@@ -1467,6 +1473,7 @@ const api: DesktopApi = {
   readFile: (filePath, encoding) => ipcRenderer.invoke("fs:read-file", filePath, encoding),
   readPdf: (filePath) => ipcRenderer.invoke("fs:read-pdf", filePath),
   readSheet: (filePath) => ipcRenderer.invoke("fs:read-sheet", filePath),
+  writeSheet: (req) => ipcRenderer.invoke("fs:write-sheet", req),
   model3dRead: (modelId) => ipcRenderer.invoke("model3d:read", modelId),
   model3dRevert: (modelId, n) => ipcRenderer.invoke("model3d:revert", modelId, n),
   model3dExport: (modelId, target) => ipcRenderer.invoke("model3d:export", modelId, target),

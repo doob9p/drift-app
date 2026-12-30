@@ -12246,7 +12246,8 @@ button.git-session:hover {
   border-spacing: 0;
   font-size: 0.75rem;
   color: var(--text);
-  user-select: text;
+  user-select: none;
+  cursor: cell;
 }
 .board-card-sheet .sheet-table :is(th, td) {
   box-sizing: border-box;
@@ -12263,6 +12264,85 @@ button.git-session:hover {
 .board-card-sheet .sheet-table td.is-num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+.board-card-sheet .sheet-table td.is-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.board-card-sheet .sheet-table td.is-selected {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.board-card-sheet .sheet-table th.is-head {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel-2));
+}
+.board-card-sheet .sheet-col-grip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.board-card-sheet .sheet-editor {
+  position: absolute;
+  z-index: 4;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 2px 5px;
+  border: 2px solid var(--accent);
+  border-radius: 0;
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  line-height: 1.35;
+  resize: none;
+  outline: none;
+  overflow: auto;
+}
+.board-card-sheet .sheet-editor.is-idle {
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.board-card-sheet .sheet-bar {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  border-bottom: 1px solid var(--line-strong);
+  font-size: 0.75rem;
+}
+.board-card-sheet .sheet-bar[hidden] {
+  display: none;
+}
+.board-card-sheet .sheet-ref {
+  flex: none;
+  min-width: 56px;
+  padding: 3px 8px;
+  border-right: 1px solid var(--line-strong);
+  color: var(--text-2);
+}
+.board-card-sheet .sheet-fx {
+  flex: 1;
+  min-width: 0;
+  field-sizing: content;
+  max-height: 6.5em;
+  margin: 0;
+  padding: 3px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  resize: none;
+  outline: none;
+}
+.board-card-sheet.is-dirty .board-card-title::after {
+  content: " •";
+}
+.board-card-sheet .sheet-save[hidden] {
+  display: none;
 }
 .board-card-sheet .sheet-table th {
   position: sticky;
@@ -12319,7 +12399,7 @@ button.git-session:hover {
   min-width: 3.2em;
   font-size: 0.7rem;
 }
-.board-card-sheet.is-minimized :is(.sheet-body, .sheet-tabs, .sheet-zoom-out, .sheet-zoom-level, .sheet-zoom-in, .board-card-refresh, .board-card-open-editor) {
+.board-card-sheet.is-minimized :is(.sheet-bar, .sheet-body, .sheet-tabs, .sheet-zoom-out, .sheet-zoom-level, .sheet-zoom-in, .board-card-refresh, .board-card-open-editor) {
   display: none !important;
 }
 

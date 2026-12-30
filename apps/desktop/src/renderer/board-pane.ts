@@ -84,7 +84,9 @@ import {
   type PdfViewer,
 } from "./pdf-view.js";
 import { diffPdfs } from "./pdf-diff.js";
-import { mountSheetViewer, type SheetViewer } from "./sheet-view.js";
+import { mountSheetViewer, type SheetFile, type SheetViewer, type SheetWrite } from "./sheet-view.js";
+import { askFsChoice } from "./files-tree.js";
+import { showToast } from "./toast.js";
 import { SHEET_FILE_RE } from "./sheet-path.js";
 import { SUBAGENT_ROLE_PRESETS } from "../shared/subagent-core.js";
 
@@ -217,7 +219,11 @@ export type BoardPaneHandlers = {
   /** Sheet card AI button: open or focus a Claude card for this file. */
   onSheetAsk?: (sheetCardId: string) => void;
   /** Spreadsheet bytes for a sheet card (main process reads the file). */
-  readSheet?: (path: string) => Promise<{ data: Uint8Array } | { error: string }>;
+  readSheet?: (path: string) => Promise<SheetFile | { error: string }>;
+  /** Write a sheet card's edits back to its file. */
+  writeSheet?: (req: SheetWrite) => ReturnType<Parameters<typeof mountSheetViewer>[3]["write"]>;
+  /** Files of the sheet cards with unsaved edits, whenever that list changes. */
+  onSheetDirty?: (names: string[]) => void;
   /** Open a CSV / TSV card's file in the text editor. */
   onSheetOpenEditor?: (path: string) => void;
   /** Spreadsheet files dropped on empty board space (world coords). */
@@ -630,6 +636,8 @@ export type BoardPane = {
     y?: number;
     activate?: boolean;
   }) => PdfCard;
+  /** ⌘S on a focused sheet card. */
+  saveSheet: (cardId: string) => void;
   /** Open (or focus) a sheet card for a local spreadsheet file. */
   addSheet: (input: {
     path: string;
@@ -1188,6 +1196,11 @@ export function createBoardPane(
     }
   >();
   const sheetViewers = new Map<string, SheetViewer>();
+  const reportSheetDirty = (): void => {
+    handlers.onSheetDirty?.(
+      cards.flatMap((c) => (c.kind === "sheet" && sheetViewers.get(c.id)?.isDirty() ? [c.title] : []))
+    );
+  };
   /** PDF card id → card-level actions for Claude's pdf_* tools. */
   const pdfCardHooks = new Map<
     string,
@@ -6713,6 +6726,7 @@ export function createBoardPane(
         <span class="board-card-ico" aria-hidden="true">${icons.table(13)}</span>
         <span class="board-card-title"></span>
         <div class="board-card-actions">
+          <button type="button" class="icon ghost sheet-save" hidden title="${t("editor.save")}" aria-label="${t("editor.save")}">${icons.save(12)}</button>
           <button type="button" class="icon ghost sheet-zoom-out" title="${t("board.pdf.zoomOut")}" aria-label="${t("board.pdf.zoomOut")}">${icons.minus(12)}</button>
           <button type="button" class="ghost sheet-zoom-level" title="100%" aria-label="100%"></button>
           <button type="button" class="icon ghost sheet-zoom-in" title="${t("board.pdf.zoomIn")}" aria-label="${t("board.pdf.zoomIn")}">${icons.plus(12)}</button>
@@ -6723,6 +6737,7 @@ export function createBoardPane(
           <button type="button" class="icon ghost board-card-close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
         </div>
       </header>
+      <div class="sheet-bar" hidden></div>
       <div class="board-card-body sheet-body"></div>
       <div class="sheet-tabs" hidden></div>
       ${CARD_RESIZE_EDGES_HTML}
@@ -6737,12 +6752,67 @@ export function createBoardPane(
     const viewer = mountSheetViewer(
       el.querySelector(".sheet-body") as HTMLElement,
       el.querySelector(".sheet-tabs") as HTMLElement,
+      el.querySelector(".sheet-bar") as HTMLElement,
       {
         path: card.path,
         sheet: card.sheet,
         zoom: card.zoom,
+        widths: card.widths,
         read: (path) =>
           handlers.readSheet?.(path) ?? Promise.resolve({ error: "unavailable" }),
+        write: (req) =>
+          handlers.writeSheet?.(req) ?? Promise.resolve({ error: "unavailable" }),
+        onWidths: (widths) => {
+          card.widths = widths;
+          schedulePersist();
+        },
+        onDirty: (dirty) => {
+          el.classList.toggle("is-dirty", dirty);
+          (el.querySelector(".sheet-save") as HTMLElement).hidden = !dirty;
+          reportSheetDirty();
+        },
+        askConflict: (kind) => {
+          const changed = kind === "changed";
+          return askFsChoice({
+            title: t(changed ? "editor.conflictChanged" : "editor.conflictDeleted", { name: card.title }),
+            body: card.path,
+            actions: [
+              { value: "cancel", label: t("files.dialogCancel") },
+              ...(changed ? [{ value: "reload" as const, label: t("editor.reload") }] : []),
+              {
+                value: "overwrite" as const,
+                label: t(changed ? "editor.overwrite" : "editor.save"),
+                kind: changed ? ("danger" as const) : ("primary" as const),
+              },
+            ],
+            dismiss: "cancel",
+            focus: "cancel",
+          });
+        },
+        askDiscard: async () =>
+          (await askFsChoice({
+            title: t("editor.discardReopen", { name: card.title }),
+            body: "",
+            actions: [
+              { value: "cancel", label: t("files.dialogCancel") },
+              { value: "reload", label: t("editor.reload"), kind: "danger" },
+            ],
+            dismiss: "cancel",
+            focus: "cancel",
+          })) === "reload",
+        askClose: () =>
+          askFsChoice({
+            title: t("board.sheet.closeDirty", { name: card.title }),
+            body: "",
+            actions: [
+              { value: "cancel", label: t("files.dialogCancel") },
+              { value: "discard", label: t("board.sheet.discard"), kind: "danger" },
+              { value: "save", label: t("editor.save"), kind: "primary" },
+            ],
+            dismiss: "cancel",
+            focus: "save",
+          }),
+        notify: (text, kind) => showToast(text, kind),
         onSheet: (name) => {
           card.sheet = name;
           schedulePersist();
@@ -6763,6 +6833,17 @@ export function createBoardPane(
                 : t("board.sheet.failed", { error: code }),
           truncated: (rows, cols) =>
             t("board.sheet.truncated", { rows: String(rows), cols: String(cols) }),
+          readOnly: t("board.sheet.readOnly"),
+          locked: t("board.sheet.arrayLocked"),
+          saved: t("editor.saved"),
+          saveError: (code) =>
+            code === "array"
+              ? t("board.sheet.arrayLocked")
+              : code === "table_header"
+                ? t("board.sheet.tableHeader")
+                : code.startsWith("unmappable:")
+                  ? t("board.sheet.unmappable", { char: code.slice("unmappable:".length) })
+                  : `${t("editor.saveFail")}: ${code}`,
         },
       }
     );
@@ -6779,7 +6860,8 @@ export function createBoardPane(
     onClick(".sheet-zoom-out", () => viewer.setZoom(viewer.getZoom() / 1.15));
     onClick(".sheet-zoom-in", () => viewer.setZoom(viewer.getZoom() * 1.15));
     onClick(".sheet-zoom-level", () => viewer.setZoom(1));
-    onClick(".board-card-refresh", () => void viewer.load());
+    onClick(".board-card-refresh", () => void viewer.reload());
+    onClick(".sheet-save", () => void viewer.save());
     // Click: talk about this file. Drag onto a Claude card: link + reference.
     onClick(".board-card-sheet-ai", () => handlers.onSheetAsk?.(card.id));
     const aiBtn = el.querySelector(".board-card-sheet-ai") as HTMLButtonElement;
@@ -9650,6 +9732,9 @@ export function createBoardPane(
     addPdf(input) {
       return openPdfCard(input);
     },
+    saveSheet(cardId) {
+      void sheetViewers.get(cardId)?.save();
+    },
     addSheet(input) {
       return openSheetCard(input);
     },
@@ -10599,6 +10684,13 @@ export function createBoardPane(
     removeCard(cardId) {
       const target = cards.find((c) => c.id === cardId);
       if (!target) return;
+      const sheet = sheetViewers.get(cardId);
+      if (sheet?.isDirty()) {
+        void sheet.confirmClose().then((ok) => {
+          if (ok) this.removeCard(cardId);
+        });
+        return;
+      }
       const removeIds = [
         cardId,
         ...(target.kind === "flow"

@@ -242,8 +242,8 @@ export type PdfCard = BoardCardBase & {
 };
 
 /**
- * Spreadsheet (xlsx / xls / csv) opened on the board, read-only. Only the path,
- * active sheet and zoom are persisted; the file is read again on restore.
+ * Spreadsheet (xlsx / xls / csv) opened on the board. Only the path, active
+ * sheet, zoom and column widths are persisted; the file is read again on restore.
  */
 export type SheetCard = BoardCardBase & {
   kind: "sheet";
@@ -251,6 +251,8 @@ export type SheetCard = BoardCardBase & {
   title: string;
   /** Sheet the user was looking at; omitted = the first one. */
   sheet?: string;
+  /** Column widths the user set, per sheet: column index → px. */
+  widths?: Record<string, Record<string, number>>;
   /** Zoom factor; omitted = 100%. */
   zoom?: number;
   /** Claude card this file was opened from (draws a soft link). */

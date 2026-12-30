@@ -2967,8 +2967,14 @@ board = createBoardPane(els.boardStage, {
     });
   },
   async readSheet(path) {
-    const res = await api.readSheet(path);
-    return "error" in res ? res : { data: res.data };
+    return api.readSheet(path);
+  },
+  writeSheet(req) {
+    return api.writeSheet(req);
+  },
+  onSheetDirty(names) {
+    sheetDirtyNames = names;
+    reportUnsaved();
   },
   onSheetOpenEditor(path) {
     void editorPane.openLocal(path).then((result) => {
@@ -5236,9 +5242,12 @@ function handleShortcut(payload: {
       }
       if (state.activeTabId) void closeTab(state.activeTabId);
       break;
-    case "save":
-      if (editorPane.isOpen()) void editorPane.saveActive();
+    case "save": {
+      const focus = board.getFocus();
+      if (focus?.kind === "sheet" && !editorPane.isFocused()) board.saveSheet(focus.cardId);
+      else if (editorPane.isOpen()) void editorPane.saveActive();
       break;
+    }
     case "find":
       if (editorPane.isFocused()) {
         editorPane.find();
@@ -7223,6 +7232,13 @@ function setBoardCollapsed(collapsed: boolean): void {
   requestAnimationFrame(() => refitTerminals());
 }
 
+/** Main asks before closing while either list is non-empty. */
+let editorDirtyNames: string[] = [];
+let sheetDirtyNames: string[] = [];
+function reportUnsaved(): void {
+  api.setEditorDirty([...editorDirtyNames, ...sheetDirtyNames]);
+}
+
 const editorPane = createEditorPane({
   root: document.getElementById("editor-pane")!,
   readLocal: (filePath, encoding) => api.readFile(filePath, encoding),
@@ -7231,7 +7247,10 @@ const editorPane = createEditorPane({
   readRemote: (tabId, filePath, encoding) => api.readTabFile(tabId, filePath, encoding),
   writeRemote: (tabId, filePath, content, writeOpts) =>
     api.writeTabFile(tabId, filePath, content, writeOpts),
-  onDirtyChange: (names) => api.setEditorDirty(names),
+  onDirtyChange: (names) => {
+    editorDirtyNames = names;
+    reportUnsaved();
+  },
   onResolveConflictAI: (filePath, payload) => gitChanges.resolveWithAI(filePath, payload),
   onVisibilityChange: setEditorVisible,
   onActivate: () => void revealActiveEditorFile(),

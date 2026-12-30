@@ -196,6 +196,7 @@ import {
   saveConflict,
 } from "./text-encoding";
 import { createUnsavedGuard } from "./unsaved-guard";
+import { saveSheet, sheetMeta, type SheetMeta, type SheetSaveRequest } from "./sheet-file";
 import type { EditorReadResult, EditorWriteOptions, EditorWriteResult } from "../src/shared/editor-file";
 import { searchFiles } from "./file-search";
 import { resolveIndentConfig } from "./editor-config";
@@ -2149,7 +2150,7 @@ const SHEET_MAX_BYTES = 20 * 1024 * 1024;
 
 async function readLocalSheet(
   filePath?: string
-): Promise<{ path: string; data: Uint8Array } | { error: string }> {
+): Promise<({ path: string; data: Uint8Array } & SheetMeta) | { error: string }> {
   const raw = (filePath || "").trim();
   if (!raw) return { error: "No path" };
   const target = path.resolve(raw);
@@ -2159,7 +2160,9 @@ async function readLocalSheet(
     if (!st.isFile()) return { error: "Not a file" };
     if (st.size > SHEET_MAX_BYTES) return { error: "too_large" };
     const buf = await readFile(target);
-    return { path: target, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
+    const meta = sheetMeta(target, buf);
+    if ("error" in meta) return meta;
+    return { path: target, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength), ...meta };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT") return { error: "not_found" };
@@ -3804,6 +3807,11 @@ function registerIpc(): void {
 
   ipcMain.handle("fs:read-sheet", async (_e, filePath?: string) => {
     return readLocalSheet(filePath);
+  });
+
+  ipcMain.handle("fs:write-sheet", async (e, req: SheetSaveRequest) => {
+    if (e.sender !== mainWindow?.webContents) return { error: "unavailable" };
+    return saveSheet({ ...req, path: path.resolve(String(req.path)) });
   });
 
   // 3D card: model bytes, versions, export (electron/model3d-*.ts).
