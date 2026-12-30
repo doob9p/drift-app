@@ -419,7 +419,7 @@ export function askFsChoice<T extends string>(opts: {
 
 /** A small menu (the file tree's context menu style) under or above `anchor`. */
 export function openFsMenu(
-  anchor: HTMLElement,
+  anchor: Pick<HTMLElement, "getBoundingClientRect">,
   items: Array<{ label: string; run: () => void }>
 ): void {
   const menu = ensureFsMenu();
