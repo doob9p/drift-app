@@ -5909,14 +5909,17 @@ export function createBoardPane(
     }
   }
 
-  /** Open a live web card for url, or focus the existing card for the same url. */
+  /**
+   * Open a live web card for url. Links and AI tools focus an existing card for
+   * the same url; `forceNew` (the add popover) always opens another one.
+   */
   function openWebCard(
     url: string,
-    opts?: { sourceCardId?: string }
+    opts?: { sourceCardId?: string; forceNew?: boolean }
   ): WebCard {
-    const existing = cards.find(
-      (c): c is WebCard => c.kind === "web" && c.url === url
-    );
+    const existing = opts?.forceNew
+      ? undefined
+      : cards.find((c): c is WebCard => c.kind === "web" && c.url === url);
     if (existing) {
       if (opts?.sourceCardId && !existing.sourceCardId) {
         existing.sourceCardId = opts.sourceCardId;
@@ -8858,7 +8861,7 @@ export function createBoardPane(
     const next = resolveWebAddress(addInput.value);
     if (!next) return;
     setAddOpen(false);
-    openWebCard(next);
+    openWebCard(next, { forceNew: true });
   });
   addInput.addEventListener("keydown", (e) => {
     e.stopPropagation();
