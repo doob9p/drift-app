@@ -17,8 +17,8 @@ export type ClaudePromptBody =
 export type ClaudePrompt = ClaudePromptBody & { id: string; cardId: string };
 
 export type ClaudePromptAnswer =
-  /** Chosen labels per question, in question order. */
-  | { kind: "question"; choices: string[][] }
+  /** Chosen labels per question, in question order; `typed` is the user's own answer. */
+  | { kind: "question"; choices: string[][]; typed?: string[] }
   | { kind: "permission"; allow: boolean };
 
 /** Longer requests are left to the terminal rather than cut short. */
@@ -89,10 +89,13 @@ export function claudePromptResponse(
     const answers: Record<string, string> = {};
     for (const [i, q] of body.questions.entries()) {
       const picked = answer.choices[i];
-      if (!Array.isArray(picked) || !picked.length) return null;
-      if (!q.multiSelect && picked.length > 1) return null;
+      if (!Array.isArray(picked)) return null;
       if (!picked.every((l) => q.options.some((o) => o.label === l))) return null;
-      answers[q.question] = picked.join(", ");
+      const typed: unknown = answer.typed?.[i];
+      const own = typeof typed === "string" ? typed.trim() : "";
+      const all = own ? [...picked, own] : picked;
+      if (!all.length || (!q.multiSelect && all.length > 1)) return null;
+      answers[q.question] = all.join(", ");
     }
     // updatedInput replaces the whole input, so the questions go back too.
     decision = { behavior: "allow", updatedInput: { ...(toolInput as Obj), answers } };

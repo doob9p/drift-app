@@ -14849,6 +14849,18 @@ button.git-session:hover {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+.claude-prompt-input {
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+.claude-prompt-input:focus { outline: none; border-color: #d97757; }
+.claude-prompt-input:disabled { opacity: 0.5; }
 .claude-prompt-desc {
   display: block;
   margin-top: 0.1rem;

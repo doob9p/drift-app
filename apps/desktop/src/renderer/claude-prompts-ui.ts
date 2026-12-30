@@ -32,7 +32,9 @@ export function createClaudePromptsUi(
   }
 
   function send(box: HTMLElement, id: string, value: ClaudePromptAnswer): void {
-    box.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    box
+      .querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input")
+      .forEach((el) => (el.disabled = true));
     answer(id, value);
   }
 
@@ -42,10 +44,13 @@ export function createClaudePromptsUi(
   ): void {
     const { questions, id } = prompt;
     const choices: string[][] = questions.map(() => []);
+    const typed: string[] = questions.map(() => "");
+    const value = (): ClaudePromptAnswer => ({ kind: "question", choices, typed });
+    const answered = () => choices.every((c, i) => c.length || typed[i]!.trim());
     // One plain question: a click is the answer.
     const instant = questions.length === 1 && !questions[0]!.multiSelect;
     const submit = button("claude-prompt-btn is-primary", t("claude.prompt.submit"), () =>
-      send(box, id, { kind: "question", choices })
+      send(box, id, value())
     );
     submit.disabled = true;
 
@@ -57,7 +62,17 @@ export function createClaudePromptsUi(
       list.className = "claude-prompt-options";
       list.setAttribute("role", "group");
       list.setAttribute("aria-label", q.question);
-      const buttons = q.options.map((o) => {
+      const own = document.createElement("input");
+      own.className = "claude-prompt-input";
+      own.placeholder = t("claude.prompt.other");
+      own.setAttribute("aria-label", t("claude.prompt.other"));
+      const showPressed = () => {
+        buttons.forEach((x, n) =>
+          x.setAttribute("aria-pressed", String(choices[i]!.includes(q.options[n]!.label)))
+        );
+        submit.disabled = !answered();
+      };
+      const buttons: HTMLButtonElement[] = q.options.map((o) => {
         const b = button("claude-prompt-option", o.label, () => {
           const on = choices[i]!.includes(o.label);
           if (q.multiSelect) {
@@ -66,12 +81,11 @@ export function createClaudePromptsUi(
               .filter((l) => (l === o.label ? !on : choices[i]!.includes(l)));
           } else {
             choices[i] = [o.label];
+            typed[i] = own.value = "";
           }
+          // A click picks the option, not the half-typed text.
           if (instant) return send(box, id, { kind: "question", choices });
-          buttons.forEach((x, n) =>
-            x.setAttribute("aria-pressed", String(choices[i]!.includes(q.options[n]!.label)))
-          );
-          submit.disabled = choices.some((c) => !c.length);
+          showPressed();
         });
         if (!instant) b.setAttribute("aria-pressed", "false");
         if (o.description) {
@@ -82,7 +96,20 @@ export function createClaudePromptsUi(
         }
         return b;
       });
-      list.append(...buttons);
+      own.addEventListener("input", () => {
+        typed[i] = own.value;
+        // One answer only: typing replaces the picked option.
+        if (!q.multiSelect && own.value.trim()) choices[i] = [];
+        if (!instant) showPressed();
+      });
+      own.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        // Enter also ends a Korean/Japanese composition.
+        if (e.key !== "Enter" || e.isComposing || !answered()) return;
+        e.preventDefault();
+        send(box, id, value());
+      });
+      list.append(...buttons, own);
       box.append(title, list);
     });
     if (!instant) {

@@ -70,6 +70,19 @@ describe("claudePromptResponse", () => {
       hookSpecificOutput: { decision: { updatedInput: { answers: { "Colour?": "Red, Blue" } } } },
     });
   });
+  it("takes the user's own words as the answer", () => {
+    expect(
+      claudePromptResponse(body, ask.tool_input, { kind: "question", choices: [[]], typed: [" 둘 다 "] })
+    ).toMatchObject({
+      hookSpecificOutput: { decision: { updatedInput: { answers: { "Colour?": "둘 다" } } } },
+    });
+    expect(
+      claudePromptResponse(body, ask.tool_input, { kind: "question", choices: [["Red"]], typed: ["둘 다"] })
+    ).toBeNull();
+    expect(
+      claudePromptResponse(body, ask.tool_input, { kind: "question", choices: [[]], typed: ["  "] })
+    ).toBeNull();
+  });
   it.each([[[]], [[[]]], [[["Green"]]], [[["Red", "Blue"]]]])("rejects choices %j", (choices) => {
     expect(claudePromptResponse(body, ask.tool_input, { kind: "question", choices })).toBeNull();
   });
