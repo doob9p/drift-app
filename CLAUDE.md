@@ -31,6 +31,7 @@ Drift — 보드 위에 터미널·SSH·Claude Code·PDF 카드를 펼치는 Ele
 npm install          # 의존성 설치 (postinstall에서 node-pty 재빌드)
 npm run typecheck    # 모든 워크스페이스 tsc --noEmit
 npm test             # @drift/desktop vitest run (test/**/*.test.ts)
+npm run test:coverage  # 커버리지 측정 (기준선 2026-12-30: 구문 19%, packages/core 98%. 임계값 없음)
 npm run build        # vite build → apps/desktop/dist(무시), dist-electron(추적)
 ./scripts/verify.sh  # typecheck → test → build (--fast: build 생략)
 ```
