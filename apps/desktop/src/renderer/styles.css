@@ -4889,15 +4889,41 @@ body.is-resizing-col {
   min-width: 0.25rem;
 }
 
-/* Next-step suggestions live in the chrome row's free space, so showing or
-   hiding them never resizes the terminal above. */
+/* Next-step suggestions hang just under the card, so showing or hiding them
+   never resizes the terminal and the names get the card's full width. */
 .claude-next {
-  flex: 1;
-  min-width: 0.25rem;
+  position: absolute;
+  top: 100%;
+  left: 10px;
+  right: 10px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.3rem;
-  overflow: hidden;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--line-strong);
+  border-top: 0;
+  border-radius: 0 0 12px 12px;
+  background: var(--panel-2);
+}
+
+.claude-next:empty,
+.board-card.is-minimized > .claude-next {
+  display: none;
+}
+
+/* The card clips its children; let the row out only while it has content. */
+.board-card.board-card-claude:has(> .claude-next:not(:empty)) {
+  overflow: visible;
+  contain: layout style;
+}
+
+/* Tiled cards sit edge to edge: nothing below to hang into. */
+.board-card.board-card-claude.is-tiled > .claude-next {
+  position: static;
+  flex: 0 0 auto;
+  border-width: 1px 0 0;
+  border-radius: 0;
 }
 
 .claude-next-pick {
@@ -15203,6 +15229,23 @@ button.git-session:hover {
   border-radius: 0 0 16px 16px;
   background: var(--panel-2);
 }
+/* The terminal takes its own Enter: the button belongs to the chat view. */
+.claude-send-btn { display: none; }
+.board-card-claude.is-chat .claude-send-btn {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #d97757;
+  color: #fff;
+  cursor: pointer;
+}
+.board-card-claude.is-chat .claude-send-btn:disabled { background: var(--line-strong); color: var(--text-3); cursor: default; }
 .claude-chat-input:focus,
 .claude-chat-input:focus-visible { border: 0; outline: none; box-shadow: none; }
 .claude-chat-stop,

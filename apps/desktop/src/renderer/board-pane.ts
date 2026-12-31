@@ -5083,17 +5083,19 @@ export function createBoardPane(
             <span class="mode-caret" aria-hidden="true">${icons.chevronDown(12)}</span>
           </button>
           ${card.agent === "gemini" ? `<button type="button" class="claude-chrome-chip gemini-slow is-hidden" data-gemini-slow aria-haspopup="menu" aria-expanded="false">${t("gemini.slow")}</button>` : ""}
-          <div class="claude-next" data-claude-next></div>
+          <span class="claude-chrome-spacer"></span>
           <span class="claude-usage" data-claude-usage role="button" aria-haspopup="dialog" aria-live="polite"></span>
           <button type="button" class="claude-chrome-chip claude-subagent-btn" data-claude-subagent title="${t("subagent.addTitle")}">${t("subagent.add")}</button>
           <button type="button" class="claude-chrome-chip claude-return-btn is-hidden" data-claude-return>${t("subagent.returnLabel")}</button>
           <input type="file" class="claude-file-input" data-claude-file-input multiple hidden />
           <button type="button" class="icon ghost claude-attach-btn" data-claude-attach data-i18n-title="claude.attach" title="${t("claude.attach")}" aria-label="${t("claude.attach")}">${icons.attach(15)}</button>
-          <button type="button" class="icon ghost claude-attach-btn board-card-handoff" data-claude-handoff draggable="true" data-i18n-title="board.handoff" title="${t("board.handoff")}" aria-label="${t("board.handoff")}">${icons.paperPlane(15)}</button>
+          <button type="button" class="icon ghost claude-attach-btn board-card-handoff" data-claude-handoff draggable="true" data-i18n-title="board.handoff" title="${t("board.handoff")}" aria-label="${t("board.handoff")}">${icons.forward(15)}</button>
+          <button type="button" class="claude-send-btn" data-claude-send data-i18n-title="chat.view.send" title="${t("chat.view.send")}" aria-label="${t("chat.view.send")}" disabled>${icons.arrowUp(15)}</button>
         </div>
         <div class="claude-drop-hint" data-claude-drop-hint data-i18n="claude.attach.dropHint" aria-hidden="true">${t("claude.attach.dropHint")}</div>
       </div>
       ${CARD_RESIZE_EDGES_HTML}
+      <div class="claude-next" data-claude-next></div>
     `;
     (el.querySelector(".board-card-title") as HTMLElement).textContent =
       card.title;
@@ -5309,7 +5311,7 @@ export function createBoardPane(
       // Chrome chips handle their own pointerdown (stopPropagation).
       if (
         (e.target as HTMLElement).closest(
-          "[data-claude-chrome], .board-card-more, [data-cwd-gather], [data-claude-conflict], [data-claude-usage], [data-claude-git]"
+          "[data-claude-chrome], [data-claude-next], .board-card-more, [data-cwd-gather], [data-claude-conflict], [data-claude-usage], [data-claude-git]"
         )
       ) {
         return;

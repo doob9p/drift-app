@@ -233,6 +233,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       saveImage: deps.saveImage,
       history: () => v.items.flatMap((i) => (i.kind === "user" && i.text ? [i.text] : [])),
       submit: () => void submit(id, input, notice),
+      changed: () => syncSend(id, input),
       interrupt: () => {
         if (deps.status(id) === "running") interrupt(id);
       },
@@ -240,6 +241,20 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       find: () => v.find?.open(),
     });
     input.value = loadDraft(id);
+    // The button sits in the card's footer, outside this panel.
+    const send = sendButton(id);
+    if (send) {
+      // Keeps the caret in the box.
+      send.onpointerdown = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      send.onclick = (e) => {
+        e.stopPropagation();
+        v.box?.send();
+      };
+    }
+    syncSend(id, input);
     list.addEventListener("click", (e) => follow(id, e));
     // A click that selects nothing is meant for the message box.
     list.addEventListener("click", (e) => {
@@ -255,6 +270,15 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     return v.el;
   }
 
+  const sendButton = (id: string) => cardEl(id)?.querySelector<HTMLButtonElement>("[data-claude-send]");
+
+  function syncSend(id: string, input: HTMLTextAreaElement): void {
+    const send = sendButton(id);
+    if (!send) return;
+    const empty = !input.value.trim() && !loadImages(id).length && !loadRefs(id).length;
+    send.disabled = empty || input.readOnly;
+  }
+
   function interrupt(id: string): void {
     deps.interrupt(id);
     // Not at the next poll: a second press would be a second Esc in the CLI.
@@ -268,6 +292,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     if (deps.runCommand(id, typed)) {
       input.value = "";
       saveDraft(id, "");
+      syncSend(id, input);
       return;
     }
     if (!deps.canType(id)) {
@@ -280,6 +305,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const text = (command ? [typed, ...refs] : [...refs, typed]).filter(Boolean).join(" ");
     input.value = "";
     saveDraft(id, "");
+    syncSend(id, input);
     // Slash commands may leave nothing in the transcript (/config, /model…).
     if (!command) v.pending.push({ text, images, seen: userCount(v.items, text) });
     draw(id);
@@ -649,6 +675,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const input = panel.querySelector<HTMLTextAreaElement>(".claude-chat-input")!;
     // A menu is up in the terminal: typed text + Enter would pick an option.
     input.readOnly = waiting;
+    syncSend(id, input);
     const agent = cardEl(id)?.dataset.agent;
     input.placeholder = !waiting
       ? t("chat.view.placeholder")
@@ -796,6 +823,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     if (raws.length) v.box?.attachRefs(raws);
     input.value += clean;
     saveDraft(id, input.value);
+    syncSend(id, input);
     input.focus();
   }
 

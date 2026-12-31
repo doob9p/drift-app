@@ -16,6 +16,8 @@ export type ComposeDeps = {
   preview: (path: string) => Promise<string | null>;
   history: (cardId: string) => string[];
   submit: () => void;
+  /** The text or the attachments may have changed. */
+  changed: () => void;
   interrupt: () => void;
   find: () => void;
   /** ⌥↑ / ⌥↓ */
@@ -51,6 +53,8 @@ export function wireCompose(
   attach: (tokens: string[]) => void;
   attachRefs: (raws: string[]) => void;
   take: () => { images: string[]; refs: string[] };
+  /** Same as Enter. */
+  send: () => void;
 } {
   type Choice = { value: string; label: string; detail: string };
   let choices: Choice[] = [];
@@ -95,6 +99,7 @@ export function wireCompose(
       ),
       ...images.map((token, i) => removable(thumbnail(token, deps.preview), () => images.splice(i, 1)))
     );
+    deps.changed();
   }
 
   const attach = (tokens: string[]) => {
@@ -142,6 +147,7 @@ export function wireCompose(
     input.setRangeText(`${c.value} `, range[0], range[1], "end");
     close();
     saveDraft(cardId, input.value);
+    deps.changed();
     input.focus();
   }
 
@@ -175,9 +181,16 @@ export function wireCompose(
     paint();
   }
 
+  const send = () => {
+    close();
+    recall = -1;
+    deps.submit();
+  };
+
   input.addEventListener("input", () => {
     recall = -1;
     saveDraft(cardId, input.value);
+    deps.changed();
     void suggest();
   });
   input.addEventListener("blur", close);
@@ -231,22 +244,23 @@ export function wireCompose(
       e.preventDefault();
       recall = Math.min(recall + 1, past.length - 1);
       input.value = past[past.length - 1 - recall]!;
+      deps.changed();
     } else if (e.key === "ArrowDown" && recall >= 0) {
       e.preventDefault();
       const past = deps.history(cardId);
       recall--;
       input.value = recall < 0 ? "" : past[past.length - 1 - recall]!;
+      deps.changed();
     } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      close();
-      recall = -1;
-      deps.submit();
+      send();
     } else if (e.key === "Escape") deps.interrupt();
   });
   input.setAttribute("aria-label", t("chat.view.placeholder"));
   return {
     attach,
     attachRefs,
+    send,
     take: () => {
       const taken = { images, refs };
       images = [];
