@@ -78,6 +78,9 @@ test("a paired phone sees a card, answers its approval and types into it", async
   const phone = await opening;
   await phone.locator(".row", { hasText: "원격 카드" }).click();
   await expect(phone.locator("h1")).toHaveText("원격 카드");
+  // The speaker is the agent's mascot, not the Drift logo.
+  await expect(phone.locator(".who .crew-ch svg").first()).toBeVisible();
+  await phone.screenshot({ path: "test-results/remote-phone-who.png" });
 
   // The window moves on by itself once the code is used.
   await expect(wizard.locator(".remote-check")).toBeVisible();
@@ -161,10 +164,27 @@ test("a paired phone sees a card, answers its approval and types into it", async
   await phone.getByRole("button", { name: /^(새 세션|New session)$/ }).click();
   await expect(phone.locator(".folders .row", { hasText: "proj" })).toBeVisible();
   await phone.screenshot({ path: "test-results/remote-phone-new.png" });
+  // iOS keyboard: the page keeps its size and only the app is fitted to what is
+  // visible (followKeyboard). The sheet has to stay above the keyboard too.
+  await phone.locator(".panel input[type=search]").evaluate((input: HTMLInputElement) => {
+    input.hidden = false; // too few folders here to show it by itself
+    input.focus();
+    document.getElementById("app")!.style.height = "420px";
+  });
+  await phone.screenshot({ path: "test-results/remote-phone-new-keyboard.png" });
+  const panel = (await phone.locator(".sheet-back .panel").boundingBox())!;
+  expect(panel.y + panel.height).toBeLessThanOrEqual(420);
+  await expect(phone.locator(".folders .row", { hasText: "proj" })).toBeInViewport({ ratio: 1 });
+  await phone.evaluate(() => (document.getElementById("app")!.style.height = ""));
   await phone.locator(".folders .row", { hasText: "proj" }).click();
   await expect(page.locator(".board-card-claude")).toHaveCount(cards + 1);
   await expect(phone.locator(".composer textarea")).toBeVisible();
   await expect(phone.locator("h1")).toHaveText(/proj/);
+  // The phone is told what the card's mascot wears on the Mac: the only card on
+  // the board wears nothing (""), which is not the same as not being told.
+  await expect
+    .poll(() => phone.evaluate(async () => (await (await fetch("/api/state")).json()).cards.map((c: { look?: string }) => c.look)))
+    .toContain("");
 
   // A second pairing by pasting the link, as a home-screen app has to.
   await phone.evaluate(() => fetch("/api/state"));

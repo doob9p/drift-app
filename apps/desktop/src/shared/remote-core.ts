@@ -12,6 +12,8 @@ export type RemoteCard = {
   folder: string;
   status: string;
   agent: string;
+  /** The accessory its mascot wears on the Mac. */
+  look?: string;
   /** The newest message, for the list. */
   last?: { text: string; at?: string };
 };

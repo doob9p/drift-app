@@ -473,6 +473,8 @@ const webAi = createWebAi({
 });
 
 let remote: RemoteControl | null = null;
+/** cardId → mascot accessory, as the renderer's crew strip dresses it. */
+let crewLooks: Record<string, string> = {};
 
 /** Phone access over Tailscale. Off until the user turns it on in Settings. */
 function createRemote(): RemoteControl {
@@ -480,7 +482,7 @@ function createRemote(): RemoteControl {
   return createRemoteControl({
     dataDir,
     staticDir: path.join(__dirname, "../dist/remote"),
-    sessions: () => [...claudeSessions.values()],
+    sessions: () => [...claudeSessions.values()].map((s) => ({ ...s, look: crewLooks[s.cardId] })),
     locale: () => appSettings.locale,
     folders: async () => {
       const open = [...claudeSessions.values()].map((s) => path.resolve(s.cwd));
@@ -3329,6 +3331,10 @@ function registerIpc(): void {
   );
 
   ipcMain.handle("remote:status", () => remote?.status());
+  ipcMain.handle("remote:set-looks", (_e, looks: Record<string, string>) => {
+    crewLooks = looks;
+    remote?.changed();
+  });
   ipcMain.handle("remote:set-enabled", (_e, enabled: unknown) => remote?.setEnabled(enabled === true));
   ipcMain.handle("remote:set-push", (_e, on: unknown) => remote?.setPush(on === true));
   ipcMain.handle("remote:pair", async () => {

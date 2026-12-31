@@ -40,6 +40,8 @@ export type RemoteSession = {
   sessionId: string;
   status: string;
   agent?: "codex" | "gemini";
+  /** The accessory the card's mascot wears. */
+  look?: string;
 };
 
 export type RemoteControlDeps = {
@@ -165,6 +167,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
         folder: path.basename(s.cwd),
         status: s.status,
         agent: s.agent ?? "claude",
+        look: s.look,
         last: previews.get(s.cardId)?.last,
       })),
     prompts: () => deps.prompts.list().filter((p) => sessionOf(p.cardId)),

@@ -1,4 +1,4 @@
-import { mascotSvg, type MascotAgent } from "../renderer/agent-mascot";
+import { MASCOT_VARIANTS, mascotSvg, type MascotAgent } from "../renderer/agent-mascot";
 import type { ChatSnapshot } from "../shared/claude-chat-core";
 import { call } from "./api";
 import { chatRows, type ChatRow, type ToolItem } from "./chat-rows";
@@ -23,10 +23,12 @@ export const shortTime = (at: string) => {
 const FACES: Record<string, string> = { running: "run", waiting: "wait", done: "done", error: "err", idle: "idle" };
 
 /** The app's mascot, with the face for `status`; "calm" (breathing) without one. */
-export const avatar = (agent: string, status?: string) => {
+export const avatar = (agent: string, status?: string, look?: string) => {
+  const who: MascotAgent = agent === "codex" || agent === "gemini" ? agent : "claude";
   const node = el("i", {
     className: "avatar crew-ch",
-    innerHTML: mascotSvg(agent === "codex" || agent === "gemini" ? (agent as MascotAgent) : "claude"),
+    // Only a name this build knows: the value goes into the markup.
+    innerHTML: mascotSvg(who, MASCOT_VARIANTS[who].find((a) => a === look) ?? ""),
   });
   node.dataset.s = (status && FACES[status]) || "calm";
   return node;
@@ -46,7 +48,7 @@ function toolLine(tool: ToolItem): HTMLElement {
 const agentName = (agent: string) => agent.charAt(0).toUpperCase() + agent.slice(1);
 
 /** Follows one card's conversation while it is on screen. */
-export function chatView(cardId: string, agent: string) {
+export function chatView(cardId: string, agent: string, look: () => string | undefined) {
   const list = el("div", { className: "scroll chat" });
   const toEnd = el("button", { type: "button", className: "to-end", textContent: "↓", ariaLabel: t("latest"), hidden: true });
   const node = el("div", { className: "chat-wrap" }, list, toEnd);
@@ -106,7 +108,7 @@ export function chatView(cardId: string, agent: string) {
       return el("div", { className: "row-mine" }, el("div", { className: "bubble msg user", textContent: row.text }));
     }
     const head = row.head
-      ? [el("div", { className: "who" }, el("img", { src: "/icon.png", alt: "" }), agentName(agent))]
+      ? [el("div", { className: "who" }, avatar(agent, undefined, look()), agentName(agent))]
       : [];
     if (row.type === "theirs") {
       const bubble = markdownInto(

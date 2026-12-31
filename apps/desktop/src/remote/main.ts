@@ -281,7 +281,7 @@ function showList(): void {
             return el(
               "button",
               { type: "button", className: "row", onclick: () => showCard(c.cardId) },
-              avatar(c.agent, status),
+              avatar(c.agent, status, c.look),
               el(
                 "span",
                 {},
@@ -495,7 +495,7 @@ function showCard(cardId: string): void {
     // The terminal is driven with keys, so they are out without asking.
     showKeys(name === "terminal");
     if (name === "chat") {
-      const view = chatView(cardId, agent);
+      const view = chatView(cardId, agent, () => state.cards.find((c) => c.cardId === cardId)?.look);
       chat = view;
       stopView = view.stop;
       body.replaceChildren(view.node);

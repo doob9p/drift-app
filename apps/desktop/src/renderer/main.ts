@@ -1712,6 +1712,7 @@ const stripCrew = mountCrew(els.stripCrew, {
   },
   label: (s) => `${s.title} · ${t(`crew.${s.status}`)}`,
   moreLabel: (n) => t("crew.more", { n: String(n) }),
+  onLooks: (accessories) => void window.cursorTerm.remote.setLooks(accessories),
 });
 
 function crewStateOf(status: string | undefined): CrewState {

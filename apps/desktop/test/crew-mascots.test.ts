@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assignLooks } from "../src/renderer/crew";
+import { accessoriesOf, assignLooks } from "../src/renderer/crew";
 import { MASCOT_VARIANTS, mascotSvg } from "../src/renderer/agent-mascot";
 
 describe("crew mascots", () => {
@@ -43,5 +43,12 @@ describe("crew mascots", () => {
     for (const st of ["run", "wait", "done", "err", "idle", "hi"]) expect(svg).toContain(`cr-s-${st}`);
     const id = (s: string) => /id="(am\d+)b"/.exec(s)?.[1];
     expect(id(mascotSvg("codex"))).not.toBe(id(mascotSvg("codex")));
+  });
+});
+
+describe("accessoriesOf", () => {
+  it("names what each card wears, for the phone", () => {
+    const looks = assignLooks([{ id: "a", agent: "claude" }, { id: "b", agent: "claude" }], {});
+    expect(accessoriesOf(looks)).toEqual({ a: "", b: "beanie" });
   });
 });

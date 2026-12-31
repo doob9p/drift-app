@@ -1119,6 +1119,8 @@ export type RemoteBridge = {
   testNotify: (deviceId: string) => Promise<boolean>;
   revoke: (deviceId: string) => Promise<RemoteStatus>;
   onStatus: (cb: (status: RemoteStatus) => void) => () => void;
+  /** cardId → the accessory its mascot wears on the Mac. */
+  setLooks: (accessories: Record<string, string>) => Promise<void>;
 };
 
 // 넘기기 (electron/handoff.ts 와 짝)
@@ -1717,6 +1719,7 @@ const api: DesktopApi = {
     pair: () => ipcRenderer.invoke("remote:pair"),
     revoke: (deviceId) => ipcRenderer.invoke("remote:revoke", deviceId),
     cancelPair: () => ipcRenderer.invoke("remote:cancel-pair"),
+    setLooks: (accessories) => ipcRenderer.invoke("remote:set-looks", accessories),
     setDeviceNotify: (deviceId, on) => ipcRenderer.invoke("remote:set-device-notify", deviceId, on),
     testNotify: (deviceId) => ipcRenderer.invoke("remote:test-notify", deviceId),
     onStatus: (cb) => {

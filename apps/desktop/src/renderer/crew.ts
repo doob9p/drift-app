@@ -70,6 +70,11 @@ export function assignLooks(
   return next;
 }
 
+/** What each card wears, for the phone to draw the same character. */
+export function accessoriesOf(looks: Record<string, Look>): Record<string, string> {
+  return Object.fromEntries(Object.entries(looks).map(([id, l]) => [id, MASCOT_VARIANTS[l.agent][l.variant] ?? ""]));
+}
+
 export function mountCrew(
   el: HTMLElement,
   opts: {
@@ -77,10 +82,13 @@ export function mountCrew(
     onSelect: (id: string) => void;
     label: (s: CrewSession) => string;
     moreLabel: (n: number) => string;
+    /** Called when a card's accessory changes. */
+    onLooks?: (accessories: Record<string, string>) => void;
   }
 ): { refresh: () => void } {
   const buttons = new Map<string, HTMLButtonElement>();
   const looksShown = new Map<string, string>();
+  let sent = "";
   const more = document.createElement("span");
   more.className = "crew-more";
   more.hidden = true;
@@ -96,6 +104,12 @@ export function mountCrew(
 
     const looks = assignLooks(eff);
     if (eff.length) saveLooks(looks);
+    const worn = accessoriesOf(looks);
+    const key = JSON.stringify(worn);
+    if (key !== sent) {
+      sent = key;
+      opts.onLooks?.(worn);
+    }
     const shown = eff.slice(0, MAX_SHOWN);
     const keep = new Set(shown.map((s) => s.id));
     for (const [id, btn] of buttons) {
