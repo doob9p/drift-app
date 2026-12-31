@@ -16,6 +16,8 @@ import { createRemoteAuth } from "./auth";
 import { browseHome, resolveInHome } from "./browse";
 import { tailscaleCert, type RemoteTls } from "./https";
 import { createRemotePush, type PushSender } from "./push";
+import { detectClaudePermissionMode } from "../../src/renderer/claude-mode-screen";
+import { cycleToMode } from "./mode";
 import { createRemoteDocs, type RemoteDocsDeps } from "./docs";
 import { createRemoteServer } from "./server";
 import { createTermMirror, type TermMirror } from "./mirror";
@@ -154,6 +156,13 @@ export function createRemoteControl(deps: RemoteControlDeps) {
     return mirror;
   }
 
+  /** Only Claude has these modes. */
+  const claudeSession = (cardId: string) => {
+    const session = sessionOf(cardId);
+    return session && !session.agent ? session : undefined;
+  };
+  const screenMode = async (tabId: string) => detectClaudePermissionMode(await mirrorFor(tabId).text());
+
   const server = createRemoteServer({
     auth,
     staticDir: deps.staticDir,
@@ -214,6 +223,32 @@ export function createRemoteControl(deps: RemoteControlDeps) {
         latest: () => sessionOf(cardId),
       });
       return sent ? { ok: true } : { error: "gone" };
+    },
+    mode: async (cardId) => {
+      const session = claudeSession(cardId);
+      const mode = session ? await screenMode(session.tabId) : null;
+      return mode === "other" ? null : mode;
+    },
+    setMode: async (cardId, mode) => {
+      const session = claudeSession(cardId);
+      if (!session) return { error: "no_card" };
+      // Shift+Tab on a permission prompt would answer it.
+      if (isAwaitingApproval(session)) return { error: AWAITING_APPROVAL_ERROR };
+      // A message being typed and these keys must not interleave.
+      if (typing.has(cardId)) return { error: "busy" };
+      typing.add(cardId);
+      try {
+        const now = await cycleToMode(mode, {
+          read: () => screenMode(session.tabId),
+          press: () => {
+            const latest = claudeSession(cardId);
+            return !!latest && !isAwaitingApproval(latest) && deps.write(latest.tabId, REMOTE_KEYS.shiftTab);
+          },
+        });
+        return now === mode ? { mode } : { error: "unchanged" };
+      } finally {
+        typing.delete(cardId);
+      }
     },
     key: (cardId, key) => {
       const session = sessionOf(cardId);

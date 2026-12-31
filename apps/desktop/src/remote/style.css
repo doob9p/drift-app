@@ -1096,3 +1096,35 @@ footer:has(textarea:focus) {
   color: #fff;
   font-size: 13px;
 }
+
+/* The title block opens the permission mode sheet, once the mode is known. */
+.title.tappable {
+  cursor: pointer;
+  min-height: 44px;
+  align-content: center;
+}
+.title .status {
+  display: inline-block;
+}
+.title .mode {
+  color: var(--accent);
+  font-size: 12px;
+}
+.modes .row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+.modes .row.on {
+  border-color: var(--brand);
+}
+.modes .row small {
+  color: var(--dim);
+}
+.modes {
+  padding-bottom: calc(14px + env(safe-area-inset-bottom));
+}

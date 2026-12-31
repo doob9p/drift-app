@@ -356,6 +356,16 @@ describe("remote server", () => {
     expect(dismissed).toEqual(["c1"]);
   });
 
+  it("reads the mode from the screen and never presses it past an approval prompt", async () => {
+    control.output("t1", "\u276f \r\n  \u23f5\u23f5 accept edits on (shift+tab to cycle)\r\n");
+    expect(await (await get("/api/mode?card=c1")).json()).toEqual({ mode: "acceptEdits" });
+    expect((await post("/api/mode", { card: "c1", mode: "bypassPermissions" })).status).toBe(400);
+    expect((await post("/api/mode", { card: "c1", mode: "acceptEdits" })).status).toBe(200);
+    sessions[0]!.status = "waiting";
+    expect((await post("/api/mode", { card: "c1", mode: "auto" })).status).toBe(409);
+    expect(writes).toEqual([]);
+  });
+
   it("pastes a prompt and presses Enter", async () => {
     expect((await post("/api/send", { card: "c1", text: "안녕\x1b[201~\n둘째" })).status).toBe(200);
     expect(writes).toEqual([["t1", "\x1b[200~안녕[201~\n둘째\x1b[201~\r"]]);

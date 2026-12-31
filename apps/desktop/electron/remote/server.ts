@@ -16,11 +16,13 @@ import {
   REMOTE_MAX_IMAGES,
   REMOTE_MAX_TEXT,
   isRemoteAgent,
+  isRemoteMode,
   isRemoteKey,
   type RemoteAgent,
   type RemoteCard,
   type RemoteFolder,
   type RemoteKey,
+  type RemoteMode,
   type RemoteListing,
   type RemoteScreen,
 } from "../../src/shared/remote-core";
@@ -73,6 +75,9 @@ export type RemoteServerDeps = {
   send: (cardId: string, text: string, images: Buffer[]) => Promise<{ ok: true } | { error: string }>;
   stop: (cardId: string) => boolean;
   key: (cardId: string, key: RemoteKey) => boolean;
+  /** null: not a Claude card, or the footer can't be read. */
+  mode: (cardId: string) => Promise<RemoteMode | null>;
+  setMode: (cardId: string, mode: RemoteMode) => Promise<{ mode: RemoteMode } | { error: string }>;
   screen: (cardId: string) => Promise<RemoteScreen | null>;
   onDevicesChanged: () => void;
   push: {
@@ -294,6 +299,11 @@ export function createRemoteServer(deps: RemoteServerDeps) {
         json(res, 200, { chat: await deps.chat(card, url.searchParams.get("rev") ?? "", pages) });
         return;
       }
+      if (url.pathname === "/api/mode") {
+        if (!hasCard(card)) json(res, 404, { error: "no_card" });
+        else json(res, 200, { mode: await deps.mode(card) });
+        return;
+      }
       if (url.pathname === "/api/push") {
         // Browsers only allow notifications on https.
         json(res, 200, { key: secure ? deps.push.publicKey() : null });
@@ -383,6 +393,15 @@ export function createRemoteServer(deps: RemoteServerDeps) {
       else {
         const made = await (typeof folder === "string" ? deps.create(folder, agent) : deps.createAt(rel as string, agent));
         json(res, "cardId" in made ? 200 : 409, made);
+      }
+      return;
+    }
+    if (url.pathname === "/api/mode") {
+      if (!hasCard(body.card)) json(res, 404, { error: "no_card" });
+      else if (!isRemoteMode(body.mode)) json(res, 400, { error: "bad_mode" });
+      else {
+        const set = await deps.setMode(body.card, body.mode);
+        json(res, "mode" in set ? 200 : 409, set);
       }
       return;
     }

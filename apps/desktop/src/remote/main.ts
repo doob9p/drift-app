@@ -12,6 +12,7 @@ import { call } from "./api";
 import { avatar, chatView, shortTime } from "./chat";
 import { docList, docView } from "./docs";
 import { el, icon } from "./dom";
+import { modeControl } from "./mode";
 import { newSessionSheet } from "./new-session";
 import { shrinkPhoto, type Photo } from "./photo";
 import { promptList } from "./prompts";
@@ -462,6 +463,8 @@ function showCard(cardId: string): void {
         onpointerdown: keepKeyboard,
         onclick: async () => {
           if ((await call("/api/key", { card: cardId, key })).status !== 200) fail(t("sendFailed"));
+          // The footer redraws a moment later.
+          else if (key === "shiftTab") window.setTimeout(() => void mode?.refresh(), 500);
         },
       })
     )
@@ -509,12 +512,18 @@ function showCard(cardId: string): void {
     connect();
   }
 
+  const heading = el("div", { className: "title" }, title, status);
+  // Codex and Gemini have no such modes.
+  const mode = agent === "claude" ? modeControl(cardId, heading, root, fail) : null;
+  if (mode) heading.append(mode.label);
+  let seenStatus = "";
+
   root.replaceChildren(
     el(
       "header",
       {},
       backButton(showList),
-      el("div", { className: "title" }, title, status),
+      heading,
       toggle
     ),
     banner,
@@ -533,12 +542,18 @@ function showCard(cardId: string): void {
     const current = waiting(card) ? "waiting" : card.status;
     status.textContent = `${card.agent.charAt(0).toUpperCase()}${card.agent.slice(1)} · ${statusLabel(current)}`;
     status.className = `status ${current}`;
+    // A turn starting or ending is when the mode may have moved (plan approved, changed on the Mac).
+    if (current !== seenStatus) {
+      seenStatus = current;
+      void mode?.refresh();
+    }
     chat?.busy(current === "running");
     running = current === "running";
     typed();
     prompts.update(state.prompts.filter((p) => p.cardId === cardId));
   };
   cleanup = () => {
+    mode?.close();
     stopView();
     term = null;
     window.clearTimeout(errorTimer);

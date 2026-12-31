@@ -24,6 +24,17 @@ export function createTermMirror(cols: number, rows: number) {
     resize(c: number, r: number): void {
       term.resize(c, r);
     },
+    /** The bottom screen as plain lines, after everything written so far. */
+    text(): Promise<string> {
+      return new Promise((resolve) => {
+        term.write("", () => {
+          const buf = term.buffer.active;
+          let out = "";
+          for (let i = 0; i < term.rows; i++) out += `${buf.getLine(buf.baseY + i)?.translateToString(true) ?? ""}\n`;
+          resolve(out);
+        });
+      });
+    },
     /** Includes everything written before this call and nothing after it. */
     snapshot(): Promise<RemoteScreen> {
       return new Promise((resolve) => {

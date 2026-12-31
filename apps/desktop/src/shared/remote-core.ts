@@ -25,6 +25,12 @@ export type RemoteAgent = (typeof REMOTE_AGENTS)[number];
 
 export const isRemoteAgent = (v: unknown): v is RemoteAgent => REMOTE_AGENTS.includes(v as RemoteAgent);
 
+/** Permission modes a phone may pick for a Claude card. Bypass is deliberately not one. */
+export const REMOTE_MODES = ["default", "acceptEdits", "plan", "auto"] as const;
+export type RemoteMode = (typeof REMOTE_MODES)[number];
+
+export const isRemoteMode = (v: unknown): v is RemoteMode => REMOTE_MODES.includes(v as RemoteMode);
+
 /**
  * A folder a phone may start a session in. It sends back `id`, never a path.
  * `parent`: the enclosing folder's name, to tell two "app" folders apart.
