@@ -7639,6 +7639,19 @@ const filesBrowser = createFilesBrowser({
     if (!filesServerTabId) return { error: "No SSH tab" };
     return api.deleteTabPath(filesServerTabId, targetPath);
   },
+  onLocalCreate: (target, kind) => api.createPath(target, kind),
+  onLocalPaste: (from, toDir, move) => api.pastePath(from, toDir, move),
+  onLocalReveal: (target) => api.revealPath(target),
+  onLocalOpenTerminal: async (cwd) => void (await openLocal({ cwd })),
+  onLocalFindInFolder: (dir) => gitChanges.showSearch(dir),
+  onServerCreate: async (target, kind) => {
+    if (!filesServerTabId) return { error: "No SSH tab" };
+    return api.createPath(target, kind, filesServerTabId);
+  },
+  onServerPaste: async (from, toDir, move) => {
+    if (!filesServerTabId) return { error: "No SSH tab" };
+    return api.pastePath(from, toDir, move, filesServerTabId);
+  },
   onTransferProgress: (cb) => api.onTransferProgress(cb),
 });
 

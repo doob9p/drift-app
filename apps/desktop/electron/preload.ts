@@ -726,6 +726,9 @@ export type DesktopApi = {
     toPath: string
   ) => Promise<{ ok?: true; error?: string }>;
   deletePath: (targetPath: string) => Promise<{ ok?: true; error?: string }>;
+  createPath: (path: string, kind: "file" | "dir", tabId?: string) => Promise<{ path?: string; error?: string }>;
+  pastePath: (from: string, toDir: string, move: boolean, tabId?: string) => Promise<{ path?: string; error?: string }>;
+  revealPath: (path: string) => Promise<void>;
   renameTabPath: (
     tabId: string,
     fromPath: string,
@@ -1531,6 +1534,9 @@ const api: DesktopApi = {
   renamePath: (fromPath, toPath) =>
     ipcRenderer.invoke("fs:rename", { fromPath, toPath }),
   deletePath: (targetPath) => ipcRenderer.invoke("fs:delete", { targetPath }),
+  createPath: (path, kind, tabId) => ipcRenderer.invoke("fs:create", { path, kind, tabId }),
+  pastePath: (from, toDir, move, tabId) => ipcRenderer.invoke("fs:paste", { from, toDir, move, tabId }),
+  revealPath: (path) => ipcRenderer.invoke("fs:reveal", path),
   renameTabPath: (tabId, fromPath, toPath) =>
     ipcRenderer.invoke("fs:rename-tab", { tabId, fromPath, toPath }),
   deleteTabPath: (tabId, targetPath) =>

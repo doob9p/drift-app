@@ -64,6 +64,8 @@ export function mountSearch(deps: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** Folder the results belong to. */
   let rootOf = "";
+  /** A folder picked in the tree; "" searches what the Files tab shows. */
+  let scope = "";
 
   function renderList(): void {
     if (opts.name) {
@@ -106,7 +108,7 @@ export function mountSearch(deps: {
 
   async function run(): Promise<void> {
     const query = input.value.trim();
-    const root = deps.getRoot();
+    const root = scope || deps.getRoot();
     if (!query || !root) {
       hits = [];
       paint("idle");
@@ -218,10 +220,22 @@ export function mountSearch(deps: {
     }
   });
 
+  function setScope(folder: string): void {
+    if (folder === scope) return;
+    scope = folder;
+    input.placeholder = folder ? t("search.inFolder", { name: baseName(folder) }) : t("search.placeholder");
+    seq++;
+    hits = [];
+    paint("idle");
+    if (input.value.trim()) schedule();
+  }
+
   return {
+    setScope,
     focus: (): void => input.focus(),
     /** A different folder opened: drop the old results. */
     reset: (): void => {
+      setScope("");
       seq++;
       hits = [];
       paint("idle");

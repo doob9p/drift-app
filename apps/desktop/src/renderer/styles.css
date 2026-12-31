@@ -1759,6 +1759,53 @@ body.is-resizing-col {
   gap: 0.08rem;
 }
 
+.fs-menu {
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+
+.fs-menu-sep {
+  height: 1px;
+  margin: 0.2rem 0.4rem;
+  background: var(--line-strong);
+}
+
+.fs-menu-key {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.fs-menu-item:has(.fs-menu-key) {
+  display: flex;
+  justify-content: space-between;
+  gap: 1.5rem;
+}
+
+.fs-menu-item:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.fs-row.cut {
+  opacity: 0.5;
+}
+
+.fs-row.fs-editing {
+  gap: 0.35rem;
+}
+
+.fs-edit-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: var(--text);
+  background: var(--term);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 0.1rem 0.35rem;
+  outline: none;
+}
+
 .fs-menu.hidden {
   display: none !important;
 }

@@ -572,11 +572,12 @@ export function mountGitChanges(deps: {
   }, 1200);
 
   /** Open the Search view (⌘⇧F). Needs a local folder on the Files tab. */
-  function showSearch(): void {
+  function showSearch(folder?: string): void {
     if (!deps.getRoot()) return;
     rootSeen = deps.getRoot();
     mode = "search";
     apply();
+    search.setScope(folder ?? "");
     search.focus();
   }
 

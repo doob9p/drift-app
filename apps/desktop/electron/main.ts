@@ -45,6 +45,7 @@ import {
   remoteExistingCommand,
   RENAME_TARGET_EXISTS,
 } from "./safe-fs";
+import { createLocal, pasteLocal, remoteCreateCommand, remotePasteCommand, TARGET_EXISTS } from "./file-ops";
 import { pipeline } from "node:stream/promises";
 import os from "node:os";
 import {
@@ -4306,6 +4307,51 @@ function registerIpc(): void {
       return { ok: true as const };
     }
   );
+
+  /** `tabId`: the SSH tab the path is on; without one it is on this computer. */
+  const fileOp = async (
+    tabId: string | undefined,
+    local: () => Promise<string>,
+    command: string
+  ): Promise<{ path: string } | { error: string }> => {
+    try {
+      const backend = tabId ? tabs.get(tabId)?.backend : undefined;
+      if (tabId && !backend) return { error: "No tab" };
+      if (!backend || backend.target.kind === "local") return { path: await local() };
+      const result = await backend.exec(command, { cwd: "~", timeoutMs: 60_000, shell: "plain" });
+      if (result.timedOut) return { error: "Timed out" };
+      if (result.exitCode === TARGET_EXISTS) return { error: "Already exists" };
+      if (result.exitCode !== 0) return { error: (result.stderr || result.stdout || "Failed").trim().slice(0, 400) };
+      return { path: result.stdout.trim() };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  };
+  const badPath = (p: unknown): boolean => typeof p !== "string" || !p.trim() || p.includes("\0");
+
+  ipcMain.handle("fs:create", async (_e, input: { tabId?: string; path: string; kind: "file" | "dir" }) => {
+    if (badPath(input.path)) return { error: "Invalid path" };
+    const kind = input.kind === "dir" ? "dir" : "file";
+    return fileOp(
+      input.tabId,
+      async () => (await createLocal(input.path, kind), input.path),
+      remoteCreateCommand(input.path, kind)
+    );
+  });
+
+  ipcMain.handle("fs:paste", async (_e, input: { tabId?: string; from: string; toDir: string; move: boolean }) => {
+    if (badPath(input.from) || badPath(input.toDir)) return { error: "Invalid path" };
+    const move = input.move === true;
+    return fileOp(
+      input.tabId,
+      () => pasteLocal(input.from, input.toDir, move),
+      remotePasteCommand(input.from, input.toDir, move)
+    );
+  });
+
+  ipcMain.handle("fs:reveal", async (_e, target: string) => {
+    if (!badPath(target)) shell.showItemInFolder(path.resolve(target));
+  });
 
   ipcMain.handle("meeting:list", async () => listMeetings());
 

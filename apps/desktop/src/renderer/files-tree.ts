@@ -3,6 +3,15 @@ import { fileIconSvg, folderIconSvg } from "./file-icons.js";
 import { t } from "./i18n.js";
 import { showToast } from "./toast.js";
 import { copyText } from "./clipboard.js";
+import {
+  fileMenu,
+  parseNewName,
+  relativeTo,
+  shortcutFor,
+  shortcutLabel,
+  validName,
+  type FileMenuId,
+} from "./files-menu.js";
 
 export type FsEntry = {
   name: string;
@@ -56,6 +65,11 @@ type PaneCallbacks = {
     toPath: string
   ) => Promise<ImportResult>;
   onDeletePath?: (targetPath: string) => Promise<ImportResult>;
+  onCreatePath?: (path: string, kind: "file" | "dir") => Promise<{ error?: string }>;
+  onPastePath?: (from: string, toDir: string, move: boolean) => Promise<{ path?: string; error?: string }>;
+  onRevealPath?: (path: string) => void | Promise<void>;
+  onOpenTerminal?: (dirPath: string) => void | Promise<void>;
+  onFindInFolder?: (dirPath: string) => void;
   /** 우클릭 메뉴에 덧붙일 항목 (예: .md → 수신함으로 보내기) */
   menuExtras?: (target: { path: string; kind: "file" | "dir" }) => Array<{ label: string; run: () => void }>;
   onTransferProgress?: (
@@ -219,6 +233,11 @@ let sharedDialog: HTMLElement | null = null;
 function hideFsMenu(): void {
   sharedMenu?.classList.add("hidden");
 }
+
+/** Cut or copied in a tree. A server path only pastes on the same terminal. */
+let fsClipboard: { scope: PaneScope; host: string; path: string; move: boolean } | null = null;
+
+const isMac = (): boolean => /mac/i.test(navigator.platform);
 
 function ensureFsMenu(): HTMLElement {
   if (sharedMenu?.isConnected) return sharedMenu;
@@ -546,6 +565,8 @@ function createPane(
   let metaLabel = "";
   let dragDepth = 0;
   let importing = false;
+  /** The row being typed into for a new item or a rename. The tree is not redrawn under it. */
+  let editor: { el: HTMLElement; close: () => void } | null = null;
 
   const busyKey = opts.importBusyKey ?? "files.dropping";
   const okKey = opts.importOkKey ?? "files.dropOk";
@@ -673,6 +694,7 @@ function createPane(
   }
 
   function forgetListing(): void {
+    cancelEdit();
     hostGen++;
     rootGen++;
     renderGen++;
@@ -731,6 +753,7 @@ function createPane(
     // Click/breadcrumb/up navigates into a folder — it is not a chevron
     // expand. Clear in-tree expands so going back to the parent does not
     // re-open the folder we left (that left "Empty" wedged between siblings).
+    cancelEdit();
     expanded.clear();
     expanded.add(next);
     rootPath = next;
@@ -1020,10 +1043,15 @@ function createPane(
     const child = childOf(holder, rootPath);
     if (child) await fill(child, rootPath, 0);
     if (gen !== renderGen) return; // a newer render swaps in instead
+    if (editor) return; // drawn again when the typing ends
+    const hadFocus = treeEl.contains(document.activeElement);
     const top = treeEl.scrollTop;
     treeEl.replaceChildren(...holder.childNodes);
     treeEl.scrollTop = top;
     if (activePath) selectRow(activePath);
+    markCut();
+    // The focused button was replaced: keep the shortcuts working.
+    if (hadFocus) focusActive();
   }
 
   function findRow(path: string): HTMLElement | null {
@@ -1049,6 +1077,10 @@ function createPane(
         break;
       }
     }
+  }
+
+  function focusActive(): void {
+    treeEl.querySelector<HTMLElement>(".fs-row.active .fs-name")?.focus({ preventScroll: true });
   }
 
   treeEl.addEventListener("click", (e) => {
@@ -1105,149 +1137,242 @@ function createPane(
     }
   });
 
-  treeEl.addEventListener("contextmenu", (e) => {
-    if (!enabled || importing) return;
-    const row = (e.target as HTMLElement).closest(
-      ".fs-row[data-path]"
-    ) as HTMLElement | null;
-    if (!row?.dataset.path) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const targetPath = row.dataset.path;
-    // The menu and its dialogs outlive a terminal switch; the path must not.
-    const menuGen = hostGen;
-    const kind = (row.dataset.kind as "file" | "dir") || "file";
-    const name = pathBasename(targetPath);
-    const menu = ensureFsMenu();
-    const items: Array<{
-      id: string;
-      label: string;
-      danger?: boolean;
-      disabled?: boolean;
-    }> = [];
-    if (kind === "dir") items.push({ id: "enter", label: t("files.goInto") });
-    if (kind === "file" && opts.onOpenFile) {
-      items.push({ id: "open", label: t("files.openEditor") });
-    }
-    if (opts.onDownloadPaths) {
-      items.push({ id: "download", label: t("files.download") });
-    }
-    if (opts.onRenamePath) {
-      items.push({ id: "rename", label: t("files.rename") });
-    }
-    items.push({ id: "copy", label: t("files.copyPath") });
-    const extras = opts.menuExtras?.({ path: targetPath, kind }) ?? [];
-    extras.forEach((x, i) => items.push({ id: `extra-${i}`, label: x.label }));
-    if (opts.onDeletePath) {
-      items.push({ id: "delete", label: t("files.delete"), danger: true });
-    }
-    if (!items.length) return;
-    menu.innerHTML = items
-      .map(
-        (it) =>
-          `<button type="button" class="fs-menu-item${it.danger ? " danger" : ""}" data-action="${it.id}" role="menuitem">${escapeHtml(it.label)}</button>`
-      )
-      .join("");
-    menu.classList.remove("hidden");
-    const pad = 8;
-    const rect = menu.getBoundingClientRect();
-    const w = rect.width || 160;
-    const h = rect.height || items.length * 32;
-    let left = e.clientX;
-    let top = e.clientY;
-    if (left + w > window.innerWidth - pad) left = window.innerWidth - w - pad;
-    if (top + h > window.innerHeight - pad) top = window.innerHeight - h - pad;
-    menu.style.left = `${Math.max(pad, left)}px`;
-    menu.style.top = `${Math.max(pad, top)}px`;
+  function cancelEdit(): void {
+    const current = editor;
+    editor = null;
+    current?.close();
+  }
 
-    menu.querySelectorAll<HTMLButtonElement>("[data-action]").forEach((btn) => {
-      btn.onclick = (ev) => {
-        ev.stopPropagation();
-        hideFsMenu();
-        if (menuGen !== hostGen) return;
-        const action = btn.dataset.action;
-        if (action?.startsWith("extra-")) {
-          extras[Number(action.slice(6))]?.run();
+  /**
+   * A text field in the tree. `row` is hidden behind it (rename), otherwise it
+   * opens at the top of `container` (new item). `commit` returns false to keep typing.
+   */
+  function editInTree(input: {
+    row?: HTMLElement;
+    container: HTMLElement;
+    depth: number;
+    kind: "file" | "dir";
+    value: string;
+    commit: (value: string) => boolean;
+  }): void {
+    cancelEdit();
+    const el = document.createElement("div");
+    el.className = "fs-row fs-editing";
+    el.style.paddingLeft = `${4 + input.depth * 12 + (input.kind === "file" ? 16 : 18)}px`;
+    el.innerHTML = `<span class="fs-ico">${input.kind === "dir" ? folderIconSvg("", false, 14) : fileIconSvg(input.value, 14)}</span><input class="fs-edit-input" type="text" autocomplete="off" spellcheck="false" />`;
+    const field = el.querySelector("input")!;
+    field.value = input.value;
+    field.setAttribute("aria-label", t(input.row ? "files.rename" : input.kind === "dir" ? "files.newFolder" : "files.newFile"));
+    if (input.row) {
+      input.row.before(el);
+      input.row.classList.add("hidden");
+    } else {
+      input.container.prepend(el);
+    }
+    const close = (): void => {
+      el.remove();
+      input.row?.classList.remove("hidden");
+    };
+    const current = { el, close };
+    editor = current;
+    const finish = (save: boolean, keep: boolean): void => {
+      if (editor !== current) return;
+      const value = field.value;
+      if (save && value.trim() && !input.commit(value)) {
+        showToast(t("files.renameInvalid"), "error");
+        if (keep) return;
+      }
+      if (editor === current) cancelEdit();
+      void render();
+    };
+    field.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      // Enter while composing Korean only finishes the syllable.
+      if (e.isComposing) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        finish(true, true);
+        focusActive();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        finish(false, false);
+        focusActive();
+      }
+    });
+    field.addEventListener("blur", () => {
+      // Switching windows blurs too; the field is still the focused one then.
+      window.setTimeout(() => {
+        if (document.activeElement !== field) finish(true, false);
+      }, 0);
+    });
+    el.addEventListener("click", (e) => e.stopPropagation());
+    el.addEventListener("contextmenu", (e) => e.stopPropagation());
+    field.focus();
+    const dot = input.value.lastIndexOf(".");
+    field.setSelectionRange(0, dot > 0 && input.kind === "file" ? dot : input.value.length);
+    scrollRowIntoTree(el);
+  }
+
+  async function reloadAt(target?: string): Promise<void> {
+    cache.clear();
+    errors.clear();
+    await render(target);
+    if (!target) return;
+    selectRow(target);
+    const row = findRow(target);
+    if (row) scrollRowIntoTree(row);
+  }
+
+  /** `dir` and every folder between it and the root, opened. */
+  function expandTo(dir: string): void {
+    let cur = dir;
+    while (cur && !samePath(cur, rootPath) && cur.startsWith(rootPath.replace(/\/+$/, ""))) {
+      expanded.add(cur);
+      cur = pathDirname(cur);
+    }
+    expanded.add(rootPath);
+  }
+
+  async function startCreate(dir: string, kind: "file" | "dir"): Promise<void> {
+    if (!opts.onCreatePath) return;
+    cancelEdit();
+    const gen = hostGen;
+    expandTo(dir);
+    await render();
+    if (gen !== hostGen) return;
+    const atRoot = samePath(dir, rootPath);
+    const row = atRoot ? null : findRow(dir);
+    const container = atRoot
+      ? treeEl.querySelector<HTMLElement>(":scope > .fs-children")
+      : (row?.nextElementSibling as HTMLElement | null);
+    if (!container) return;
+    let depth = 0;
+    for (let el = row?.parentElement; el && el !== treeEl; el = el.parentElement) depth++;
+    editInTree({
+      container,
+      depth,
+      kind,
+      value: "",
+      commit: (value) => {
+        const next = parseNewName(value, kind);
+        if (!next) return false;
+        const target = pathJoin(dir, next.rel);
+        void opts.onCreatePath!(target, next.kind).then(async (res) => {
+          if (res.error) {
+            showToast(t("files.createFail"), "error", { detail: res.error });
+            return;
+          }
+          if (gen !== hostGen) return;
+          expandTo(next.kind === "dir" ? target : pathDirname(target));
+          await reloadAt(target);
+          if (next.kind === "file" && opts.onOpenFile) await opts.onOpenFile(target);
+        });
+        return true;
+      },
+    });
+  }
+
+  function startRename(row: HTMLElement): void {
+    const from = row.dataset.path;
+    if (!from || !opts.onRenamePath) return;
+    const kind = row.dataset.kind === "dir" ? "dir" : "file";
+    const name = pathBasename(from);
+    const gen = hostGen;
+    let depth = -1;
+    for (let el = row.parentElement; el && el !== treeEl; el = el.parentElement) depth++;
+    editInTree({
+      row,
+      container: row.parentElement!,
+      depth,
+      kind,
+      value: name,
+      commit: (value) => {
+        const next = validName(value);
+        if (!next) return false;
+        if (next === name) return true;
+        const to = pathJoin(pathDirname(from), next);
+        void opts.onRenamePath!(from, to).then(async (res) => {
+          if (res && "error" in res && res.error) {
+            showToast(t("files.renameFail"), "error", { detail: res.error });
+            return;
+          }
+          if (gen !== hostGen) return;
+          if (expanded.delete(from)) expanded.add(to);
+          await reloadAt(to);
+        });
+        return true;
+      },
+    });
+  }
+
+  function confirmDelete(target: string, kind: "file" | "dir"): void {
+    if (!opts.onDeletePath) return;
+    const gen = hostGen;
+    void askFsConfirm({
+      title: t("files.delete"),
+      body: t("files.deleteConfirm", {
+        name: pathBasename(target),
+        kind: kind === "dir" ? t("files.kindDir") : t("files.kindFile"),
+      }),
+      okLabel: t("files.delete"),
+      cancelLabel: t("files.dialogCancel"),
+      danger: true,
+    }).then((ok) => {
+      if (!ok || gen !== hostGen) return;
+      void opts.onDeletePath!(target).then(async (res) => {
+        if (res && "error" in res && res.error) {
+          showToast(t("files.deleteFail"), "error", { detail: res.error });
           return;
         }
-        if (action === "enter") {
-          goToDir(targetPath);
-          return;
-        }
-        if (action === "open" && opts.onOpenFile) {
-          void opts.onOpenFile(targetPath);
-          return;
-        }
-        if (action === "copy") {
-          void copyText(targetPath).then((ok) => {
-            if (ok) showToast(t("files.pathCopied"), "ok");
-            else showToast(t("files.pathCopyFail"), "error");
-          });
-          return;
-        }
-        if (action === "rename" && opts.onRenamePath) {
-          void askFsText({
-            title: t("files.rename"),
-            initial: name,
-            okLabel: t("files.rename"),
-            cancelLabel: t("files.dialogCancel"),
-          }).then((next) => {
-            if (next == null || menuGen !== hostGen) return;
-            const trimmed = next.trim();
-            if (!trimmed || trimmed === name) return;
-            if (trimmed.includes("/") || trimmed.includes("\\")) {
-              showToast(t("files.renameInvalid"), "error");
-              return;
-            }
-            const toPath = pathJoin(pathDirname(targetPath), trimmed);
-            void opts.onRenamePath!(targetPath, toPath).then(async (res) => {
-              if (res && "error" in res && res.error) {
-                showToast(t("files.renameFail"), "error", {
-                  detail: res.error,
-                });
-                return;
-              }
-              showToast(t("files.renameOk"), "ok");
-              cache.clear();
-              errors.clear();
-              await render(toPath);
-            });
-          });
-          return;
-        }
-        if (action === "delete" && opts.onDeletePath) {
-          void askFsConfirm({
-            title: t("files.delete"),
-            body: t("files.deleteConfirm", {
-              name,
-              kind: kind === "dir" ? t("files.kindDir") : t("files.kindFile"),
-            }),
-            okLabel: t("files.delete"),
-            cancelLabel: t("files.dialogCancel"),
-            danger: true,
-          }).then((ok) => {
-            if (!ok || menuGen !== hostGen) return;
-            void opts.onDeletePath!(targetPath).then(async (res) => {
-              if (res && "error" in res && res.error) {
-                showToast(t("files.deleteFail"), "error", {
-                  detail: res.error,
-                });
-                return;
-              }
-              showToast(t("files.deleteOk"), "ok");
-              cache.clear();
-              errors.clear();
-              await render();
-            });
-          });
-          return;
-        }
-        if (action === "download" && opts.onDownloadPaths) {
-          void (async () => {
+        showToast(t("files.deleteOk"), "ok");
+        await reloadAt();
+      });
+    });
+  }
+
+  function clipboardHere(): typeof fsClipboard {
+    const clip = fsClipboard;
+    if (!clip || clip.scope !== scope) return null;
+    return scope === "local" || clip.host === sessionKey ? clip : null;
+  }
+
+  function markCut(): void {
+    const cut = clipboardHere();
+    treeEl.querySelectorAll<HTMLElement>(".fs-row[data-path]").forEach((row) => {
+      row.classList.toggle("cut", !!cut?.move && row.dataset.path === cut.path);
+    });
+  }
+
+  function paste(dir: string): void {
+    const clip = clipboardHere();
+    if (!clip || !opts.onPastePath) return;
+    const gen = hostGen;
+    void opts.onPastePath(clip.path, dir, clip.move).then(async (res) => {
+      if (res.error) {
+        showToast(t("files.pasteFail"), "error", { detail: res.error });
+        return;
+      }
+      if (clip.move && fsClipboard === clip) fsClipboard = null;
+      if (gen !== hostGen) return;
+      expandTo(dir);
+      await reloadAt(res.path);
+    });
+  }
+
+  function copyWithToast(text: string): void {
+    void copyText(text).then((ok) => {
+      if (ok) showToast(t("files.pathCopied"), "ok");
+      else showToast(t("files.pathCopyFail"), "error");
+    });
+  }
+
+  function download(targetPath: string): void {
+    const gen = hostGen;
+    void (async () => {
             const dest = opts.pickDownloadDir
               ? await opts.pickDownloadDir()
               : null;
-            if (!dest || menuGen !== hostGen) return;
+            if (!dest || gen !== hostGen) return;
             const transferId = newTransferId();
             importing = true;
             showTransferProgress({
@@ -1297,10 +1422,122 @@ function createPane(
               stopProgress?.();
               importing = false;
             }
-          })();
-        }
+    })();
+  }
+
+  /** `row` null: the folder `dir` itself (empty area). */
+  function runAction(action: FileMenuId, row: HTMLElement | null, dir: string): void {
+    const target = row?.dataset.path ?? dir;
+    const kind = row?.dataset.kind === "file" ? "file" : "dir";
+    // New and pasted items go into a folder, or next to a file.
+    const into = kind === "file" ? pathDirname(target) : target;
+    switch (action) {
+      case "enter": return goToDir(target);
+      case "open": return void opts.onOpenFile?.(target);
+      case "newFile": return void startCreate(into, "file");
+      case "newFolder": return void startCreate(into, "dir");
+      case "reveal": return void opts.onRevealPath?.(target);
+      case "terminal": return void opts.onOpenTerminal?.(into);
+      case "find": return opts.onFindInFolder?.(into);
+      case "download": return download(target);
+      case "cut":
+      case "copy":
+        if (!row || !opts.onPastePath) return;
+        fsClipboard = { scope, host: sessionKey, path: target, move: action === "cut" };
+        return markCut();
+      case "paste": return paste(into);
+      case "copyPath": return copyWithToast(target);
+      case "copyRelative": return copyWithToast(relativeTo(rootPath, target));
+      case "rename": return row ? startRename(row) : undefined;
+      case "delete": return row ? confirmDelete(target, kind) : undefined;
+    }
+  }
+
+  const MENU_LABELS: Record<string, string> = {
+    enter: "files.goInto",
+    open: "files.openEditor",
+    newFile: "files.newFile",
+    newFolder: "files.newFolder",
+    reveal: isMac() ? "files.revealMac" : "files.reveal",
+    terminal: "files.openTerminal",
+    find: "files.findInFolder",
+    download: "files.download",
+    cut: "files.cut",
+    copy: "files.copy",
+    paste: "files.paste",
+    copyPath: "files.copyPath",
+    copyRelative: "files.copyRelative",
+    rename: "files.rename",
+    delete: "files.delete",
+  };
+
+  const menuArea = bodyEl ?? treeEl;
+  menuArea.addEventListener("contextmenu", (e) => {
+    if (!enabled || importing || !rootPath || treeEl.classList.contains("hidden")) return;
+    const at = e.target as HTMLElement;
+    const row = at.closest<HTMLElement>(".fs-row[data-path]");
+    // Below the rows of an open folder still means that folder.
+    const dir = at.closest<HTMLElement>(".fs-children")?.dataset.parent ?? rootPath;
+    e.preventDefault();
+    e.stopPropagation();
+    cancelEdit();
+    if (row?.dataset.path) selectRow(row.dataset.path);
+    // The menu and its dialogs outlive a terminal switch; the path must not.
+    const menuGen = hostGen;
+    const kind = !row ? "root" : row.dataset.kind === "dir" ? "dir" : "file";
+    const extras = row ? (opts.menuExtras?.({ path: row.dataset.path!, kind: kind as "file" | "dir" }) ?? []) : [];
+    const entries = fileMenu({
+      kind,
+      can: {
+        open: !!opts.onOpenFile,
+        create: !!opts.onCreatePath,
+        reveal: !!opts.onRevealPath,
+        terminal: !!opts.onOpenTerminal,
+        find: !!opts.onFindInFolder,
+        download: !!opts.onDownloadPaths,
+        paste: !!opts.onPastePath,
+        rename: !!opts.onRenamePath,
+        delete: !!opts.onDeletePath,
+      },
+      hasClipboard: !!clipboardHere(),
+      extras: extras.map((x) => x.label),
+    });
+    const menu = ensureFsMenu();
+    menu.innerHTML = entries
+      .map((it) => {
+        if (it === "-") return `<div class="fs-menu-sep" role="separator"></div>`;
+        const label = it.label ?? t(MENU_LABELS[it.id] as Parameters<typeof t>[0]);
+        const key = shortcutLabel(it.id, isMac());
+        return `<button type="button" class="fs-menu-item${it.danger ? " danger" : ""}" data-action="${it.id}" role="menuitem"${it.disabled ? " disabled" : ""}><span>${escapeHtml(label)}</span>${key ? `<span class="fs-menu-key">${escapeHtml(key)}</span>` : ""}</button>`;
+      })
+      .join("");
+    menu.classList.remove("hidden");
+    const pad = 8;
+    const { width: w, height: h } = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(pad, Math.min(e.clientX, window.innerWidth - w - pad))}px`;
+    menu.style.top = `${Math.max(pad, Math.min(e.clientY, window.innerHeight - h - pad))}px`;
+
+    menu.querySelectorAll<HTMLButtonElement>("[data-action]").forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        hideFsMenu();
+        if (menuGen !== hostGen) return;
+        const action = btn.dataset.action as FileMenuId;
+        if (action.startsWith("extra-")) extras[Number(action.slice(6))]?.run();
+        else runAction(action, row, dir);
       };
     });
+  });
+
+  treeEl.addEventListener("keydown", (e) => {
+    if (!enabled || importing || editor) return;
+    const action = shortcutFor(e, isMac());
+    if (!action) return;
+    const row = treeEl.querySelector<HTMLElement>(".fs-row.active");
+    if (!row && action !== "paste") return;
+    e.preventDefault();
+    e.stopPropagation();
+    runAction(action, row, rootPath);
   });
 
   showHiddenBtn?.addEventListener("click", () => {
@@ -1323,6 +1560,7 @@ function createPane(
     .querySelector("[data-collapse-all]")
     ?.addEventListener("click", () => {
       if (!rootPath || !enabled) return;
+      cancelEdit();
       expanded.clear();
       expanded.add(rootPath);
       void render();
@@ -1513,6 +1751,7 @@ function createPane(
         return;
       }
       let pathChanged = !rootPath || !samePath(rootPath, next);
+      if (pathChanged) cancelEdit();
       if (pathChanged && restoreRoot && expanded.size > 0 && samePath(restoreRoot, next)) {
         pathChanged = false;
       }
@@ -1661,6 +1900,13 @@ export function createFilesBrowser(opts: {
     toPath: string
   ) => Promise<ImportResult>;
   onLocalDelete?: (targetPath: string) => Promise<ImportResult>;
+  onLocalCreate?: PaneCallbacks["onCreatePath"];
+  onLocalPaste?: PaneCallbacks["onPastePath"];
+  onLocalReveal?: PaneCallbacks["onRevealPath"];
+  onLocalOpenTerminal?: PaneCallbacks["onOpenTerminal"];
+  onLocalFindInFolder?: PaneCallbacks["onFindInFolder"];
+  onServerCreate?: PaneCallbacks["onCreatePath"];
+  onServerPaste?: PaneCallbacks["onPastePath"];
   localMenuExtras?: PaneCallbacks["menuExtras"];
   onServerRename?: (
     fromPath: string,
@@ -1708,6 +1954,11 @@ export function createFilesBrowser(opts: {
     onImportFiles: opts.onLocalImport,
     onRenamePath: opts.onLocalRename,
     onDeletePath: opts.onLocalDelete,
+    onCreatePath: opts.onLocalCreate,
+    onPastePath: opts.onLocalPaste,
+    onRevealPath: opts.onLocalReveal,
+    onOpenTerminal: opts.onLocalOpenTerminal,
+    onFindInFolder: opts.onLocalFindInFolder,
     menuExtras: opts.localMenuExtras,
     onTransferProgress: opts.onTransferProgress,
     importBusyKey: "files.dropping",
@@ -1725,6 +1976,8 @@ export function createFilesBrowser(opts: {
     onDownloadPaths: opts.onServerDownload,
     onRenamePath: opts.onServerRename,
     onDeletePath: opts.onServerDelete,
+    onCreatePath: opts.onServerCreate,
+    onPastePath: opts.onServerPaste,
     onTransferProgress: opts.onTransferProgress,
     importBusyKey: "files.uploading",
     importOkKey: "files.uploadOk",
