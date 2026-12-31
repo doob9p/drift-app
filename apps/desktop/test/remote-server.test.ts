@@ -366,6 +366,17 @@ describe("remote server", () => {
     expect(writes).toEqual([]);
   });
 
+  it("shows review data for agent cards only and pictures of local pages only", async () => {
+    for (const route of ["/api/changes?card=other", "/api/diff?card=t1&path=a", "/api/file?card=other&path=a"]) {
+      expect((await get(route)).status).toBe(404);
+    }
+    expect((await get("/api/changes?card=c1", { Cookie: "" })).status).toBe(401);
+    expect((await post("/api/preview", { url: "https://example.com" })).status).toBe(409);
+    expect(await (await get("/api/usage")).json()).toEqual({ windows: [], alert: false });
+    await post("/api/usage", { alert: true });
+    expect(await (await get("/api/usage")).json()).toMatchObject({ alert: true });
+  });
+
   it("pastes a prompt and presses Enter", async () => {
     expect((await post("/api/send", { card: "c1", text: "안녕\x1b[201~\n둘째" })).status).toBe(200);
     expect(writes).toEqual([["t1", "\x1b[200~안녕[201~\n둘째\x1b[201~\r"]]);

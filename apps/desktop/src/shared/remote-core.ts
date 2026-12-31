@@ -31,6 +31,14 @@ export type RemoteMode = (typeof REMOTE_MODES)[number];
 
 export const isRemoteMode = (v: unknown): v is RemoteMode => REMOTE_MODES.includes(v as RemoteMode);
 
+export type RemoteChange = { path: string; status: string; add: number; del: number };
+export type RemoteChanges = { repo: false } | { repo: true; branch: string | null; files: RemoteChange[] };
+export type RemoteDiff = { diff: string; truncated: boolean };
+/** `path` is relative to the project. */
+export type RemoteFile = { path: string; text: string };
+export type RemoteUsageWindow = { agent: "claude" | "codex"; minutes: number; usedPercent: number; resetsAt?: number };
+export type RemoteUsage = { windows: RemoteUsageWindow[]; alert: boolean };
+
 /**
  * A folder a phone may start a session in. It sends back `id`, never a path.
  * `parent`: the enclosing folder's name, to tell two "app" folders apart.

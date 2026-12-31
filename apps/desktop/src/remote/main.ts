@@ -16,6 +16,7 @@ import { modeControl } from "./mode";
 import { newSessionSheet } from "./new-session";
 import { shrinkPhoto, type Photo } from "./photo";
 import { promptList } from "./prompts";
+import { openReview, type ReviewStart } from "./review";
 import { notificationPrompt, settingsView } from "./settings";
 import { statusLabel, t, type StringKey } from "./strings";
 import { terminalView } from "./terminal";
@@ -489,6 +490,31 @@ function showCard(cardId: string): void {
     ariaLabel: t("terminal"),
     onclick: () => select(tab === "chat" ? "terminal" : "chat"),
   }, icon("M4 6l6 6-6 6M13 18h7"));
+  let closeReview: () => void = () => {};
+  function review(start: ReviewStart): void {
+    (document.activeElement as HTMLElement | null)?.blur();
+    closeReview();
+    closeReview = openReview(root, cardId, start, {
+      say: (text) => {
+        select("chat");
+        input.value = input.value ? `${input.value.trimEnd()} ${text}` : text;
+        typed();
+        input.focus();
+      },
+      attach: (photo) => {
+        select("chat");
+        if (photos.length >= REMOTE_MAX_IMAGES) return fail(t("tooManyPhotos"));
+        photos.push(photo);
+        showPhotos();
+        input.focus();
+      },
+    });
+  }
+  const reviewButton = el(
+    "button",
+    { type: "button", className: "icon toggle", ariaLabel: t("review"), onclick: () => review({ view: "changes" }) },
+    icon("M9 11l3 3 8-8M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9")
+  );
   function select(name: "chat" | "terminal"): void {
     tab = name;
     stopView();
@@ -498,7 +524,12 @@ function showCard(cardId: string): void {
     // The terminal is driven with keys, so they are out without asking.
     showKeys(name === "terminal");
     if (name === "chat") {
-      const view = chatView(cardId, agent, () => state.cards.find((c) => c.cardId === cardId)?.look);
+      const view = chatView(
+        cardId,
+        agent,
+        () => state.cards.find((c) => c.cardId === cardId)?.look,
+        (path, line) => review({ view: "file", path, line })
+      );
       chat = view;
       stopView = view.stop;
       body.replaceChildren(view.node);
@@ -524,6 +555,7 @@ function showCard(cardId: string): void {
       {},
       backButton(showList),
       heading,
+      reviewButton,
       toggle
     ),
     banner,
@@ -554,6 +586,7 @@ function showCard(cardId: string): void {
   };
   cleanup = () => {
     mode?.close();
+    closeReview();
     stopView();
     term = null;
     window.clearTimeout(errorTimer);

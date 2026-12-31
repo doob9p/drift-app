@@ -23,6 +23,10 @@ import {
   type RemoteFolder,
   type RemoteKey,
   type RemoteMode,
+  type RemoteChanges,
+  type RemoteDiff,
+  type RemoteFile,
+  type RemoteUsage,
   type RemoteListing,
   type RemoteScreen,
 } from "../../src/shared/remote-core";
@@ -78,6 +82,13 @@ export type RemoteServerDeps = {
   /** null: not a Claude card, or the footer can't be read. */
   mode: (cardId: string) => Promise<RemoteMode | null>;
   setMode: (cardId: string, mode: RemoteMode) => Promise<{ mode: RemoteMode } | { error: string }>;
+  changes: (cardId: string) => Promise<RemoteChanges | null>;
+  diff: (cardId: string, file: string) => Promise<RemoteDiff | { error: string }>;
+  file: (cardId: string, ref: string) => Promise<RemoteFile | { error: string }>;
+  /** A picture of a page this Mac serves to itself, as base64 JPEG. */
+  preview: (url: string) => Promise<{ image: string } | { error: string }>;
+  usage: () => Promise<RemoteUsage>;
+  setUsageAlert: (on: boolean) => void;
   screen: (cardId: string) => Promise<RemoteScreen | null>;
   onDevicesChanged: () => void;
   push: {
@@ -299,6 +310,25 @@ export function createRemoteServer(deps: RemoteServerDeps) {
         json(res, 200, { chat: await deps.chat(card, url.searchParams.get("rev") ?? "", pages) });
         return;
       }
+      if (url.pathname === "/api/changes" || url.pathname === "/api/diff" || url.pathname === "/api/file") {
+        if (!hasCard(card)) {
+          json(res, 404, { error: "no_card" });
+          return;
+        }
+        const target = url.searchParams.get("path") ?? "";
+        const found =
+          url.pathname === "/api/changes"
+            ? await deps.changes(card)
+            : url.pathname === "/api/diff"
+              ? await deps.diff(card, target)
+              : await deps.file(card, target);
+        json(res, found && !("error" in found) ? 200 : 404, found ?? { error: "no_card" });
+        return;
+      }
+      if (url.pathname === "/api/usage") {
+        json(res, 200, await deps.usage());
+        return;
+      }
       if (url.pathname === "/api/mode") {
         if (!hasCard(card)) json(res, 404, { error: "no_card" });
         else json(res, 200, { mode: await deps.mode(card) });
@@ -394,6 +424,16 @@ export function createRemoteServer(deps: RemoteServerDeps) {
         const made = await (typeof folder === "string" ? deps.create(folder, agent) : deps.createAt(rel as string, agent));
         json(res, "cardId" in made ? 200 : 409, made);
       }
+      return;
+    }
+    if (url.pathname === "/api/preview") {
+      const shot = await deps.preview(typeof body.url === "string" ? body.url : "");
+      json(res, "image" in shot ? 200 : 409, shot);
+      return;
+    }
+    if (url.pathname === "/api/usage") {
+      deps.setUsageAlert(body.alert === true);
+      json(res, 200, { ok: true });
       return;
     }
     if (url.pathname === "/api/mode") {

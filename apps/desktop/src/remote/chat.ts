@@ -3,6 +3,7 @@ import type { ChatSnapshot } from "../shared/claude-chat-core";
 import { call } from "./api";
 import { chatRows, type ChatRow, type ToolItem } from "./chat-rows";
 import { el } from "./dom";
+import { linkFileRefs } from "./file-refs";
 import { markdownInto } from "./markdown";
 import { t } from "./strings";
 
@@ -48,7 +49,12 @@ function toolLine(tool: ToolItem): HTMLElement {
 const agentName = (agent: string) => agent.charAt(0).toUpperCase() + agent.slice(1);
 
 /** Follows one card's conversation while it is on screen. */
-export function chatView(cardId: string, agent: string, look: () => string | undefined) {
+export function chatView(
+  cardId: string,
+  agent: string,
+  look: () => string | undefined,
+  openFile: (path: string, line?: number) => void
+) {
   const list = el("div", { className: "scroll chat" });
   const toEnd = el("button", { type: "button", className: "to-end", textContent: "↓", ariaLabel: t("latest"), hidden: true });
   const node = el("div", { className: "chat-wrap" }, list, toEnd);
@@ -72,7 +78,11 @@ export function chatView(cardId: string, agent: string, look: () => string | und
   // As in a messenger: touching the conversation, or swiping down on it, puts the keyboard away.
   const hideKeyboard = () => (document.activeElement as HTMLElement | null)?.blur();
   let touchY = 0;
-  list.onclick = hideKeyboard;
+  list.onclick = (e) => {
+    hideKeyboard();
+    const ref = (e.target as HTMLElement).closest<HTMLElement>(".file-ref");
+    if (ref) openFile(ref.dataset.path!, Number(ref.dataset.line) || undefined);
+  };
   list.addEventListener("touchstart", (e) => (touchY = e.touches[0]!.clientY), { passive: true });
   list.addEventListener(
     "touchmove",
@@ -127,6 +137,7 @@ export function chatView(cardId: string, agent: string, look: () => string | und
         el("div", { className: row.error ? "bubble msg assistant error" : "bubble msg assistant" }),
         row.text
       );
+      linkFileRefs(bubble);
       return el("div", { className: "row-theirs" }, ...head, bubble);
     }
     const last = row.tools[row.tools.length - 1]!;

@@ -2,6 +2,7 @@
 import { el } from "./dom";
 import { disablePush, enablePush, pushState, type PushState } from "./push";
 import { t, type StringKey } from "./strings";
+import { usageView } from "./usage";
 
 /** "Later" was chosen: do not ask on every launch. The settings page still offers it. */
 const LATER_KEY = "drift.pushLater";
@@ -22,6 +23,7 @@ export function settingsView(): { node: HTMLElement; dispose: () => void } {
   const node = el(
     "div",
     { className: "scroll settings" },
+    usageView(),
     el("label", { className: "setting" }, el("b", { textContent: t("notifications") }), toggle),
     help
   );

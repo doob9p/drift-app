@@ -9,7 +9,7 @@ import path from "node:path";
 import type { ClaudePrompt, ClaudePromptAnswer } from "../../src/shared/claude-prompts-core";
 import { isPromptAnswerKey } from "../../src/shared/claude-prompts-core";
 import type { ChatSnapshot } from "../../src/shared/claude-chat-core";
-import { REMOTE_KEYS, plainPreview, type RemoteAgent, type RemoteStatus } from "../../src/shared/remote-core";
+import { REMOTE_KEYS, plainPreview, type RemoteAgent, type RemoteUsageWindow, type RemoteStatus } from "../../src/shared/remote-core";
 import { AWAITING_APPROVAL_ERROR, bracketedPaste, isAwaitingApproval, submitPrompt } from "../inbox/paste";
 import { createAlertTracker, type AlertKind } from "./alerts";
 import { createRemoteAuth } from "./auth";
@@ -18,6 +18,9 @@ import { tailscaleCert, type RemoteTls } from "./https";
 import { createRemotePush, type PushSender } from "./push";
 import { detectClaudePermissionMode } from "../../src/renderer/claude-mode-screen";
 import { cycleToMode } from "./mode";
+import { loopbackUrl } from "./preview-url";
+import { reviewChanges, reviewDiff, reviewFile } from "./review";
+import { createResetWatch } from "./usage";
 import { createRemoteDocs, type RemoteDocsDeps } from "./docs";
 import { createRemoteServer } from "./server";
 import { createTermMirror, type TermMirror } from "./mirror";
@@ -76,6 +79,9 @@ export type RemoteControlDeps = {
   /** Tests bind to loopback; otherwise the Tailscale address is used. */
   address?: () => string | null;
   locale?: () => string;
+  usage?: () => Promise<RemoteUsageWindow[]>;
+  /** A picture of a local page; null when it did not load. */
+  capture?: (url: string) => Promise<Buffer | null>;
   /** Nobody is at the Mac. Phone notifications go out only then. */
   away?: () => boolean;
   /** Tests stand in for Tailscale's certificate and the push services. */
@@ -90,6 +96,10 @@ export function createRemoteControl(deps: RemoteControlDeps) {
   const mirrors = new Map<string, TermMirror>();
   let enabled = false;
   let pushOn = false;
+  /** Say when a used-up limit resets. */
+  let usageAlert = false;
+  let capturing = false;
+  const resets = createResetWatch();
   /** Whether the running server is https. */
   let secure = false;
   let certAt = 0;
@@ -223,6 +233,36 @@ export function createRemoteControl(deps: RemoteControlDeps) {
         latest: () => sessionOf(cardId),
       });
       return sent ? { ok: true } : { error: "gone" };
+    },
+    changes: async (cardId) => {
+      const session = sessionOf(cardId);
+      return session ? reviewChanges(session.cwd) : null;
+    },
+    diff: async (cardId, file) => {
+      const session = sessionOf(cardId);
+      return session ? reviewDiff(session.cwd, file) : { error: "no_card" };
+    },
+    file: async (cardId, ref) => {
+      const session = sessionOf(cardId);
+      return session ? reviewFile(session.cwd, ref) : { error: "no_card" };
+    },
+    preview: async (input) => {
+      const url = loopbackUrl(input);
+      if (!url || !deps.capture) return { error: "bad_url" };
+      // Each picture is a whole hidden window: one at a time.
+      if (capturing) return { error: "busy" };
+      capturing = true;
+      try {
+        const image = await deps.capture(url);
+        return image ? { image: image.toString("base64") } : { error: "no_page" };
+      } finally {
+        capturing = false;
+      }
+    },
+    usage: async () => ({ windows: (await deps.usage?.()) ?? [], alert: usageAlert }),
+    setUsageAlert: (on) => {
+      usageAlert = on;
+      save();
     },
     mode: async (cardId) => {
       const session = claudeSession(cardId);
@@ -359,6 +399,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
       ? setInterval(() => {
           // Leaving the Mac changes no card, so a held wait is looked at again here.
           watchAlerts();
+          void watchUsage();
           void apply();
         }, RECHECK_MS)
       : null;
@@ -381,9 +422,20 @@ export function createRemoteControl(deps: RemoteControlDeps) {
     }
   }
 
+  async function watchUsage(): Promise<void> {
+    if (!usageAlert || !deps.usage) return;
+    const done = resets(await deps.usage());
+    const url = server.url();
+    if (!url || !secure) return;
+    const text = deps.locale?.() === "ko" ? "사용량 한도가 풀렸어요" : "The usage limit has reset";
+    for (const agent of done) {
+      void push.notify({ title: agent === "codex" ? "Codex" : "Claude", body: text, cardId: "" }, url, server.connected());
+    }
+  }
+
   function save(): void {
     mkdirSync(deps.dataDir(), { recursive: true });
-    writeFileSync(settingsFile(), JSON.stringify({ enabled, push: pushOn }), { encoding: "utf8", mode: 0o600 });
+    writeFileSync(settingsFile(), JSON.stringify({ enabled, push: pushOn, usageAlert }), { encoding: "utf8", mode: 0o600 });
   }
 
   return {
@@ -392,9 +444,10 @@ export function createRemoteControl(deps: RemoteControlDeps) {
     /** Restores the switch from the last run. */
     async init(): Promise<void> {
       try {
-        const saved = JSON.parse(readFileSync(settingsFile(), "utf8")) as { enabled?: unknown; push?: unknown };
+        const saved = JSON.parse(readFileSync(settingsFile(), "utf8")) as { enabled?: unknown; push?: unknown; usageAlert?: unknown };
         enabled = saved.enabled === true;
         pushOn = saved.push === true;
+        usageAlert = saved.usageAlert === true;
       } catch {
         enabled = false;
       }

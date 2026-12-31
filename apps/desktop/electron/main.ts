@@ -147,6 +147,8 @@ import {
 } from "./claude-host";
 import { noteAgentChatFile, readClaudeChat } from "./claude-chat";
 import { createRemoteControl, type RemoteControl } from "./remote/control";
+import { capturePage } from "./remote/preview";
+import { usageWindows } from "./remote/usage";
 import { getJournalNote } from "./journal";
 import { queryClaudeCliCommands, type ClaudeCommand } from "./claude-models";
 import type { ClaudePromptAnswer } from "../src/shared/claude-prompts-core";
@@ -484,6 +486,8 @@ function createRemote(): RemoteControl {
     staticDir: path.join(__dirname, "../dist/remote"),
     sessions: () => [...claudeSessions.values()].map((s) => ({ ...s, look: crewLooks[s.cardId] })),
     locale: () => appSettings.locale,
+    usage: async () => usageWindows(await loadClaudeUsageCache(), await readCodexUsage().catch(() => null)),
+    capture: capturePage,
     // Locked, or two minutes without keyboard or mouse.
     away: () => powerMonitor.getSystemIdleState(120) !== "active",
     folders: async () => {
