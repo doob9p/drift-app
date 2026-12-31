@@ -4,6 +4,27 @@ import { expect, test } from "./drift";
 
 test.skip(process.platform === "win32", "the shell commands and fake CLI are POSIX only");
 
+/** A one-page PDF with an unused object of `pad` bytes, so it spans several ranges. */
+function paddedPdf(pad: number): Buffer {
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+    `<< /Length ${pad} >>\nstream\n${" ".repeat(pad)}\nendstream`,
+  ];
+  let out = "%PDF-1.7\n";
+  const offsets = objects.map((body, i) => {
+    const at = out.length;
+    out += `${i + 1} 0 obj\n${body}\nendobj\n`;
+    return at;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  out += offsets.map((at) => `${String(at).padStart(10, "0")} 00000 n \n`).join("");
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}
+
 test("a paired phone sees a card, answers its approval and types into it", async ({ drift }) => {
   process.env.DRIFT_REMOTE_HOST = "127.0.0.1";
   // The card here is a bare shell standing in for an agent CLI, so it has to
@@ -173,6 +194,31 @@ test("a paired phone sees a card, answers its approval and types into it", async
   await phone.getByRole("button", { name: "Back" }).click();
   await phone.getByRole("button", { name: /^(대화|Chats)$/ }).click();
   await phone.screenshot({ path: "test-results/remote-phone-list.png" });
+  // Real documents on the board. The PDF is padded so it is read in several ranges.
+  const board = path.join(path.dirname(drift.home), "data", "drift", "board.json");
+  const pdfFile = path.join(drift.project, "spec.pdf");
+  writeFileSync(pdfFile, paddedPdf(3 * 1024 * 1024));
+  writeFileSync(path.join(drift.project, "cases.csv"), "a,b\n1,2\n");
+  const saved = readFileSync(board, "utf8");
+  const docCards = [
+    { id: "doc-pdf", kind: "pdf", title: "spec", path: pdfFile },
+    { id: "doc-sheet", kind: "sheet", title: "cases", path: path.join(drift.project, "cases.csv") },
+  ];
+  writeFileSync(board, JSON.stringify({ ...JSON.parse(saved), cards: [...JSON.parse(saved).cards, ...docCards] }));
+  await phone.getByRole("button", { name: /^(문서|Documents)$/ }).click();
+  // Every document's badge is the same square: a file kind must not pick up the viewer's layout.
+  for (const name of ["spec", "cases"]) await expect(phone.locator(".row", { hasText: name })).toBeVisible();
+  for (const badge of await phone.locator(".avatar.doc").all()) expect((await badge.boundingBox())!.width).toBe(44);
+  await phone.screenshot({ path: "test-results/remote-phone-docs.png" });
+  const statuses: number[] = [];
+  phone.on("response", (res) => res.url().includes("/api/doc?") && statuses.push(res.status()));
+  await phone.locator(".row", { hasText: "spec" }).click();
+  await expect(phone.locator(".pdf-page canvas").first()).toBeVisible();
+  expect(statuses).toContain(206);
+  await phone.screenshot({ path: "test-results/remote-phone-pdf.png" });
+  await phone.getByRole("button", { name: "Back" }).click();
+  writeFileSync(board, saved);
+  await phone.getByRole("button", { name: /^(대화|Chats)$/ }).click();
   const cards = await page.locator(".board-card-claude").count();
   await phone.getByRole("button", { name: /^(새 세션|New session)$/ }).click();
   await expect(phone.locator(".folders .row", { hasText: "proj" })).toBeVisible();

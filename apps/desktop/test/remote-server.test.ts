@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync, mkdirSync, readFileSync, truncateSync } from "node:fs";
 import { request } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -188,6 +188,29 @@ describe("remote server", () => {
     cookie = "";
     expect((await get("/api/docs")).status).toBe(401);
     expect((await get("/api/doc?id=d1")).status).toBe(401);
+  });
+
+  it("hands a big PDF over in the pieces the phone asks for", async () => {
+    const file = path.join(dir, "big.pdf");
+    writeFileSync(file, "%PDF-1.7\n");
+    truncateSync(file, 40 * 1024 * 1024);
+    board.push({ id: "d6", kind: "pdf", title: "big", path: file });
+    const range = (value: string) => fetch(`${origin}/api/doc?id=d6`, { headers: { cookie, range: value } });
+
+    const whole = await get("/api/doc?id=d6");
+    expect(whole.status).toBe(200);
+    expect(whole.headers.get("accept-ranges")).toBe("bytes");
+    expect(whole.headers.get("content-length")).toBe(String(40 * 1024 * 1024));
+    await whole.body!.cancel();
+
+    const part = await range("bytes=0-7");
+    expect(part.status).toBe(206);
+    expect(part.headers.get("content-range")).toBe(`bytes 0-7/${40 * 1024 * 1024}`);
+    expect(await part.text()).toBe("%PDF-1.7");
+
+    expect((await range(`bytes=${40 * 1024 * 1024}-`)).status).toBe(416);
+    cookie = "";
+    expect((await range("bytes=0-7")).status).toBe(401);
   });
 
   it("starts a session only in a folder the Mac offered", async () => {

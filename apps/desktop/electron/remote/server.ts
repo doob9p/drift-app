@@ -5,8 +5,10 @@
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createTlsServer, type Server as TlsServer } from "node:https";
+import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { pipeline } from "node:stream";
 import type { ClaudePrompt, ClaudePromptAnswer } from "../../src/shared/claude-prompts-core";
 import type { ChatSnapshot } from "../../src/shared/claude-chat-core";
 import {
@@ -117,6 +119,26 @@ export function createRemoteServer(deps: RemoteServerDeps) {
       ...headers,
     });
     res.end(JSON.stringify(body));
+  }
+
+  /** One `bytes=a-b` range is honoured; anything else gets the whole file. */
+  function sendFile(req: IncomingMessage, res: ServerResponse, file: string, size: number, headers: Record<string, string>): void {
+    const asked = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
+    const start = asked ? Number(asked[1]) : 0;
+    const end = asked?.[2] ? Math.min(Number(asked[2]), size - 1) : size - 1;
+    if (asked && start > end) {
+      res.writeHead(416, { ...headers, "Content-Range": `bytes */${size}` }).end();
+      return;
+    }
+    res.writeHead(asked ? 206 : 200, {
+      ...headers,
+      "Accept-Ranges": "bytes",
+      "Content-Length": String(size ? end - start + 1 : 0),
+      ...(asked ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}),
+    });
+    if (!size) res.end();
+    // A phone that drops the transfer ends the stream; there is nothing to report.
+    else pipeline(createReadStream(file, { start, end }), res, () => {});
   }
 
   function tokenOf(req: IncomingMessage): string {
@@ -287,14 +309,15 @@ export function createRemoteServer(deps: RemoteServerDeps) {
           json(res, doc.error === "too_big" ? 413 : 404, { error: doc.error });
           return;
         }
-        res.writeHead(200, {
+        const headers = {
           "Content-Type": doc.type,
           "Cache-Control": "no-store",
           "X-Content-Type-Options": "nosniff",
           // Whatever the file holds, it never runs as a page of this site.
           "Content-Security-Policy": "default-src 'none'; sandbox",
-        });
-        res.end(doc.data);
+        };
+        if ("file" in doc) sendFile(req, res, doc.file, doc.size, headers);
+        else res.writeHead(200, headers).end(doc.data);
         return;
       }
       json(res, 404, { error: "not_found" });

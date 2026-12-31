@@ -20,7 +20,7 @@ export function docList(onOpen: (doc: RemoteDoc) => void): HTMLElement {
         el(
           "button",
           { type: "button", className: "row", onclick: () => onOpen(d) },
-          el("i", { className: `avatar doc ${d.kind}`, textContent: ICONS[d.kind] }),
+          el("i", { className: "avatar doc", textContent: ICONS[d.kind] }),
           el("span", {}, el("b", { textContent: d.title }), el("small", { textContent: d.name }))
         )
       )
@@ -29,8 +29,10 @@ export function docList(onOpen: (doc: RemoteDoc) => void): HTMLElement {
   return list;
 }
 
+const docUrl = (id: string) => `/api/doc?${new URLSearchParams({ id })}`;
+
 async function fetchDoc(id: string): Promise<Response> {
-  const res = await fetch(`/api/doc?${new URLSearchParams({ id })}`, {
+  const res = await fetch(docUrl(id), {
     credentials: "same-origin",
     signal: AbortSignal.timeout(60_000),
   });
@@ -77,6 +79,14 @@ export function docView(doc: RemoteDoc): { node: HTMLElement; dispose: () => voi
   let disposed = false;
 
   async function load(): Promise<void> {
+    if (doc.kind === "pdf") {
+      const { pdfPages } = await import("./pdf");
+      const pdf = await pdfPages(docUrl(doc.id));
+      release = pdf.dispose;
+      node.replaceChildren(pdf.node);
+      if (disposed) release();
+      return;
+    }
     const res = await fetchDoc(doc.id);
     if (doc.kind === "text" || doc.kind === "markdown") {
       const text = await res.text();
@@ -91,20 +101,15 @@ export function docView(doc: RemoteDoc): { node: HTMLElement; dispose: () => voi
       node.replaceChildren(el("div", { className: "scroll page" }, el("img", { src: url, alt: doc.title })));
     } else {
       const data = new Uint8Array(await res.arrayBuffer());
-      if (doc.kind === "sheet") node.replaceChildren(await sheet(data, doc.name));
-      else {
-        const { pdfPages } = await import("./pdf");
-        const pdf = await pdfPages(data);
-        release = pdf.dispose;
-        node.replaceChildren(pdf.node);
-      }
+      node.replaceChildren(await sheet(data, doc.name));
     }
     if (disposed) release();
   }
 
   load().catch((err: unknown) => {
-    const known = err instanceof Error && (err.message === t("tooBig") || err.message === t("docFailed"));
-    node.replaceChildren(el("p", { className: "message", textContent: known ? (err as Error).message : t("docFailed") }));
+    // pdf.js reports the server's answer as `status`; fetchDoc as the message.
+    const big = err instanceof Error && ((err as { status?: number }).status === 413 || err.message === t("tooBig"));
+    node.replaceChildren(el("p", { className: "message", textContent: big ? t("tooBig") : t("docFailed") }));
   });
 
   return {

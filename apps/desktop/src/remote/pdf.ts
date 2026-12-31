@@ -5,9 +5,14 @@ import { el } from "./dom";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
-export async function pdfPages(data: Uint8Array): Promise<{ node: HTMLElement; dispose: () => void }> {
+/** `url` is read in ranges: only what the pages on screen need is downloaded. */
+export async function pdfPages(url: string): Promise<{ node: HTMLElement; dispose: () => void }> {
   const task = getDocument({
-    data,
+    url,
+    withCredentials: true,
+    disableAutoFetch: true,
+    disableStream: true,
+    rangeChunkSize: 1024 * 1024,
     cMapUrl: new URL("/pdfjs/cmaps/", location.href).href,
     cMapPacked: true,
     standardFontDataUrl: new URL("/pdfjs/standard_fonts/", location.href).href,

@@ -9,6 +9,8 @@ import { decodeText } from "../text-encoding";
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_FILE_BYTES = 30 * 1024 * 1024;
+/** A phone reads a PDF in pieces, so it may be far bigger than the rest. */
+const MAX_PDF_BYTES = 500 * 1024 * 1024;
 
 const IMAGES: Record<string, string> = {
   ".png": "image/png",
@@ -27,7 +29,8 @@ export type RemoteDocsDeps = {
   note: (id: string) => Promise<{ body: string } | null>;
 };
 
-export type RemoteDocFile = { type: string; data: Buffer };
+/** `file`: sent from disk, whole or in the range the phone asked for. */
+export type RemoteDocFile = { type: string; data: Buffer } | { type: string; file: string; size: number };
 
 function kindOf(file: string): RemoteDocKind {
   const ext = path.extname(file).toLowerCase();
@@ -72,18 +75,17 @@ export function createRemoteDocs(deps: RemoteDocsDeps) {
         }
         const info = await stat(doc.path!);
         if (!info.isFile()) return { error: "unreadable" };
+        if (doc.kind === "pdf") {
+          if (info.size > MAX_PDF_BYTES) return { error: "too_big" };
+          return { type: "application/pdf", file: doc.path!, size: info.size };
+        }
         if (info.size > (textual ? MAX_TEXT_BYTES : MAX_FILE_BYTES)) return { error: "too_big" };
         const data = await readFile(doc.path!);
         if (textual) {
           const decoded = decodeText(data);
           return "binary" in decoded ? { error: "unreadable" } : plain(decoded.text);
         }
-        const type =
-          doc.kind === "pdf"
-            ? "application/pdf"
-            : doc.kind === "image"
-              ? IMAGES[path.extname(doc.path!).toLowerCase()]!
-              : "application/octet-stream";
+        const type = doc.kind === "image" ? IMAGES[path.extname(doc.path!).toLowerCase()]! : "application/octet-stream";
         return { type, data };
       } catch {
         return { error: "unreadable" };
