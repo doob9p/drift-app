@@ -1,0 +1,1 @@
+import{_ as a,o as e,c as o,a2 as r}from"./chunks/framework.BOaevqqA.js";const p=JSON.parse('{"title":"Flows","description":"","frontmatter":{},"headers":[],"relativePath":"flows.md","filePath":"flows.md"}'),d={name:"flows.md"};function l(s,t,i,n,h,u){return e(),o("div",null,[...t[0]||(t[0]=[r("",13)])])}const f=a(d,[["render",l]]);export{p as __pageData,f as default};
