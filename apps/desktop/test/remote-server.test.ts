@@ -407,7 +407,8 @@ describe("remote server", () => {
 describe("phone notifications", () => {
   it("speaks up only for a new wait, or the end of a turn", () => {
     const alerts = createAlertTracker();
-    const feed = (status: string, asking = false) => alerts([{ cardId: "a", status, asking }]).map((a) => a.kind);
+    let now = 0;
+    const feed = (status: string, asking = false) => alerts([{ cardId: "a", status, asking }], { away: true, now: (now += 180_000) }).map((a) => a.kind);
     expect(feed("done")).toEqual([]);
     expect(feed("running")).toEqual([]);
     expect(feed("running", true)).toEqual(["waiting"]);
@@ -416,6 +417,55 @@ describe("phone notifications", () => {
     expect(feed("done")).toEqual(["done"]);
     expect(feed("idle")).toEqual([]);
     expect(feed("done")).toEqual([]);
+  });
+
+  const gate = () => {
+    const alerts = createAlertTracker();
+    const state = { away: true, now: 0 };
+    const feed = (status: string, asking = false) =>
+      alerts([{ cardId: "a", status, asking }], state).map((a) => a.kind);
+    feed("idle");
+    return { state, feed };
+  };
+
+  it("says a turn finished only when it took three minutes", () => {
+    const { state, feed } = gate();
+    feed("running");
+    state.now = 179_999;
+    expect(feed("done")).toEqual([]);
+    feed("running");
+    state.now += 100_000;
+    feed("running", true);
+    state.now += 80_000;
+    feed("running");
+    expect(feed("done")).toEqual(["done"]);
+  });
+
+  it("stays quiet at the Mac, except for a wait still open when the person leaves", () => {
+    const { state, feed } = gate();
+    state.away = false;
+    feed("running");
+    state.now = 600_000;
+    expect(feed("done")).toEqual([]);
+    state.away = true;
+    expect(feed("done")).toEqual([]);
+
+    state.away = false;
+    feed("running");
+    expect(feed("running", true)).toEqual([]);
+    state.away = true;
+    expect(feed("running", true)).toEqual(["waiting"]);
+    expect(feed("running", true)).toEqual([]);
+
+    state.away = false;
+    feed("running");
+    expect(feed("running", true)).toEqual([]);
+    feed("running");
+    state.away = true;
+    expect(feed("running")).toEqual([]);
+
+    state.away = false;
+    expect(feed("error")).toEqual([]);
   });
 
   it("only posts to real push services, and forgets a dropped subscription", async () => {

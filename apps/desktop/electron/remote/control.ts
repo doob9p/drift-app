@@ -74,6 +74,8 @@ export type RemoteControlDeps = {
   /** Tests bind to loopback; otherwise the Tailscale address is used. */
   address?: () => string | null;
   locale?: () => string;
+  /** Nobody is at the Mac. Phone notifications go out only then. */
+  away?: () => boolean;
   /** Tests stand in for Tailscale's certificate and the push services. */
   tls?: () => Promise<RemoteTls>;
   sendPush?: PushSender;
@@ -318,13 +320,22 @@ export function createRemoteControl(deps: RemoteControlDeps) {
 
   function watch(): void {
     if (timer) clearInterval(timer);
-    timer = enabled ? setInterval(() => void apply(), RECHECK_MS) : null;
+    timer = enabled
+      ? setInterval(() => {
+          // Leaving the Mac changes no card, so a held wait is looked at again here.
+          watchAlerts();
+          void apply();
+        }, RECHECK_MS)
+      : null;
   }
 
   function watchAlerts(): void {
     const asking = new Set(deps.prompts.list().map((p) => p.cardId));
     const sessions = deps.sessions();
-    const found = alerts(sessions.map((s) => ({ cardId: s.cardId, status: s.status, asking: asking.has(s.cardId) })));
+    const found = alerts(
+      sessions.map((s) => ({ cardId: s.cardId, status: s.status, asking: asking.has(s.cardId) })),
+      { away: deps.away?.() ?? true, now: Date.now() }
+    );
     const url = server.url();
     if (!url || !secure) return;
     const text = ALERT_TEXT[deps.locale?.() === "ko" ? "ko" : "en"];

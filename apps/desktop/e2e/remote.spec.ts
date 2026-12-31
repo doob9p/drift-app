@@ -196,23 +196,23 @@ test("a paired phone sees a card, answers its approval and types into it", async
   await phone.screenshot({ path: "test-results/remote-phone-list.png" });
   // Real documents on the board. The PDF is padded so it is read in several ranges.
   const board = path.join(path.dirname(drift.home), "data", "drift", "board.json");
-  const pdfFile = path.join(drift.project, "spec.pdf");
+  const pdfFile = path.join(drift.project, "plan.pdf");
   writeFileSync(pdfFile, paddedPdf(3 * 1024 * 1024));
   writeFileSync(path.join(drift.project, "cases.csv"), "a,b\n1,2\n");
   const saved = readFileSync(board, "utf8");
   const docCards = [
-    { id: "doc-pdf", kind: "pdf", title: "spec", path: pdfFile },
+    { id: "doc-pdf", kind: "pdf", title: "plan", path: pdfFile },
     { id: "doc-sheet", kind: "sheet", title: "cases", path: path.join(drift.project, "cases.csv") },
   ];
   writeFileSync(board, JSON.stringify({ ...JSON.parse(saved), cards: [...JSON.parse(saved).cards, ...docCards] }));
   await phone.getByRole("button", { name: /^(문서|Documents)$/ }).click();
   // Every document's badge is the same square: a file kind must not pick up the viewer's layout.
-  for (const name of ["spec", "cases"]) await expect(phone.locator(".row", { hasText: name })).toBeVisible();
+  await expect(phone.locator(".avatar.doc")).toHaveCount(2);
   for (const badge of await phone.locator(".avatar.doc").all()) expect((await badge.boundingBox())!.width).toBe(44);
   await phone.screenshot({ path: "test-results/remote-phone-docs.png" });
   const statuses: number[] = [];
   phone.on("response", (res) => res.url().includes("/api/doc?") && statuses.push(res.status()));
-  await phone.locator(".row", { hasText: "spec" }).click();
+  await phone.locator(".row", { hasText: "plan" }).click();
   await expect(phone.locator(".pdf-page canvas").first()).toBeVisible();
   expect(statuses).toContain(206);
   await phone.screenshot({ path: "test-results/remote-phone-pdf.png" });

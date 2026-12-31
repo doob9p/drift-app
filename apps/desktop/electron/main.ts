@@ -484,6 +484,8 @@ function createRemote(): RemoteControl {
     staticDir: path.join(__dirname, "../dist/remote"),
     sessions: () => [...claudeSessions.values()].map((s) => ({ ...s, look: crewLooks[s.cardId] })),
     locale: () => appSettings.locale,
+    // Locked, or two minutes without keyboard or mouse.
+    away: () => powerMonitor.getSystemIdleState(120) !== "active",
     folders: async () => {
       const open = [...claudeSessions.values()].map((s) => path.resolve(s.cwd));
       const known = (await listClaudeProjectFolders(open)).map((f) => f.path);
