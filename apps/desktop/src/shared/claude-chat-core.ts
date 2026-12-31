@@ -172,7 +172,7 @@ export function readClaudeTranscript(jsonl: string, limit = MAX_ITEMS): { items:
       return;
     }
     const text = userText(raw);
-    if (text) items.push({ id, kind: "user", text });
+    if (text) items.push({ id, at: when, kind: "user", text });
   };
   /** "[Image: source: …]" rows name the files behind the message before them. */
   const addImages = (content: unknown) => {

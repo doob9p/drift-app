@@ -34,7 +34,7 @@ export function terminalView() {
         allowProposedApi: true,
         fontFamily: "Menlo, monospace",
         fontSize: MAX_FONT,
-        theme: { background: "#0b0c10" },
+        theme: { background: "#111216" },
       });
       term.loadAddon(new Unicode11Addon());
       term.unicode.activeVersion = "11";

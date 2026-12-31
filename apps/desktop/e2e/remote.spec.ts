@@ -61,6 +61,10 @@ test("a paired phone sees a card, answers its approval and types into it", async
   await expect(phone.locator(".msg img")).toHaveCount(0);
   await phone.screenshot({ path: "test-results/remote-phone-chat.png" });
 
+  // Under 16px iOS zooms the page when the text box takes focus.
+  const size = await phone.locator(".composer textarea").evaluate((n) => parseFloat(getComputedStyle(n).fontSize));
+  expect(size).toBeGreaterThanOrEqual(16);
+
   // Terminal: what the card's shell prints shows up on the phone.
   await phone.getByRole("button", { name: /^(터미널|Terminal)$/ }).click();
   await page.evaluate((tabId) => window.cursorTerm.writeTerminal(tabId, "echo remote-$((40+2))\r"), card.tabId);
@@ -85,6 +89,19 @@ test("a paired phone sees a card, answers its approval and types into it", async
   await phone.getByRole("button", { name: /^(보내기|Send)$/ }).click();
   await expect(phone.locator(".term .xterm-rows")).toContainText("폰에서-2");
   await phone.screenshot({ path: "test-results/remote-phone-terminal.png" });
+
+  // A file pinned on the board can be read on the phone.
+  const doc = path.join(drift.project, "plan.md");
+  writeFileSync(doc, "# 배포 계획\n");
+  await page.evaluate(
+    (file) => window.cursorTerm.saveBoard({ cards: [{ id: "doc1", kind: "artifact", title: "plan.md", path: file }] }),
+    doc
+  );
+  await phone.getByRole("button", { name: "Back" }).click();
+  await phone.getByRole("button", { name: /^(문서|Documents)$/ }).click();
+  await phone.locator(".row", { hasText: "plan.md" }).click();
+  await expect(phone.locator("article h1")).toHaveText("배포 계획");
+  await phone.screenshot({ path: "test-results/remote-phone-doc.png" });
 
   // A second pairing by pasting the link, as a home-screen app has to.
   await phone.evaluate(() => fetch("/api/state"));

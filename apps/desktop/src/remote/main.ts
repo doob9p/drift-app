@@ -1,8 +1,9 @@
 /** The phone page: agent cards, their conversation and terminal, approvals and input. */
-import type { RemoteCard, RemoteKey, RemoteScreen, RemoteState } from "../shared/remote-core";
+import type { RemoteCard, RemoteDoc, RemoteKey, RemoteScreen, RemoteState } from "../shared/remote-core";
 import { call } from "./api";
-import { chatView } from "./chat";
-import { el } from "./dom";
+import { avatar, chatView, shortTime } from "./chat";
+import { docList, docView } from "./docs";
+import { el, icon } from "./dom";
 import { promptList } from "./prompts";
 import { statusLabel, t } from "./strings";
 import { terminalView } from "./terminal";
@@ -25,11 +26,25 @@ let state: RemoteState = { cards: [], prompts: [] };
 let stream: EventSource | null = null;
 let openCard: string | null = null;
 let tab: "chat" | "terminal" = "chat";
+let home: "chats" | "docs" = "chats";
 let update: () => void = () => {};
 let cleanup: () => void = () => {};
 let term: ReturnType<typeof terminalView> | null = null;
 
 const banner = el("div", { className: "banner", hidden: true });
+const BACK = "M15 5l-7 7 7 7";
+
+const backButton = (onclick: () => void) =>
+  el("button", { type: "button", className: "icon", ariaLabel: "Back", onclick }, icon(BACK));
+
+const brand = () =>
+  el(
+    "header",
+    { className: "brand" },
+    el("img", { className: "mark", src: "/mark.png", alt: "" }),
+    el("img", { className: "word", src: "/word.png", alt: "Drift" }),
+    el("span", { textContent: t("connected") })
+  );
 
 /** `withPaste`: a home-screen app cannot be opened by the camera, so it takes the link as text. */
 function showMessage(text: string, withPaste = true): void {
@@ -86,34 +101,56 @@ function connect(): void {
       if (res.status === 401) showMessage(t("unpaired"));
       else if (next.readyState === EventSource.CLOSED) {
         openCard = null;
-        setTimeout(showList, 2000);
+        setTimeout(home === "docs" ? showDocs : showList, 2000);
       }
     });
   };
 }
 
-const dot = (status: string) => el("i", { className: `dot ${status}` });
+const waiting = (c: RemoteCard) => c.status === "waiting" || state.prompts.some((p) => p.cardId === c.cardId);
 
-function showList(): void {
+function homeTabs(on: "chats" | "docs"): HTMLElement {
+  const tab = (name: "chats" | "docs", go: () => void) =>
+    el("button", { type: "button", className: name === on ? "on" : "", textContent: t(name), onclick: go });
+  return el("nav", { className: "tabbar" }, tab("chats", showList), tab("docs", showDocs));
+}
+
+function leave(): void {
   cleanup();
   cleanup = () => {};
+  update = () => {};
   openCard = null;
+}
+
+function showList(): void {
+  leave();
+  home = "chats";
   const list = el("div", { className: "scroll list" });
-  root.replaceChildren(el("header", {}, el("h1", { textContent: "Drift" })), banner, list);
+  root.replaceChildren(brand(), banner, list, homeTabs("chats"));
   update = () => {
-    const waiting = (c: RemoteCard) => c.status === "waiting" || state.prompts.some((p) => p.cardId === c.cardId);
     const cards = [...state.cards].sort((a, b) => Number(waiting(b)) - Number(waiting(a)));
     list.replaceChildren(
       ...(cards.length
-        ? cards.map((c) =>
-            el(
+        ? cards.map((c) => {
+            const status = waiting(c) ? "waiting" : c.status;
+            return el(
               "button",
               { type: "button", className: "row", onclick: () => showCard(c.cardId) },
-              dot(waiting(c) ? "waiting" : c.status),
-              el("span", {}, el("b", { textContent: c.title }), el("small", { textContent: `${c.folder} · ${c.agent}` })),
-              el("em", { textContent: statusLabel(waiting(c) ? "waiting" : c.status) })
-            )
-          )
+              avatar(c.agent),
+              el(
+                "span",
+                {},
+                el(
+                  "span",
+                  { className: "head" },
+                  el("b", { textContent: c.title }),
+                  c.last?.at && el("time", { textContent: shortTime(c.last.at) })
+                ),
+                el("small", { textContent: c.last?.text || `${c.folder} · ${c.agent}` }),
+                el("em", { className: status, textContent: statusLabel(status) })
+              )
+            );
+          })
         : [el("p", { className: "message", textContent: t("empty") })])
     );
   };
@@ -121,13 +158,46 @@ function showList(): void {
   connect();
 }
 
+function showDocs(): void {
+  leave();
+  home = "docs";
+  root.replaceChildren(
+    brand(),
+    banner,
+    docList(showDoc),
+    homeTabs("docs")
+  );
+  connect();
+}
+
+function showDoc(doc: RemoteDoc): void {
+  leave();
+  const view = docView(doc);
+  cleanup = view.dispose;
+  root.replaceChildren(
+    el(
+      "header",
+      {},
+      backButton(showDocs),
+      el("h1", { textContent: doc.title })
+    ),
+    banner,
+    view.node
+  );
+}
+
+/** What was typed but not sent, per card. */
+const drafts = new Map<string, string>();
+
 function showCard(cardId: string): void {
   cleanup();
   openCard = cardId;
+  tab = "chat";
+  const agent = state.cards.find((c) => c.cardId === cardId)?.agent ?? "claude";
   const title = el("h1");
-  const status = el("i", { className: "dot" });
+  const status = el("small", { className: "status" });
   const body = el("div", { className: "body" });
-  const error = el("div", { className: "banner", hidden: true });
+  const error = el("div", { className: "toast", hidden: true });
   let errorTimer = 0;
   const fail = (message: string) => {
     error.textContent = message;
@@ -136,18 +206,40 @@ function showCard(cardId: string): void {
     errorTimer = window.setTimeout(() => (error.hidden = true), 4000);
   };
   const prompts = promptList(fail);
+  let chat: ReturnType<typeof chatView> | null = null;
 
-  const input = el("textarea", { rows: 1, placeholder: t("placeholder") });
-  const send = el("button", { type: "button", className: "primary", textContent: t("send") });
+  const input = el("textarea", { rows: 1, placeholder: t("placeholder"), value: drafts.get(cardId) ?? "" });
+  const send = el("button", { type: "button", className: "send", ariaLabel: t("send") }, icon("M12 19V5M6 11l6-6 6 6"));
+  const typed = () => {
+    drafts.set(cardId, input.value);
+    send.disabled = !input.value.trim();
+  };
+  input.oninput = typed;
+  typed();
+  // Tapping a button must not take focus from the text box, or the keyboard closes.
+  const keepKeyboard = (e: Event) => e.preventDefault();
+  send.onpointerdown = keepKeyboard;
   send.onclick = async () => {
     const text = input.value;
     if (!text.trim()) return;
     send.disabled = true;
     const res = await call("/api/send", { card: cardId, text });
     send.disabled = false;
-    if (res.status === 200) input.value = "";
-    else fail(res.status === 409 ? t("awaiting") : t("sendFailed"));
+    if (res.status !== 200) {
+      fail(res.status === 409 ? t("awaiting") : t("sendFailed"));
+      return;
+    }
+    input.value = "";
+    typed();
+    chat?.sent(text);
   };
+  // With a real keyboard Enter sends; on a touch keyboard it is a new line.
+  input.onkeydown = (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || !matchMedia("(pointer: fine)").matches) return;
+    e.preventDefault();
+    send.click();
+  };
+
   const keys = el(
     "div",
     { className: "keys" },
@@ -155,24 +247,44 @@ function showCard(cardId: string): void {
       el("button", {
         type: "button",
         textContent: label,
+        onpointerdown: keepKeyboard,
         onclick: async () => {
           if ((await call("/api/key", { card: cardId, key })).status !== 200) fail(t("sendFailed"));
         },
       })
     )
   );
+  const drawer = el("div", { className: "drawer", hidden: true }, keys);
+  const more = el("button", {
+    type: "button",
+    className: "more",
+    ariaLabel: t("keys"),
+    onpointerdown: keepKeyboard,
+    onclick: () => showKeys(drawer.hidden),
+  }, icon("M12 5v14M5 12h14"));
+  function showKeys(on: boolean): void {
+    drawer.hidden = !on;
+    more.classList.toggle("on", on);
+  }
 
   let stopView: () => void = () => {};
-  const tabs = (["chat", "terminal"] as const).map((name) =>
-    el("button", { type: "button", textContent: t(name), onclick: () => select(name) })
-  );
+  const toggle = el("button", {
+    type: "button",
+    className: "icon toggle",
+    ariaLabel: t("terminal"),
+    onclick: () => select(tab === "chat" ? "terminal" : "chat"),
+  }, icon("M4 6l6 6-6 6M13 18h7"));
   function select(name: "chat" | "terminal"): void {
     tab = name;
     stopView();
     term = null;
-    tabs.forEach((b, i) => b.classList.toggle("on", (i === 0) === (name === "chat")));
+    chat = null;
+    toggle.classList.toggle("on", name === "terminal");
+    // The terminal is driven with keys, so they are out without asking.
+    showKeys(name === "terminal");
     if (name === "chat") {
-      const view = chatView(cardId);
+      const view = chatView(cardId, agent);
+      chat = view;
       stopView = view.stop;
       body.replaceChildren(view.node);
     } else {
@@ -181,6 +293,7 @@ function showCard(cardId: string): void {
       stopView = () => view.dispose();
       body.replaceChildren(view.node);
     }
+    update();
     connect();
   }
 
@@ -188,16 +301,15 @@ function showCard(cardId: string): void {
     el(
       "header",
       {},
-      el("button", { type: "button", className: "back", textContent: "‹", ariaLabel: "Back", onclick: showList }),
-      status,
-      title,
-      el("nav", {}, ...tabs)
+      backButton(showList),
+      el("div", { className: "title" }, title, status),
+      toggle
     ),
     banner,
     body,
     prompts.node,
     error,
-    el("footer", {}, keys, el("div", { className: "composer" }, input, send))
+    el("footer", {}, el("div", { className: "composer" }, more, input, send), drawer)
   );
   update = () => {
     const card = state.cards.find((c) => c.cardId === cardId);
@@ -206,7 +318,10 @@ function showCard(cardId: string): void {
       return;
     }
     title.textContent = card.title;
-    status.className = `dot ${card.status}`;
+    const current = waiting(card) ? "waiting" : card.status;
+    status.textContent = `${card.agent.charAt(0).toUpperCase()}${card.agent.slice(1)} · ${statusLabel(current)}`;
+    status.className = `status ${current}`;
+    chat?.busy(current === "running");
     prompts.update(state.prompts.filter((p) => p.cardId === cardId));
   };
   cleanup = () => {
@@ -214,8 +329,25 @@ function showCard(cardId: string): void {
     term = null;
     window.clearTimeout(errorTimer);
   };
-  update();
   select(tab);
+}
+
+/**
+ * The keyboard covers the page on iOS without resizing it: fit the app to what
+ * is visible, so the text box sits on the keyboard like in a messenger.
+ */
+function followKeyboard(): void {
+  const view = window.visualViewport;
+  if (!view) return;
+  const fit = () => {
+    // Pinch zoom also shrinks the visual viewport: leave the page alone then.
+    if (view.scale > 1.01) return;
+    root.style.height = `${view.height}px`;
+    window.scrollTo(0, 0);
+  };
+  view.addEventListener("resize", fit);
+  view.addEventListener("scroll", fit);
+  fit();
 }
 
 async function start(paired?: boolean): Promise<void> {
@@ -232,6 +364,7 @@ async function start(paired?: boolean): Promise<void> {
     return;
   }
   if (res.status === 200) state = res.body as unknown as RemoteState;
+  followKeyboard();
   showList();
 }
 

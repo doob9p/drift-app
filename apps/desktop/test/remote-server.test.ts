@@ -78,6 +78,7 @@ describe("remote server", () => {
   let control: ReturnType<typeof createRemoteControl>;
   let origin: string;
   let cookie: string;
+  let board: unknown[];
   const released = vi.fn();
 
   const post = (route: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -99,14 +100,36 @@ describe("remote server", () => {
     mkdirSync(path.join(dir, "static"));
     writeFileSync(path.join(dir, "static", "index.html"), "<!doctype html>page");
     writeFileSync(path.join(dir, "secret.txt"), "secret");
+    writeFileSync(path.join(dir, "plan.md"), "# 계획");
+    writeFileSync(path.join(dir, "page.html"), "<script>alert(1)</script>");
+    board = [
+      { id: "d1", kind: "artifact", title: "계획", path: path.join(dir, "plan.md") },
+      { id: "d2", kind: "artifact", title: "", path: path.join(dir, "page.html") },
+      { id: "d3", kind: "artifact", title: "ssh", path: "/etc/hosts", remote: true },
+      { id: "d4", kind: "journal", title: "메모", noteId: "n1" },
+      { id: "d5", kind: "pdf", title: "없는 파일", path: path.join(dir, "gone.pdf") },
+      { id: "t1", kind: "terminal", title: "shell", tabId: "t9" },
+    ];
     control = createRemoteControl({
       dataDir: () => dir,
       staticDir: path.join(dir, "static"),
       sessions: () => sessions,
+      docs: {
+        board: async () => ({ cards: board }),
+        note: async (id) => (id === "n1" ? { body: "# 메모" } : null),
+      },
       tabSize: () => ({ cols: 40, rows: 10 }),
       redraw: () => {},
       write: (tabId, data) => (writes.push([tabId, data]), true),
-      chat: async () => null,
+      chat: async () => ({
+        rev: "r1",
+        todos: [],
+        items: [
+          { id: "1", kind: "user", text: "질문" },
+          { id: "2", kind: "assistant", text: "마지막\n답변", at: "2026-01-02T03:04:00Z" },
+          { id: "3", kind: "tool", name: "Bash", summary: "ls", done: true },
+        ],
+      }),
       prompts: { list: () => [], answer: () => true, dismissCard: (id) => dismissed.push(id) },
       keepAwake: () => released,
       onStatus: () => {},
@@ -123,6 +146,32 @@ describe("remote server", () => {
     cookie = setCookie.split(";")[0]!;
   });
   afterEach(() => control.dispose());
+
+  it("reads only the documents open on the board, never as a page", async () => {
+    const { docs } = (await (await get("/api/docs")).json()) as { docs: { id: string; kind: string }[] };
+    expect(docs.map((d) => [d.id, d.kind])).toEqual([
+      ["d1", "markdown"],
+      ["d2", "text"],
+      ["d4", "markdown"],
+      ["d5", "pdf"],
+    ]);
+    expect(await (await get("/api/doc?id=d1")).text()).toBe("# 계획");
+    expect(await (await get("/api/doc?id=d4")).text()).toBe("# 메모");
+    const html = await get("/api/doc?id=d2");
+    expect(html.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(html.headers.get("content-security-policy")).toContain("sandbox");
+    for (const id of ["d3", "d5", "t1", path.join(dir, "secret.txt"), ""]) {
+      expect((await get(`/api/doc?id=${encodeURIComponent(id)}`)).status).toBe(404);
+    }
+    cookie = "";
+    expect((await get("/api/docs")).status).toBe(401);
+    expect((await get("/api/doc?id=d1")).status).toBe(401);
+  });
+
+  it("lists each card with its newest message", async () => {
+    const state = (await (await get("/api/state")).json()) as { cards: { last?: unknown }[] };
+    expect(state.cards[0]!.last).toEqual({ text: "마지막 답변", at: "2026-01-02T03:04:00Z" });
+  });
 
   it("serves the page without a token but nothing else", async () => {
     cookie = "";
@@ -158,7 +207,14 @@ describe("remote server", () => {
   it("lists cards with the folder name only", async () => {
     const state = (await (await get("/api/state")).json()) as { cards: object[] };
     expect(state.cards).toEqual([
-      { cardId: "c1", title: "Agent", folder: "proj", status: "idle", agent: "claude" },
+      {
+        cardId: "c1",
+        title: "Agent",
+        folder: "proj",
+        status: "idle",
+        agent: "claude",
+        last: { text: "마지막 답변", at: "2026-01-02T03:04:00Z" },
+      },
     ]);
   });
 

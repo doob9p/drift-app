@@ -10,6 +10,7 @@ import type { ChatSnapshot } from "../../src/shared/claude-chat-core";
 import { REMOTE_KEYS, type RemoteStatus } from "../../src/shared/remote-core";
 import { AWAITING_APPROVAL_ERROR, isAwaitingApproval, submitPrompt } from "../inbox/paste";
 import { createRemoteAuth } from "./auth";
+import { createRemoteDocs, type RemoteDocsDeps } from "./docs";
 import { createRemoteServer } from "./server";
 import { createTermMirror, type TermMirror } from "./mirror";
 import { tailscaleAddress } from "./tailscale";
@@ -33,6 +34,7 @@ export type RemoteControlDeps = {
   dataDir: () => string;
   staticDir: string;
   sessions: () => RemoteSession[];
+  docs: RemoteDocsDeps;
   tabSize: (tabId: string) => { cols: number; rows: number };
   /** Makes the TUI redraw, to fill a mirror that started late. */
   redraw: (tabId: string) => void;
@@ -62,6 +64,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
   let timer: NodeJS.Timeout | null = null;
   let publishTimer: NodeJS.Timeout | null = null;
   let queue: Promise<unknown> = Promise.resolve();
+  const previews = new Map<string, { rev: string; last?: { text: string; at?: string } }>();
 
   const sessionOf = (cardId: string) => deps.sessions().find((s) => s.cardId === cardId);
   const sessionByTab = (tabId: string) => deps.sessions().find((s) => s.tabId === tabId);
@@ -78,6 +81,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
   const server = createRemoteServer({
     auth,
     staticDir: deps.staticDir,
+    docs: createRemoteDocs(deps.docs),
     cards: () =>
       deps.sessions().map((s) => ({
         cardId: s.cardId,
@@ -85,6 +89,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
         folder: path.basename(s.cwd),
         status: s.status,
         agent: s.agent ?? "claude",
+        last: previews.get(s.cardId)?.last,
       })),
     prompts: () => deps.prompts.list().filter((p) => sessionOf(p.cardId)),
     answer: (id, answer) =>
@@ -130,6 +135,20 @@ export function createRemoteControl(deps: RemoteControlDeps) {
     };
   }
 
+  /** Reads the transcripts that moved since last time, for the list's last line. */
+  async function refreshPreviews(): Promise<void> {
+    await Promise.all(
+      deps.sessions().map(async (s) => {
+        const seen = previews.get(s.cardId);
+        const chat = await deps.chat(s, seen?.rev ?? "", 1).catch(() => null);
+        if (!chat) return;
+        const item = [...chat.items].reverse().find((i) => i.kind === "user" || i.kind === "assistant");
+        const last = item && "text" in item ? { text: item.text.replace(/\s+/g, " ").slice(0, 120), at: item.at } : undefined;
+        previews.set(s.cardId, { rev: chat.rev, last });
+      })
+    );
+  }
+
   function dropMirrors(): void {
     for (const m of mirrors.values()) m.dispose();
     mirrors.clear();
@@ -160,6 +179,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
             mirrorFor(s.tabId);
             deps.redraw(s.tabId);
           }
+          await refreshPreviews();
         } catch (err) {
           error = (err as NodeJS.ErrnoException).code === "EADDRINUSE" ? "port_in_use" : "failed";
         }
@@ -239,7 +259,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
       if (!server.url() || publishTimer) return;
       publishTimer = setTimeout(() => {
         publishTimer = null;
-        server.publishState();
+        void refreshPreviews().then(() => server.publishState());
       }, 100);
     },
 

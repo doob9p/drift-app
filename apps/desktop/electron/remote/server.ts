@@ -16,6 +16,7 @@ import {
   type RemoteScreen,
 } from "../../src/shared/remote-core";
 import type { RemoteAuth } from "./auth";
+import type { RemoteDocs } from "./docs";
 
 const COOKIE = "drift_remote";
 const MAX_BODY = 128 * 1024;
@@ -24,7 +25,7 @@ const PING_MS = 20_000;
 const MAX_BACKLOG = 4 * 1024 * 1024;
 
 const CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; " +
   "connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 const MIME: Record<string, string> = {
@@ -33,6 +34,11 @@ const MIME: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
   ".png": "image/png",
   ".svg": "image/svg+xml",
+  // pdf.js: its worker, CMaps and standard fonts.
+  ".mjs": "text/javascript; charset=utf-8",
+  ".bcmap": "application/octet-stream",
+  ".pfb": "application/octet-stream",
+  ".ttf": "font/ttf",
   ".webmanifest": "application/manifest+json",
 };
 
@@ -40,6 +46,7 @@ export type RemoteServerDeps = {
   auth: RemoteAuth;
   /** Built phone page (dist/remote). */
   staticDir: string;
+  docs: RemoteDocs;
   /** Agent cards only. Every card id a phone sends is checked against this. */
   cards: () => RemoteCard[];
   prompts: () => ClaudePrompt[];
@@ -231,6 +238,26 @@ export function createRemoteServer(deps: RemoteServerDeps) {
         }
         const pages = Number(url.searchParams.get("pages")) || 1;
         json(res, 200, { chat: await deps.chat(card, url.searchParams.get("rev") ?? "", pages) });
+        return;
+      }
+      if (url.pathname === "/api/docs") {
+        json(res, 200, { docs: await deps.docs.list() });
+        return;
+      }
+      if (url.pathname === "/api/doc") {
+        const doc = await deps.docs.read(url.searchParams.get("id") ?? "");
+        if ("error" in doc) {
+          json(res, doc.error === "too_big" ? 413 : 404, { error: doc.error });
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": doc.type,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          // Whatever the file holds, it never runs as a page of this site.
+          "Content-Security-Policy": "default-src 'none'; sandbox",
+        });
+        res.end(doc.data);
         return;
       }
       json(res, 404, { error: "not_found" });

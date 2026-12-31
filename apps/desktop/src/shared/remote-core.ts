@@ -12,9 +12,16 @@ export type RemoteCard = {
   folder: string;
   status: string;
   agent: string;
+  /** The newest message, for the list. */
+  last?: { text: string; at?: string };
 };
 
 export type RemoteState = { cards: RemoteCard[]; prompts: ClaudePrompt[] };
+
+export type RemoteDocKind = "pdf" | "sheet" | "image" | "markdown" | "text";
+
+/** A document card on the board. `name`: the file name, "" for a memo. */
+export type RemoteDoc = { id: string; title: string; name: string; kind: RemoteDocKind };
 
 export type RemoteScreen = { cols: number; rows: number; data: string };
 

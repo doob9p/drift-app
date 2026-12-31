@@ -1,1 +1,0 @@
-import{_ as t,o as e,c as r,a2 as l}from"./chunks/framework.BOaevqqA.js";const m=JSON.parse('{"title":"원격 접속","description":"","frontmatter":{},"headers":[],"relativePath":"remote.md","filePath":"remote.md"}'),o={name:"remote.md"};function i(s,a,n,c,d,h){return e(),r("div",null,[...a[0]||(a[0]=[l("",15)])])}const u=t(o,[["render",i]]);export{m as __pageData,u as default};

@@ -1,78 +1,134 @@
-import { Marked, type Tokens } from "marked";
-import type { ChatItem, ChatSnapshot } from "../shared/claude-chat-core";
+import type { ChatSnapshot } from "../shared/claude-chat-core";
 import { call } from "./api";
+import { chatRows, type ChatRow, type ToolItem } from "./chat-rows";
 import { el } from "./dom";
+import { markdownInto } from "./markdown";
 import { t } from "./strings";
 
 const POLL_MS = 1500;
+/** A sent message the transcript never shows (a slash command, say) is dropped after this. */
+const PENDING_MS = 30_000;
 
-const escapeHtml = (s: string) =>
-  s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const date = new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric", weekday: "short" });
 
-/** Transcripts can quote anything: raw HTML shows as text, only web links stay links. */
-const md = new Marked({
-  gfm: true,
-  breaks: true,
-  renderer: {
-    html({ text }: Tokens.HTML | Tokens.Tag) {
-      return escapeHtml(text);
-    },
-    link({ href, tokens }: Tokens.Link) {
-      const label = this.parser.parseInline(tokens);
-      return /^https?:/i.test(href.trim())
-        ? `<a href="${escapeHtml(href.trim())}" target="_blank" rel="noreferrer">${label}</a>`
-        : label;
-    },
-    image({ text }: Tokens.Image) {
-      return escapeHtml(text);
-    },
-  },
-});
+const dayLabel = (d: Date) => (d.toDateString() === new Date().toDateString() ? t("today") : date.format(d));
+/** The list shows a time for today and a date before that. */
+export const shortTime = (at: string) => {
+  const d = new Date(at);
+  return d.toDateString() === new Date().toDateString() ? clock.format(d) : date.format(d);
+};
 
-function item(i: ChatItem): HTMLElement {
-  if (i.kind === "user") return el("div", { className: "msg user", textContent: i.text });
-  if (i.kind === "assistant") {
-    const node = el("div", { className: i.error ? "msg assistant error" : "msg assistant" });
-    node.innerHTML = md.parse(i.text, { async: false });
-    return node;
-  }
-  if (i.kind === "interrupted") return el("div", { className: "note", textContent: t("interrupted") });
+export const avatar = (agent: string) =>
+  el("i", { className: `avatar ${agent}`, textContent: agent.charAt(0).toUpperCase() });
+
+function toolLine(tool: ToolItem): HTMLElement {
   return el(
     "div",
-    { className: i.error ? "tool error" : i.done ? "tool" : "tool busy" },
-    el("b", { textContent: i.name }),
-    el("span", { textContent: i.description || i.summary }),
-    i.diff && el("i", { textContent: `+${i.diff.add} −${i.diff.del}` }),
-    i.error && el("pre", { textContent: i.error })
+    { className: tool.error ? "tool error" : tool.done ? "tool" : "tool busy" },
+    el("b", { textContent: tool.name }),
+    el("span", { textContent: tool.description || tool.summary }),
+    tool.diff && el("i", { textContent: `+${tool.diff.add} −${tool.diff.del}` }),
+    tool.error && el("pre", { textContent: tool.error })
   );
 }
 
+const agentName = (agent: string) => agent.charAt(0).toUpperCase() + agent.slice(1);
+
 /** Follows one card's conversation while it is on screen. */
-export function chatView(cardId: string): { node: HTMLElement; stop: () => void } {
-  const node = el("div", { className: "scroll chat" });
+export function chatView(cardId: string, agent: string) {
+  const list = el("div", { className: "scroll chat" });
+  const toEnd = el("button", { type: "button", className: "to-end", textContent: "↓", ariaLabel: t("latest"), hidden: true });
+  const node = el("div", { className: "chat-wrap" }, list, toEnd);
+  const typing = el("div", { className: "row-theirs typing", hidden: true }, el("div", { className: "bubble" }, el("i"), el("i"), el("i")));
+  const open = new Set<string>();
+  let pending: { text: string; at: number }[] = [];
+  let chat: ChatSnapshot | null = null;
   let rev = "";
   let pages = 1;
   let timer = 0;
   let stopped = false;
+  /** Whether the reader is following the newest message. */
+  let following = true;
+
+  const scrollDown = () => (list.scrollTop = list.scrollHeight);
+  list.onscroll = () => {
+    following = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+    toEnd.hidden = following;
+  };
+  toEnd.onclick = scrollDown;
+  // The keyboard opening shrinks the list: stay on the newest message.
+  const resized = new ResizeObserver(() => following && scrollDown());
+  resized.observe(list);
 
   async function load(): Promise<void> {
     window.clearTimeout(timer);
     if (stopped) return;
     if (!document.hidden) {
       const query = new URLSearchParams({ card: cardId, rev, pages: String(pages) });
-      const chat = (await call(`/api/chat?${query}`)).body.chat as ChatSnapshot | null | undefined;
-      if (chat && !stopped) render(chat);
+      const next = (await call(`/api/chat?${query}`)).body.chat as ChatSnapshot | null | undefined;
+      if (stopped) return;
+      const expired = pending.some((p) => Date.now() - p.at > PENDING_MS);
+      if (next) {
+        // A message that reached the transcript is no longer "sending".
+        const seen = new Set(chat?.items.map((i) => i.id));
+        for (const i of next.items) {
+          if (i.kind !== "user" || seen.has(i.id)) continue;
+          const at = pending.findIndex((p) => p.text.trim() === i.text.trim());
+          if (at >= 0) pending.splice(at, 1);
+        }
+        chat = next;
+        rev = next.rev;
+      }
+      if (expired) pending = pending.filter((p) => Date.now() - p.at <= PENDING_MS);
+      if (next || expired) render();
     }
     if (!stopped) timer = window.setTimeout(() => void load(), POLL_MS);
   }
 
-  function render(chat: ChatSnapshot): void {
-    const atEnd = node.scrollHeight - node.scrollTop - node.clientHeight < 60 || !rev;
-    const fromEnd = node.scrollHeight - node.scrollTop;
-    rev = chat.rev;
+  function rowNode(row: ChatRow): HTMLElement {
+    if (row.type === "date") {
+      const d = new Date(row.at);
+      return el("div", { className: "date", textContent: `${dayLabel(d)} ${clock.format(d)}` });
+    }
+    if (row.type === "interrupted") return el("div", { className: "date", textContent: t("interrupted") });
+    if (row.type === "mine") {
+      return el("div", { className: "row-mine" }, el("div", { className: "bubble msg user", textContent: row.text }));
+    }
+    const head = row.head
+      ? [el("div", { className: "who" }, el("img", { src: "/icon.png", alt: "" }), agentName(agent))]
+      : [];
+    if (row.type === "theirs") {
+      const bubble = markdownInto(
+        el("div", { className: row.error ? "bubble msg assistant error" : "bubble msg assistant" }),
+        row.text
+      );
+      return el("div", { className: "row-theirs" }, ...head, bubble);
+    }
+    const last = row.tools[row.tools.length - 1]!;
+    const failed = row.tools.some((tool) => tool.error);
+    const details = el(
+      "details",
+      { className: failed ? "tools error" : last.done ? "tools" : "tools busy", open: open.has(row.id) },
+      el(
+        "summary",
+        {},
+        el("b", { textContent: t("tools").replace("{n}", String(row.tools.length)) }),
+        el("span", { textContent: `${last.name} ${last.description || last.summary}` })
+      ),
+      ...row.tools.map(toolLine)
+    );
+    details.ontoggle = () => (details.open ? open.add(row.id) : open.delete(row.id));
+    return el("div", { className: "row-theirs" }, ...head, details);
+  }
+
+  function render(): void {
+    const follow = following || !list.childElementCount;
+    const fromEnd = list.scrollHeight - list.scrollTop;
     const earlier =
-      chat.more &&
+      chat?.more &&
       el("button", {
+        type: "button",
         className: "earlier",
         textContent: t("earlier"),
         onclick: () => {
@@ -81,15 +137,41 @@ export function chatView(cardId: string): { node: HTMLElement; stop: () => void 
           void load();
         },
       });
-    node.replaceChildren(...(earlier ? [earlier] : []), ...chat.items.map(item));
-    node.scrollTop = atEnd ? node.scrollHeight : node.scrollHeight - fromEnd;
+    const rows = chatRows(chat?.items ?? []);
+    list.replaceChildren(
+      ...(earlier ? [earlier] : []),
+      ...rows.map(rowNode),
+      ...pending.map((p) =>
+        el(
+          "div",
+          { className: "row-mine pending" },
+          el("small", { textContent: t("sending") }),
+          el("div", { className: "bubble", textContent: p.text })
+        )
+      ),
+      typing
+    );
+    list.scrollTop = follow ? list.scrollHeight : list.scrollHeight - fromEnd;
   }
 
   void load();
   return {
     node,
+    /** Shows a message the moment it is sent, before the transcript has it. */
+    sent(text: string): void {
+      pending.push({ text, at: Date.now() });
+      following = true;
+      render();
+      void load();
+    },
+    busy(on: boolean): void {
+      if (typing.hidden === !on) return;
+      typing.hidden = !on;
+      if (on && following) scrollDown();
+    },
     stop() {
       stopped = true;
+      resized.disconnect();
       window.clearTimeout(timer);
     },
   };

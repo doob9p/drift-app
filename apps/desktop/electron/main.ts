@@ -147,6 +147,7 @@ import {
 } from "./claude-host";
 import { noteAgentChatFile, readClaudeChat } from "./claude-chat";
 import { createRemoteControl, type RemoteControl } from "./remote/control";
+import { getJournalNote } from "./journal";
 import { queryClaudeCliCommands, type ClaudeCommand } from "./claude-models";
 import type { ClaudePromptAnswer } from "../src/shared/claude-prompts-core";
 import { AGENT_LABEL, detectAgentCli, isAgentKind } from "./agent-cli";
@@ -468,6 +469,10 @@ function createRemote(): RemoteControl {
     dataDir,
     staticDir: path.join(__dirname, "../dist/remote"),
     sessions: () => [...claudeSessions.values()],
+    docs: {
+      board: () => readJsonSafe(boardPath(), (v) => !!v && typeof v === "object"),
+      note: getJournalNote,
+    },
     tabSize: (tabId) => {
       const tab = tabs.get(tabId);
       return { cols: tab?.lastCols ?? 120, rows: tab?.lastRows ?? 30 };
