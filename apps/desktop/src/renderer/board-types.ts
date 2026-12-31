@@ -210,6 +210,8 @@ export type WebCard = BoardCardBase & {
   zoom?: number;
   /** Claude may drive this page (MCP web_* tools). Reset to off on restore. */
   aiAllowed?: boolean;
+  /** Origin where Claude clicks delete buttons without asking. Reset with aiAllowed. */
+  aiNoAskOrigin?: string;
 };
 
 /**

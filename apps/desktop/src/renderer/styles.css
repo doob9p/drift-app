@@ -10007,6 +10007,24 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   color: #d97757;
   background: color-mix(in srgb, #d97757 16%, transparent);
 }
+.board-card-web .board-card-web-ai-mode {
+  width: 14px;
+  margin-left: -0.4rem;
+  padding: 0;
+}
+.board-card-web .board-card-web-ai-mode.is-active {
+  color: #d97757;
+}
+.board-card-web .board-card-web-ai-mode.is-no-ask {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+.board-web-ai-mode-hint {
+  display: block;
+  margin-top: 0.12rem;
+  color: var(--text-2);
+  font-size: 0.7rem;
+}
 .board-card-web.is-ai-active {
   border-color: #d97757;
   box-shadow: 0 0 0 1px #d97757, 0 10px 28px rgba(0, 0, 0, 0.28);

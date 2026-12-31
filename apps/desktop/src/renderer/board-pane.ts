@@ -680,6 +680,7 @@ export type BoardPane = {
     url: string;
     webContentsId: number | null;
     aiAllowed: boolean;
+    aiNoAskOrigin?: string;
     sourceCardId?: string;
   }>;
   /** Claude web control: open (or navigate) a web card for Claude. */
@@ -1175,6 +1176,8 @@ export function createBoardPane(
       ) => void;
       scan: () => void;
       navigate: (url: string) => void;
+      /** 주소가 바뀌면 '묻지 않기' 표시를 맞춘다 */
+      navigated: () => void;
       /** Claude 카드에 연결 + AI 제어 켜기 (드롭) */
       link: (sourceCardId: string) => void;
     }
@@ -1302,6 +1305,7 @@ export function createBoardPane(
     if (
       t instanceof Element &&
       (t.closest(".board-card-more") ||
+        t.closest(".board-card-web-ai-mode") ||
         t.closest("[data-claude-mode]") ||
         t.closest("[data-claude-model]") ||
         t.closest("[data-gemini-slow]") ||
@@ -6148,6 +6152,62 @@ export function createBoardPane(
     document.addEventListener("keydown", onOverflowKeydown, true);
   }
 
+  function webOrigin(url: string): string | null {
+    try {
+      const origin = new URL(url).origin;
+      return origin === "null" ? null : origin;
+    } catch {
+      return null;
+    }
+  }
+
+  /** How far Claude may go on this page: off, ask before risky clicks, or don't ask here. */
+  function openWebAiModeMenu(
+    anchor: HTMLButtonElement,
+    card: WebCard,
+    pick: (mode: "off" | "ask" | "noAsk") => void
+  ): void {
+    const origin = webOrigin(card.url);
+    const current = !card.aiAllowed ? "off" : origin && card.aiNoAskOrigin === origin ? "noAsk" : "ask";
+    const menu = document.createElement("div");
+    menu.className = "board-overflow-menu";
+    menu.setAttribute("role", "menu");
+    for (const mode of ["off", "ask", "noAsk"] as const) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "board-overflow-item";
+      item.setAttribute("role", "menuitemradio");
+      item.setAttribute("aria-checked", String(mode === current));
+      item.dataset.mode = mode;
+      item.disabled = mode === "noAsk" && !origin;
+      item.innerHTML = `<span class="board-overflow-ico" aria-hidden="true">${mode === current ? icons.check(14) : ""}</span><span class="board-overflow-label">${t(`board.webAi.mode.${mode}`)}</span>`;
+      if (mode === "noAsk" && origin) {
+        const hint = document.createElement("small");
+        hint.className = "board-web-ai-mode-hint";
+        hint.textContent = t("board.webAi.mode.noAskHint", { site: new URL(origin).host });
+        item.querySelector(".board-overflow-label")!.append(hint);
+      }
+      item.addEventListener("click", () => {
+        closeTerminalOverflowMenu();
+        pick(mode);
+      });
+      menu.append(item);
+    }
+    document.body.append(menu);
+    overflowMenuEl = menu;
+    chromeMenuAnchor = anchor;
+    anchor.setAttribute("aria-expanded", "true");
+    const rect = anchor.getBoundingClientRect();
+    const mw = menu.offsetWidth;
+    const mh = menu.offsetHeight;
+    let top = rect.bottom + 4;
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, rect.top - mh - 4);
+    menu.style.left = `${Math.max(8, Math.min(rect.right - mw, window.innerWidth - mw - 8))}px`;
+    menu.style.top = `${top}px`;
+    document.addEventListener("pointerdown", onOverflowOutside, true);
+    document.addEventListener("keydown", onOverflowKeydown, true);
+  }
+
   /** Address bar input → URL. Bare words go to a web search, like a browser. */
   function resolveWebAddress(input: string): string {
     const v = input.trim();
@@ -6168,6 +6228,7 @@ export function createBoardPane(
         <span class="board-card-title"></span>
         <div class="board-card-actions">
           <button type="button" class="icon ghost board-card-web-ai" title="${t("board.webAi.toggle")}" aria-label="${t("board.webAi.toggle")}" aria-pressed="false">${icons.bot(12)}</button>
+          <button type="button" class="icon ghost board-card-web-ai-mode" title="${t("board.webAi.mode")}" aria-label="${t("board.webAi.mode")}" aria-haspopup="menu" aria-expanded="false">${icons.chevronDown(10)}</button>
           <button type="button" class="icon ghost board-card-web-unlink" title="${t("board.web.unlink")}" aria-label="${t("board.web.unlink")}"${card.sourceCardId ? "" : " hidden"}>${icons.unlink(12)}</button>
           <button type="button" class="icon ghost board-card-more" data-i18n-title="board.menu.more" title="${t("board.menu.more")}" aria-label="${t("board.menu.more")}" aria-haspopup="menu">${icons.more(13)}</button>
           <button type="button" class="icon ghost board-card-min" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
@@ -6251,6 +6312,7 @@ export function createBoardPane(
       if (url !== card.url) {
         card.url = url;
         titleEl.title = url;
+        webAiHooks.get(card.id)?.navigated();
         schedulePersist();
       }
       if (document.activeElement !== address) address.value = url;
@@ -6446,8 +6508,28 @@ export function createBoardPane(
       aiPos = null;
       el.classList.remove("is-ai-active");
     };
+    const aiModeBtn = el.querySelector(".board-card-web-ai-mode") as HTMLButtonElement;
+    /** Warn color while the page on screen is one Claude won't ask about. */
+    const syncAiMode = (): void => {
+      const noAsk = !!card.aiNoAskOrigin && card.aiNoAskOrigin === webOrigin(card.url);
+      aiModeBtn.classList.toggle("is-no-ask", noAsk);
+      aiModeBtn.classList.toggle("is-active", card.aiAllowed === true);
+    };
+    aiModeBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    aiModeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const wasOpen = chromeMenuAnchor === aiModeBtn;
+      closeTerminalOverflowMenu();
+      if (wasOpen) return;
+      openWebAiModeMenu(aiModeBtn, card, (mode) => {
+        card.aiNoAskOrigin = mode === "noAsk" ? (webOrigin(card.url) ?? undefined) : undefined;
+        setAiAllowed(mode !== "off");
+      });
+    });
     const setAiAllowed = (allowed: boolean): void => {
       card.aiAllowed = allowed;
+      if (!allowed) card.aiNoAskOrigin = undefined;
+      syncAiMode();
       aiBtn.classList.toggle("is-active", allowed);
       aiBtn.setAttribute("aria-pressed", allowed ? "true" : "false");
       el.classList.toggle("is-ai-allowed", allowed);
@@ -6480,6 +6562,7 @@ export function createBoardPane(
     });
     webAiHooks.set(card.id, {
       setAllowed: setAiAllowed,
+      navigated: syncAiMode,
       active: () => {
         if (!card.aiAllowed) return;
         aiOverlay.hidden = false;
@@ -10136,6 +10219,7 @@ export function createBoardPane(
             url: c.url,
             webContentsId,
             aiAllowed: c.aiAllowed === true,
+            aiNoAskOrigin: c.aiNoAskOrigin,
             sourceCardId: c.sourceCardId,
           };
         });
@@ -10398,6 +10482,7 @@ export function createBoardPane(
             title: raw.title || webTitleFromUrl(raw.url),
             minimized: Boolean(raw.minimized),
             aiAllowed: false,
+            aiNoAskOrigin: undefined,
             z: nextZ(),
           };
           cards.push(card);

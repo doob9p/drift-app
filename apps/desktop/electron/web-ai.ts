@@ -10,6 +10,7 @@
  * confirmation dialogs go through `ask` / `tell` (IPC to the main window).
  */
 import { webContents as allWebContents, type WebContents } from "electron";
+import { riskyLabel } from "./web-ai-risk";
 
 export type WebAiCard = {
   cardId: string;
@@ -17,6 +18,8 @@ export type WebAiCard = {
   url: string;
   webContentsId: number | null;
   aiAllowed: boolean;
+  /** Site where the user turned off asking before destructive clicks. */
+  aiNoAskOrigin?: string;
   sourceCardId?: string;
 };
 
@@ -32,10 +35,6 @@ type Deps = {
   /** Fire-and-forget notification to the renderer. */
   tell: (type: string, payload: unknown) => void;
 };
-
-/** Labels that need the user's OK before Claude clicks them. */
-const RISKY_LABEL =
-  /(결제|구매|주문|송금|이체|삭제|탈퇴|계좌|pay|purchase|buy now|checkout|place order|delete|remove account|transfer|wire)/i;
 
 const SNAPSHOT_JS = `(() => {
   const vw = innerWidth, vh = innerHeight;
@@ -306,20 +305,28 @@ export function createWebAi(deps: Deps) {
   }
 
   /** Asks the user before the first risky label; returns an error when declined. */
-  async function declined(labels: string[]): Promise<{ error: string } | null> {
-    const risky = labels.find((l) => RISKY_LABEL.test(l));
+  async function declined(
+    card: WebAiCard,
+    wc: WebContents,
+    labels: string[],
+    /** Labels from cross-origin frames: the site setting does not cover them. */
+    frameLabels: string[] = []
+  ): Promise<{ error: string } | null> {
+    const pageUrl = card.aiNoAskOrigin ? wc.getURL() : "";
+    const risky =
+      riskyLabel(labels, pageUrl, card.aiNoAskOrigin) ?? riskyLabel(frameLabels, pageUrl, undefined);
     if (risky === undefined || (await confirmRisky(risky))) return null;
     return { error: `The user declined clicking "${risky}".` };
   }
 
   /** The same confirmation as web_click for Enter / Space on a button or form. */
-  async function confirmKey(wc: WebContents, key: string): Promise<{ error: string } | null> {
+  async function confirmKey(card: WebAiCard, wc: WebContents, key: string): Promise<{ error: string } | null> {
     if (key !== "Enter" && key !== "Space") return null;
     const js = activationLabelsJs(key);
     const top = (await wc.executeJavaScript(js, true)) as string[] | null;
     const focus = (await wc.executeJavaScript(FOCUS_STATE_JS, true)) as { frame?: boolean } | null;
     const inner = focus?.frame ? ((await inSubframes(wc, js)) as string[][]).flat() : [];
-    return declined([...(Array.isArray(top) ? top : []), ...inner]);
+    return declined(card, wc, Array.isArray(top) ? top : [], inner);
   }
 
   /** Click by snapshot ref; returns the clicked label, or an error. */
@@ -344,7 +351,7 @@ export function createWebAi(deps: Deps) {
     }
     // Clicking into a text field is harmless; web_type on anything else is a click.
     if (!opts.forTyping || !loc.textEntry) {
-      const no = await declined([loc.label]);
+      const no = await declined(card, wc, [loc.label]);
       if (no) return no;
     }
     await sleep(120); // let scrollIntoView settle
@@ -503,10 +510,9 @@ export function createWebAi(deps: Deps) {
             hitLabelJs((args.x * scale) / zoom, (args.y * scale) / zoom),
             true
           )) as { frame?: boolean; label?: string } | null;
-          const labels = hit?.frame
-            ? ((await inSubframes(wc, FRAME_BUTTONS_JS)) as string[][]).flat()
-            : [hit?.label ?? ""];
-          const no = await declined(labels);
+          const no = hit?.frame
+            ? await declined(card, wc, [], ((await inSubframes(wc, FRAME_BUTTONS_JS)) as string[][]).flat())
+            : await declined(card, wc, [hit?.label ?? ""]);
           if (no) return no;
           await clickAt(card, wc, args.x * scale, args.y * scale);
           return { text: `Clicked at (${args.x}, ${args.y}). Call web_snapshot or web_screenshot to see the result.` };
@@ -547,7 +553,7 @@ export function createWebAi(deps: Deps) {
         await wc.insertText(textArg);
         if (args.submit === true) {
           await sleep(80);
-          const no = await confirmKey(wc, "Enter");
+          const no = await confirmKey(card, wc, "Enter");
           if (no) return { error: `Typed ${textArg.length} characters but did not press Enter. ${no.error}` };
           deps.tell("cursor", { cardId: card.cardId, badge: { kind: "key", key: "Enter" } });
           await pressKey(wc, "Enter");
@@ -563,7 +569,7 @@ export function createWebAi(deps: Deps) {
         deps.tell("active", { cardId: card.cardId });
         deps.tell("cursor", { cardId: card.cardId, badge: { kind: "key", key: name } });
         await sleep(200);
-        const no = await confirmKey(wc, name);
+        const no = await confirmKey(card, wc, name);
         if (no) return no;
         await pressKey(wc, name);
         await sleep(150);
