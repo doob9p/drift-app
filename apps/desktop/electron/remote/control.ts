@@ -26,6 +26,7 @@ const RECHECK_MS = 15_000;
 /** Certificates are asked for again this often (renewal); a failed request waits this long. */
 const CERT_RENEW_MS = 24 * 60 * 60_000;
 const CERT_RETRY_MS = 10 * 60_000;
+const TEST_TEXT: Record<"ko" | "en", string> = { ko: "테스트 알림이에요", en: "This is a test notification" };
 const ALERT_TEXT: Record<"ko" | "en", Record<AlertKind, string>> = {
   ko: { waiting: "확인을 기다리고 있어요", done: "작업이 끝났어요", error: "오류가 났어요" },
   en: { waiting: "Waiting for you", done: "Finished", error: "Ran into an error" },
@@ -224,7 +225,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
       url: server.url(),
       push: pushOn,
       error,
-      devices: auth.list().map((d) => ({ ...d, connected: connected.has(d.id) })),
+      devices: auth.list().map((d) => ({ ...d, connected: connected.has(d.id), notify: push.state(d.id) })),
     };
   }
 
@@ -364,9 +365,27 @@ export function createRemoteControl(deps: RemoteControlDeps) {
       return url ? `${url}/#code=${auth.newCode()}` : null;
     },
 
+    /** The QR was closed: the unused code stops working. */
+    cancelPairing(): void {
+      auth.cancelCode();
+    },
+
+    setDeviceNotify(id: string, on: boolean): RemoteStatus {
+      if (auth.list().some((d) => d.id === id)) push.setMuted(id, !on);
+      return status();
+    },
+
+    /** false: nothing to send to (no https, or the phone has not allowed them). */
+    async testNotify(id: string): Promise<boolean> {
+      const url = server.url();
+      if (!url || !secure || !auth.list().some((d) => d.id === id)) return false;
+      const text = TEST_TEXT[deps.locale?.() === "ko" ? "ko" : "en"];
+      return push.send(id, { title: "Drift", body: text, cardId: "" }, url);
+    },
+
     revoke(id: string): RemoteStatus {
       if (auth.revoke(id)) {
-        push.remove(id);
+        push.forget(id);
         server.kick(id);
       }
       return status();

@@ -20,13 +20,13 @@ async function macKey(): Promise<string | null> {
   return typeof key === "string" ? key : null;
 }
 
-async function subscribe(key: string): Promise<boolean> {
+async function subscribe(key: string, tapped = false): Promise<boolean> {
   await navigator.serviceWorker.register("/sw.js");
   const registration = await navigator.serviceWorker.ready;
   const subscription =
     (await registration.pushManager.getSubscription()) ??
     (await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(key) }));
-  return (await call("/api/push", { subscription: subscription.toJSON() })).status === 200;
+  return (await call("/api/push", { subscription: subscription.toJSON(), tapped })).status === 200;
 }
 
 export async function pushState(): Promise<PushState> {
@@ -48,7 +48,7 @@ export async function enablePush(): Promise<string | null> {
     const key = await macKey();
     if (!key) return "no key";
     localStorage.removeItem(OFF_KEY);
-    return (await subscribe(key)) ? null : "refused by the Mac";
+    return (await subscribe(key, true)) ? null : "refused by the Mac";
   } catch (err) {
     return err instanceof Error ? `${err.name}: ${err.message}` : String(err);
   }

@@ -5,8 +5,9 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { PAIR_CODE_TTL_MS } from "../../src/shared/remote-core";
 
-export const PAIR_CODE_TTL_MS = 5 * 60_000;
+export { PAIR_CODE_TTL_MS };
 const MAX_CODE_FAILURES = 5;
 const MAX_NAME = 60;
 /** lastSeen is for the settings list; no need to write it on every request. */

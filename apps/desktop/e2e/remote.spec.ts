@@ -20,8 +20,36 @@ test("a paired phone sees a card, answers its approval and types into it", async
   // The checkbox itself is transparent: the track is what the user sees.
   await expect(page.locator("#settings-remote .settings-switch-track")).toBeVisible();
   await page.check("#settings-remote-enabled");
-  await page.locator("#settings-remote button").first().click();
-  const link = await page.locator(".settings-remote-qr img").getAttribute("data-url");
+  await page.screenshot({ path: "test-results/remote-settings-empty.png" });
+
+  // "Connect a phone", access only: what to set up, then the QR.
+  const wizard = page.locator(".remote-wizard");
+  const next = wizard.locator("footer .primary");
+  const openQr = async (shot = "") => {
+    await page.click("#settings-remote-connect");
+    if (shot) await page.screenshot({ path: `${shot}-type.png` });
+    await wizard.locator(".remote-pick").nth(1).click();
+    await next.click();
+    if (shot) await page.screenshot({ path: `${shot}-tailscale.png` });
+    await next.click();
+    await expect(wizard.locator(".remote-qr img")).toBeVisible();
+    if (shot) await page.screenshot({ path: `${shot}-qr.png` });
+    return wizard.locator(".remote-qr img").getAttribute("data-url");
+  };
+
+  // The notification path, as far as it goes without a certificate.
+  await page.click("#settings-remote-connect");
+  await next.click();
+  await next.click();
+  await expect(wizard.locator(".remote-browser")).toBeVisible();
+  await expect(next).toBeDisabled();
+  await page.screenshot({ path: "test-results/remote-wizard-https.png" });
+  // Esc closes only this window, not Settings behind it.
+  await page.keyboard.press("Escape");
+  await expect(wizard).toHaveCount(0);
+  await expect(page.locator("#settings-remote-connect")).toBeVisible();
+
+  const link = await openQr("test-results/remote-wizard");
   expect(link).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#code=/);
 
   // A saved conversation for the card to resume.
@@ -51,8 +79,12 @@ test("a paired phone sees a card, answers its approval and types into it", async
   await phone.locator(".row", { hasText: "원격 카드" }).click();
   await expect(phone.locator("h1")).toHaveText("원격 카드");
 
-  // The QR leaves the Mac's screen once it is used.
-  await expect(page.locator(".settings-remote-qr")).toHaveCount(0);
+  // The window moves on by itself once the code is used.
+  await expect(wizard.locator(".remote-check")).toBeVisible();
+  await page.screenshot({ path: "test-results/remote-wizard-done.png" });
+  await next.click();
+  await expect(wizard).toHaveCount(0);
+  await page.screenshot({ path: "test-results/remote-settings-device.png" });
 
   // Conversation is the first screen; HTML in it stays text.
   await expect(phone.locator(".msg.user")).toHaveText("테스트 돌려줘");
@@ -138,8 +170,7 @@ test("a paired phone sees a card, answers its approval and types into it", async
   await phone.evaluate(() => fetch("/api/state"));
   await phone.context().clearCookies();
   await phone.reload();
-  await page.locator("#settings-remote button", { hasText: /^(휴대폰 연결|Connect a phone)$/ }).click();
-  const second = await page.locator(".settings-remote-qr img").getAttribute("data-url");
+  const second = await openQr();
   // Nothing pasted, or not a link: say so instead of doing nothing.
   await phone.locator(".pair button").click();
   await expect(phone.locator(".problem")).toHaveText(/링크|link/);
@@ -149,6 +180,7 @@ test("a paired phone sees a card, answers its approval and types into it", async
   await phone.locator(".pair input").fill(second!);
   await phone.locator(".pair button").click();
   await expect(phone.locator(".row", { hasText: "원격 카드" })).toBeVisible();
+  await next.click();
 
   // Disconnecting on the Mac shuts the phone out.
   const revoke = page.locator("#settings-remote button", { hasText: /^(연결 해제|Disconnect)$/ });

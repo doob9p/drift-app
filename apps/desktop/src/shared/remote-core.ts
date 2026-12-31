@@ -72,6 +72,24 @@ export function plainPreview(text: string): string {
     .trim();
 }
 
+/** A pairing code (the QR) works once, and only this long. */
+export const PAIR_CODE_TTL_MS = 10 * 60_000;
+
+/**
+ * on: gets notifications. muted: allowed on the phone, switched off on the Mac.
+ * none: the phone has not allowed them (or switched them off itself).
+ */
+export type RemoteNotify = "on" | "muted" | "none";
+
+/**
+ * iPhone and iPad only notify from the home-screen icon, which keeps its own
+ * cookies. Pairing in Safari would use up the code and leave a second device
+ * behind, so Safari only hands the link over.
+ */
+export function holdsPairing(userAgent: string, standalone: boolean, protocol: string): boolean {
+  return protocol === "https:" && !standalone && /iPhone|iPad/.test(userAgent);
+}
+
 /** What the settings screen on the Mac shows. */
 export type RemoteStatus = {
   enabled: boolean;
@@ -81,5 +99,5 @@ export type RemoteStatus = {
   push: boolean;
   /** no_https: remote access works, but over http and without notifications. */
   error: "no_tailscale" | "no_https" | "port_in_use" | "failed" | null;
-  devices: { id: string; name: string; createdAt: number; lastSeen: number; connected: boolean }[];
+  devices: { id: string; name: string; createdAt: number; lastSeen: number; connected: boolean; notify: RemoteNotify }[];
 };

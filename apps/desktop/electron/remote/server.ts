@@ -73,6 +73,7 @@ export type RemoteServerDeps = {
     publicKey: () => string;
     subscribe: (deviceId: string, subscription: unknown) => boolean;
     remove: (deviceId: string) => void;
+    setMuted: (deviceId: string, muted: boolean) => void;
   };
 };
 
@@ -331,6 +332,9 @@ export function createRemoteServer(deps: RemoteServerDeps) {
       // null: switched off on the phone.
       if (body.subscription === null) deps.push.remove(device.id);
       const ok = body.subscription === null || (secure && deps.push.subscribe(device.id, body.subscription));
+      // A tap on the phone wins over an earlier "off" on the Mac; re-subscribing by itself does not.
+      if (ok && body.tapped === true) deps.push.setMuted(device.id, false);
+      deps.onDevicesChanged();
       json(res, ok ? 200 : 400, ok ? { ok: true } : { error: "bad_subscription" });
       return;
     }

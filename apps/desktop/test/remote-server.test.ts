@@ -157,6 +157,18 @@ describe("remote server", () => {
   });
   afterEach(() => control.dispose());
 
+  it("stops accepting a code once the QR is closed", async () => {
+    const code = new URL(control.pairingUrl()!).hash.slice("#code=".length);
+    control.cancelPairing();
+    expect((await post("/api/pair", { code, name: "x" })).status).toBe(401);
+  });
+
+  it("has nothing to test-notify without https", async () => {
+    const [device] = control.status().devices;
+    expect(device!.notify).toBe("none");
+    expect(await control.testNotify(device!.id)).toBe(false);
+  });
+
   it("reads only the documents open on the board, never as a page", async () => {
     const { docs } = (await (await get("/api/docs")).json()) as { docs: { id: string; kind: string }[] };
     expect(docs.map((d) => [d.id, d.kind])).toEqual([

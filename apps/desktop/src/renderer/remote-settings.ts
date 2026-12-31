@@ -1,122 +1,91 @@
-/** Settings → Remote access: the switch, the pairing QR and the paired phones. */
+/** Settings → Remote access: the switch, notifications and the paired devices. */
 import type { RemoteBridge } from "../../electron/preload";
 import type { RemoteStatus } from "../shared/remote-core";
 import { t } from "./i18n.js";
+import { button, h, icon, PHONE_ICON, toggle } from "./remote-dom.js";
+import { openRemoteWizard } from "./remote-wizard.js";
+import "./remote.css";
 
-const QR_TTL_MS = 5 * 60_000;
-
-export function createRemoteSettings(host: HTMLElement, api: RemoteBridge) {
+export function createRemoteSettings(host: HTMLElement, api: RemoteBridge, openExternal: (url: string) => void) {
   let status: RemoteStatus | null = null;
-  let qr: { image: string; url: string; devices: number } | null = null;
-  let timer = 0;
+  let closeWizard: (() => void) | null = null;
 
-  function hideQr(): void {
-    window.clearTimeout(timer);
-    qr = null;
+  function connect(): void {
+    if (!status) return;
+    closeWizard = openRemoteWizard({ api, openExternal, status, onClose: () => (closeWizard = null) });
   }
 
-  async function showQr(): Promise<void> {
-    const pair = await api.pair();
-    if (!pair) return;
-    hideQr();
-    qr = { image: pair.qr, url: pair.url, devices: status?.devices.length ?? 0 };
-    timer = window.setTimeout(() => {
-      qr = null;
-      paint();
-    }, QR_TTL_MS);
-    paint();
-  }
-
-  function node<K extends keyof HTMLElementTagNameMap>(
-    tag: K,
-    className: string,
-    text = ""
-  ): HTMLElementTagNameMap[K] {
-    const el = document.createElement(tag);
-    el.className = className;
-    el.textContent = text;
-    return el;
-  }
-
-  function button(label: string, onClick: () => void): HTMLButtonElement {
-    const b = node("button", "settings-update-check", label);
-    b.type = "button";
-    b.onclick = onClick;
-    return b;
-  }
-
-  function row(label: string, control: HTMLElement): HTMLElement {
-    const r = node("div", "settings-update-row");
-    r.append(node("span", "settings-about-label", label), control);
-    return r;
-  }
-
-  /** Same switch as the other settings: an invisible checkbox over a drawn track. */
-  function switchRow(
-    id: string,
-    label: string,
-    checked: boolean,
-    onChange: (on: boolean) => void
-  ): HTMLElement {
-    const input = node("input", "settings-toggle");
-    input.type = "checkbox";
-    input.id = id;
-    input.checked = checked;
-    input.onchange = () => onChange(input.checked);
-    const track = node("span", "settings-switch-track");
-    track.setAttribute("aria-hidden", "true");
-    const control = node("span", "settings-switch");
-    control.append(input, track);
-    const copy = node("span", "settings-toggle-copy");
-    copy.append(node("span", "", label));
-    const line = node("label", "settings-toggle-row");
-    line.append(copy, control);
-    return line;
+  function device(d: RemoteStatus["devices"][number], push: boolean): HTMLElement {
+    const seen = d.connected
+      ? h("span", "remote-live", t("settings.remote.connected"))
+      : t("settings.remote.lastSeen", { date: new Date(d.lastSeen).toLocaleDateString() });
+    const notify =
+      push &&
+      (d.notify === "none"
+        ? h("span", "remote-sub", t("settings.remote.notifyWaiting"))
+        : h(
+            "span",
+            "remote-notify",
+            t("settings.remote.notify"),
+            toggle(`${d.name} ${t("settings.remote.notify")}`, d.notify === "on", (on) =>
+              void api.setDeviceNotify(d.id, on).then(update)
+            )
+          ));
+    return h(
+      "div",
+      "remote-card remote-device",
+      icon(PHONE_ICON),
+      h("div", "remote-grow", h("div", "remote-name", d.name), h("div", "remote-sub", seen)),
+      notify,
+      button(t("settings.remote.revoke"), "quiet", () => void api.revoke(d.id).then(update))
+    );
   }
 
   function paint(): void {
     if (!status) return;
-    const current = status;
-    // A new device means the code was used.
-    if (qr && current.devices.length > qr.devices) hideQr();
-    if (!current.url) hideQr();
-
-    const parts: HTMLElement[] = [
-      switchRow("settings-remote-enabled", t("settings.remote.enable"), current.enabled, (on) =>
-        void api.setEnabled(on).then(update)
+    const s = status;
+    const on = !!s.url;
+    const hero = h(
+      "div",
+      `remote-hero${on ? " is-on" : ""}`,
+      icon(PHONE_ICON),
+      h(
+        "div",
+        "remote-grow",
+        h("div", "remote-hero-title", t(on ? "settings.remote.ready" : s.enabled ? "settings.remote.waiting" : "settings.remote.off")),
+        h("div", "remote-sub", t("settings.remote.warning"))
       ),
-      node("p", "settings-hint", t("settings.remote.warning")),
-    ];
-    if (current.enabled) {
-      parts.push(
-        switchRow("settings-remote-push", t("settings.remote.push"), current.push, (on) => void api.setPush(on).then(update)),
-        node("p", "settings-hint", t("settings.remote.pushHint"))
+      toggle(t("settings.remote.enable"), s.enabled, (next) => void api.setEnabled(next).then(update), "settings-remote-enabled")
+    );
+    const push =
+      s.enabled &&
+      h(
+        "div",
+        "remote-card",
+        h(
+          "div",
+          "remote-row",
+          h(
+            "div",
+            "remote-grow",
+            h("div", "remote-name", t("settings.remote.push")),
+            h("div", "remote-sub", t(s.push ? "settings.remote.pushOn" : "settings.remote.pushOff"))
+          ),
+          toggle(t("settings.remote.push"), s.push, (next) => void api.setPush(next).then(update), "settings-remote-push")
+        ),
+        !s.push && h("p", "remote-note", t("settings.remote.pushHint"))
       );
-    }
-
-    if (current.error) parts.push(node("p", "settings-remote-error", t(`settings.remote.error.${current.error}`)));
-    if (current.url) {
-      parts.push(row(current.url, button(t("settings.remote.pair"), () => void showQr())));
-      if (qr) {
-        const box = node("div", "settings-remote-qr");
-        const image = node("img", "");
-        image.src = qr.image;
-        image.alt = "QR";
-        image.dataset.url = qr.url;
-        box.append(image, node("p", "settings-hint", t("settings.remote.scan")));
-        parts.push(box);
-      }
-    }
-    for (const d of current.devices) {
-      const label = d.connected ? `${d.name} · ${t("settings.remote.connected")}` : d.name;
-      parts.push(
-        row(
-          `${label} · ${new Date(d.lastSeen).toLocaleDateString()}`,
-          button(t("settings.remote.revoke"), () => void api.revoke(d.id).then(update))
-        )
-      );
-    }
-    host.replaceChildren(...parts);
+    const connectButton = button(t("settings.remote.pair"), "primary", connect);
+    connectButton.id = "settings-remote-connect";
+    host.replaceChildren(
+      hero,
+      ...(s.error ? [h("p", "remote-error", t(`settings.remote.error.${s.error}`))] : []),
+      ...(push ? [push] : []),
+      h("div", "remote-head", h("span", "", t("settings.remote.devices")), connectButton),
+      ...(s.devices.length
+        ? s.devices.map((d) => device(d, s.push))
+        : [h("p", "remote-sub", t("settings.remote.noDevices"))])
+    );
   }
 
   function update(next: RemoteStatus): void {
@@ -133,9 +102,7 @@ export function createRemoteSettings(host: HTMLElement, api: RemoteBridge) {
     },
     /** Call when the pane or the window closes: no QR left on screen. */
     hide(): void {
-      if (!qr) return;
-      hideQr();
-      paint();
+      closeWizard?.();
     },
   };
 }

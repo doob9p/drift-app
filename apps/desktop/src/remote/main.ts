@@ -1,5 +1,6 @@
 /** The phone page: agent cards, their conversation and terminal, approvals and input. */
 import {
+  holdsPairing,
   REMOTE_MAX_IMAGES,
   type RemoteCard,
   type RemoteDoc,
@@ -123,6 +124,46 @@ function showMessage(text: string): void {
       el("p", { className: "message", textContent: text }),
       el("ol", {}, ...steps.map((step) => el("li", { textContent: step }))),
       form,
+      el("small", { textContent: t("needTailscale") })
+    )
+  );
+}
+
+/**
+ * iPhone Safari with notifications: the code is left unused and carried over to
+ * the home-screen app as a copied link.
+ */
+function showHomeScreenGuide(code: string): void {
+  const link = location.href;
+  history.replaceState(null, "", location.pathname);
+  const shown = el("input", { type: "text", readOnly: true, value: link, hidden: true });
+  const copy = el("button", { type: "button", className: "primary", textContent: t("copyLink") });
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      copy.textContent = t("copied");
+    } catch {
+      // No clipboard: show the link to copy by hand.
+      shown.hidden = false;
+      shown.select();
+    }
+  };
+  const here = el("button", { type: "button", className: "plain", textContent: t("connectHere") });
+  here.onclick = async () => {
+    here.disabled = true;
+    const status = await requestPair(code);
+    if (status === 200) void start();
+    else showMessage(t(status === 401 ? "badCode" : "unreachable"));
+  };
+  const steps = [t("home1"), t("home2"), t("home3"), t("home4")];
+  root.replaceChildren(
+    el(
+      "div",
+      { className: "scroll welcome" },
+      el("h2", { textContent: t("homeTitle") }),
+      el("p", { className: "message", textContent: t("homeWhy") }),
+      el("ol", {}, ...steps.map((step) => el("li", { textContent: step }))),
+      el("div", { className: "pair" }, copy, shown, here),
       el("small", { textContent: t("needTailscale") })
     )
   );
@@ -526,6 +567,10 @@ function followKeyboard(): void {
 
 async function start(): Promise<void> {
   const code = new URLSearchParams(location.hash.slice(1)).get("code");
+  if (code && holdsPairing(navigator.userAgent, matchMedia("(display-mode: standalone)").matches, location.protocol)) {
+    showHomeScreenGuide(code);
+    return;
+  }
   if (code) {
     // The code is single-use; keep it out of history and the home-screen shortcut.
     history.replaceState(null, "", location.pathname);

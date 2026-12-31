@@ -1112,6 +1112,11 @@ export type RemoteBridge = {
   setPush: (on: boolean) => Promise<RemoteStatus>;
   /** A one-time link and its QR image; null while the server is not listening. */
   pair: () => Promise<{ url: string; qr: string } | null>;
+  /** The QR was closed without being used. */
+  cancelPair: () => Promise<void>;
+  setDeviceNotify: (deviceId: string, on: boolean) => Promise<RemoteStatus>;
+  /** false: the notification could not be sent. */
+  testNotify: (deviceId: string) => Promise<boolean>;
   revoke: (deviceId: string) => Promise<RemoteStatus>;
   onStatus: (cb: (status: RemoteStatus) => void) => () => void;
 };
@@ -1711,6 +1716,9 @@ const api: DesktopApi = {
     setPush: (on) => ipcRenderer.invoke("remote:set-push", on),
     pair: () => ipcRenderer.invoke("remote:pair"),
     revoke: (deviceId) => ipcRenderer.invoke("remote:revoke", deviceId),
+    cancelPair: () => ipcRenderer.invoke("remote:cancel-pair"),
+    setDeviceNotify: (deviceId, on) => ipcRenderer.invoke("remote:set-device-notify", deviceId, on),
+    testNotify: (deviceId) => ipcRenderer.invoke("remote:test-notify", deviceId),
     onStatus: (cb) => {
       const handler = (_e: unknown, status: RemoteStatus) => cb(status);
       ipcRenderer.on("remote:status", handler);

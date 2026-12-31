@@ -4631,7 +4631,7 @@ let settingsCategory: SettingsCategory = "general";
 
 let remoteSettingsPane: ReturnType<typeof createRemoteSettings> | null = null;
 const remoteSettings = () =>
-  (remoteSettingsPane ??= createRemoteSettings(document.getElementById("settings-remote")!, api.remote));
+  (remoteSettingsPane ??= createRemoteSettings(document.getElementById("settings-remote")!, api.remote, (url) => void api.openExternal(url)));
 
 type PermKind = "screen" | "accessibility";
 
@@ -5250,6 +5250,8 @@ function closeShortcutsPanel(): void {
 }
 
 function closeTopModal(): boolean {
+  // A <dialog> on top takes Esc itself, wherever the focus went.
+  if (document.querySelector("dialog[open]")) return false;
   if (!els.modalSettings.classList.contains("hidden")) {
     closeSettingsModal();
     return true;

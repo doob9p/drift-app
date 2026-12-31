@@ -3335,6 +3335,9 @@ function registerIpc(): void {
     const url = remote?.pairingUrl();
     return url ? { url, qr: await QRCode.toDataURL(url, { margin: 2, width: 440 }) } : null;
   });
+  ipcMain.handle("remote:cancel-pair", () => remote?.cancelPairing());
+  ipcMain.handle("remote:set-device-notify", (_e, id: unknown, on: unknown) => remote?.setDeviceNotify(String(id), on === true));
+  ipcMain.handle("remote:test-notify", (_e, id: unknown) => remote?.testNotify(String(id)) ?? false);
   ipcMain.handle("remote:revoke", (_e, id: unknown) => remote?.revoke(String(id)));
 
   ipcMain.handle("settings:get", async () => appSettings);

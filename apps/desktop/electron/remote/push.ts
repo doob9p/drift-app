@@ -5,6 +5,7 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { generateVAPIDKeys, sendNotification } from "web-push";
+import type { RemoteNotify } from "../../src/shared/remote-core";
 
 export type PushSubscriptionData = { endpoint: string; keys: { p256dh: string; auth: string } };
 export type PushMessage = { title: string; body: string; cardId: string };
@@ -37,6 +38,8 @@ const sendWithWebPush: PushSender = (subscription, payload, vapidDetails) =>
 type Stored = {
   vapid: { publicKey: string; privateKey: string };
   subscriptions: Record<string, PushSubscriptionData>;
+  /** Devices switched off on the Mac. Kept apart: the phone subscribes again by itself. */
+  muted: string[];
 };
 
 export function createRemotePush(opts: { file: () => string; send?: PushSender }) {
@@ -46,11 +49,11 @@ export function createRemotePush(opts: { file: () => string; send?: PushSender }
     if (data) return data;
     try {
       const parsed = JSON.parse(readFileSync(opts.file(), "utf8")) as Stored;
-      if (parsed.vapid?.privateKey) return (data = { vapid: parsed.vapid, subscriptions: parsed.subscriptions ?? {} });
+      if (parsed.vapid?.privateKey) return (data = { vapid: parsed.vapid, subscriptions: parsed.subscriptions ?? {}, muted: parsed.muted ?? [] });
     } catch {
       /* first run */
     }
-    data = { vapid: generateVAPIDKeys(), subscriptions: {} };
+    data = { vapid: generateVAPIDKeys(), subscriptions: {}, muted: [] };
     save();
     return data;
   }
@@ -59,6 +62,35 @@ export function createRemotePush(opts: { file: () => string; send?: PushSender }
     mkdirSync(path.dirname(opts.file()), { recursive: true });
     writeFileSync(opts.file(), JSON.stringify(data), { encoding: "utf8", mode: 0o600 });
     chmodSync(opts.file(), 0o600);
+  }
+
+  async function deliver(deviceId: string, message: PushMessage, subject: string): Promise<boolean> {
+    const { vapid, subscriptions } = load();
+    const subscription = subscriptions[deviceId];
+    if (!subscription) return false;
+    try {
+      await (opts.send ?? sendWithWebPush)(subscription, JSON.stringify(message), { subject, ...vapid });
+      return true;
+    } catch (err) {
+      const status = (err as { statusCode?: number }).statusCode;
+      // The phone dropped the subscription (app removed, permission off).
+      if (status === 404 || status === 410) drop(deviceId);
+      else console.warn("[remote] push failed", status ?? (err as Error).message);
+      return false;
+    }
+  }
+
+  function drop(deviceId: string): void {
+    if (!load().subscriptions[deviceId]) return;
+    delete load().subscriptions[deviceId];
+    save();
+  }
+
+  function setMuted(deviceId: string, muted: boolean): void {
+    const others = load().muted.filter((id) => id !== deviceId);
+    if (others.length === load().muted.length && !muted) return;
+    load().muted = muted ? [...others, deviceId] : others;
+    save();
   }
 
   return {
@@ -73,27 +105,31 @@ export function createRemotePush(opts: { file: () => string; send?: PushSender }
       return true;
     },
 
-    remove(deviceId: string): void {
-      if (!load().subscriptions[deviceId]) return;
-      delete load().subscriptions[deviceId];
-      save();
+    /** The phone switched them off. */
+    remove: drop,
+    setMuted,
+
+    /** The device was disconnected. */
+    forget(deviceId: string): void {
+      drop(deviceId);
+      setMuted(deviceId, false);
     },
+
+    state(deviceId: string): RemoteNotify {
+      if (!load().subscriptions[deviceId]) return "none";
+      return load().muted.includes(deviceId) ? "muted" : "on";
+    },
+
+    /** One device, whether or not its page is open: the test button. */
+    send: deliver,
 
     /** `subject`: this server's https address. `skip`: devices with the page open right now. */
     async notify(message: PushMessage, subject: string, skip: Set<string>): Promise<void> {
-      const { vapid, subscriptions } = load();
+      const { subscriptions, muted } = load();
       await Promise.all(
-        Object.entries(subscriptions).map(async ([deviceId, subscription]) => {
-          if (skip.has(deviceId)) return;
-          try {
-            await (opts.send ?? sendWithWebPush)(subscription, JSON.stringify(message), { subject, ...vapid });
-          } catch (err) {
-            const status = (err as { statusCode?: number }).statusCode;
-            // The phone dropped the subscription (app removed, permission off).
-            if (status === 404 || status === 410) this.remove(deviceId);
-            else console.warn("[remote] push failed", status ?? (err as Error).message);
-          }
-        })
+        Object.keys(subscriptions)
+          .filter((id) => !skip.has(id) && !muted.includes(id))
+          .map((id) => deliver(id, message, subject))
       );
     },
   };
