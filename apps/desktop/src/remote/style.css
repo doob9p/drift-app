@@ -963,6 +963,10 @@ input[type="text"] {
 footer {
   padding-bottom: env(safe-area-inset-bottom);
 }
+/* Typing: the keyboard covers the home bar, so its inset would only be a gap. */
+footer:has(textarea:focus) {
+  padding-bottom: 0;
+}
 .composer {
   display: flex;
   gap: 6px;

@@ -69,6 +69,18 @@ export function chatView(cardId: string, agent: string, look: () => string | und
     toEnd.hidden = following;
   };
   toEnd.onclick = scrollDown;
+  // As in a messenger: touching the conversation, or swiping down on it, puts the keyboard away.
+  const hideKeyboard = () => (document.activeElement as HTMLElement | null)?.blur();
+  let touchY = 0;
+  list.onclick = hideKeyboard;
+  list.addEventListener("touchstart", (e) => (touchY = e.touches[0]!.clientY), { passive: true });
+  list.addEventListener(
+    "touchmove",
+    (e) => {
+      if (e.touches[0]!.clientY - touchY > 40) hideKeyboard();
+    },
+    { passive: true }
+  );
   // The keyboard opening shrinks the list: stay on the newest message.
   const resized = new ResizeObserver(() => following && scrollDown());
   resized.observe(list);

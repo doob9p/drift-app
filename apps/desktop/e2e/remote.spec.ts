@@ -81,6 +81,19 @@ test("a paired phone sees a card, answers its approval and types into it", async
   // The speaker is the agent's mascot, not the Drift logo.
   await expect(phone.locator(".who .crew-ch svg").first()).toBeVisible();
   await phone.screenshot({ path: "test-results/remote-phone-who.png" });
+  // The keyboard goes away as in a messenger: tap the conversation, or swipe down on it.
+  const box = phone.locator(".composer textarea");
+  await box.focus();
+  await phone.locator(".chat").click({ position: { x: 5, y: 5 } });
+  await expect(box).not.toBeFocused();
+  await box.focus();
+  await phone.locator(".chat").evaluate((list) => {
+    const at = (type: string, clientY: number) =>
+      list.dispatchEvent(new TouchEvent(type, { bubbles: true, touches: [new Touch({ identifier: 1, target: list, clientY })] }));
+    at("touchstart", 100);
+    at("touchmove", 200);
+  });
+  await expect(box).not.toBeFocused();
 
   // The window moves on by itself once the code is used.
   await expect(wizard.locator(".remote-check")).toBeVisible();
