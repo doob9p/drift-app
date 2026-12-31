@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "./drift";
 
@@ -153,6 +153,46 @@ test("a paired phone sees a card, answers its approval and types into it", async
   expect(await decision).toMatchObject({ hookSpecificOutput: { decision: { behavior: "allow" } } });
   await expect(phone.locator(".prompt")).toHaveCount(0);
 
+  // A Flow Claude asks to run: the Mac puts up its dialog, and the phone can answer it and the approve step.
+  const marker = path.join(drift.project, "flow-ran.txt");
+  await page.evaluate(
+    (file) =>
+      window.cursorTerm.upsertFlow({
+        name: "원격 배포",
+        steps: [
+          { id: "gate", kind: "approve", label: "올릴까요" },
+          { id: "go", kind: "local", label: "배포", command: `echo done > '${file}'` },
+        ],
+      }),
+    marker
+  );
+  // Watches the Mac's own dialog, to see that the phone's answer closes it.
+  await app.evaluate(({ dialog }) => {
+    const show = dialog.showMessageBox.bind(dialog) as (...args: unknown[]) => Promise<unknown>;
+    const g = globalThis as { dialogs?: string[] };
+    g.dialogs = [];
+    dialog.showMessageBox = ((...args: unknown[]) => {
+      g.dialogs!.push("open");
+      return show(...args).finally(() => g.dialogs!.push("closed"));
+    }) as typeof dialog.showMessageBox;
+  });
+  const mcp = JSON.parse(readFileSync(path.join(dataDir, "drift", "claude-hooks", `${card.cardId}.mcp.json`), "utf8"));
+  const { DRIFT_HOOK_PORT: port, DRIFT_CARD_ID: key } = mcp.mcpServers.drift.env;
+  const run = fetch(`http://127.0.0.1:${port}/mcp/${encodeURIComponent(key)}/flows`, {
+    method: "POST",
+    body: JSON.stringify({ tool: "flow_run", args: { flow: "원격 배포" } }),
+  }).then((r) => r.json());
+  await expect(phone.locator(".prompt pre")).toContainText("flow-ran.txt");
+  await phone.screenshot({ path: "test-results/remote-phone-flow.png" });
+  await phone.getByRole("button", { name: /^(허용|Allow)$/ }).click();
+  expect(await run).toMatchObject({ result: expect.stringContaining("Started") });
+  await expect.poll(() => app.evaluate(() => (globalThis as { dialogs?: string[] }).dialogs)).toEqual(["open", "closed"]);
+  await expect(phone.locator(".prompt strong")).toContainText("올릴까요");
+  expect(existsSync(marker)).toBe(false);
+  await phone.getByRole("button", { name: /^(허용|Allow)$/ }).click();
+  await expect.poll(() => existsSync(marker), { timeout: 20_000 }).toBe(true);
+  await expect(phone.locator(".prompt")).toHaveCount(0);
+
   // Input: the text box types into the card.
   await phone.locator(".composer textarea").fill("echo 폰에서-$((1+1))");
   await phone.getByRole("button", { name: /^(보내기|Send)$/ }).click();
@@ -184,8 +224,8 @@ test("a paired phone sees a card, answers its approval and types into it", async
   // Settings: without https on the Mac, the notification switch says why it is off.
   await phone.getByRole("button", { name: "Back" }).click();
   await phone.getByRole("button", { name: /^(설정|Settings)$/ }).click();
-  await expect(phone.locator(".settings p")).toHaveText(/Mac|맥/);
-  await expect(phone.locator(".setting input")).toBeDisabled();
+  await expect(phone.locator(".settings p", { hasText: /Mac|맥/ })).toBeVisible();
+  await expect(phone.getByRole("switch", { name: /^(알림|Notifications)$/ })).toBeDisabled();
   await phone.screenshot({ path: "test-results/remote-phone-settings.png" });
   await phone.getByRole("button", { name: "Back" }).click();
   await phone.locator(".row", { hasText: "원격 카드" }).click();
@@ -204,7 +244,7 @@ test("a paired phone sees a card, answers its approval and types into it", async
     { id: "doc-pdf", kind: "pdf", title: "plan", path: pdfFile },
     { id: "doc-sheet", kind: "sheet", title: "cases", path: path.join(drift.project, "cases.csv") },
   ];
-  writeFileSync(board, JSON.stringify({ ...JSON.parse(saved), cards: [...JSON.parse(saved).cards, ...docCards] }));
+  writeFileSync(board, JSON.stringify({ ...JSON.parse(saved), cards: [...JSON.parse(saved).cards.filter((c: { id: string }) => c.id !== "doc1"), ...docCards] }));
   await phone.getByRole("button", { name: /^(문서|Documents)$/ }).click();
   // Every document's badge is the same square: a file kind must not pick up the viewer's layout.
   await expect(phone.locator(".avatar.doc")).toHaveCount(2);

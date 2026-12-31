@@ -137,7 +137,8 @@ import { createAppControlPolicy } from "./app-control-policy";
 import { randomUUID as webAiRequestId } from "node:crypto";
 import { createFlowRunner } from "./flow-runner";
 import { createFlowMcp } from "./flow-mcp";
-import { confirmFlowRun } from "./flow-confirm";
+import { confirmFlowRun, describeFlowSteps } from "./flow-confirm";
+import { askBoth, createFlowApprovals } from "./flow-approvals";
 import { createNextStepHost } from "./next-step-host";
 import type { FlowStep } from "@drift/core";
 import {
@@ -258,6 +259,8 @@ let sessionStore: SessionStore;
 let flowsStore: ReturnType<typeof createFlowsStore>;
 let flowRunner: ReturnType<typeof createFlowRunner>;
 let flowMcp: ReturnType<typeof createFlowMcp> | null = null;
+/** Flow confirmations a paired phone can answer too. */
+const flowApprovals = createFlowApprovals({ onChange: () => remote?.changed() });
 /** Suggests the next Flow under a Claude session once a turn ends. */
 const nextSteps = createNextStepHost({
   dataDir: () => dataDir(),
@@ -510,7 +513,10 @@ function createRemote(): RemoteControl {
         ...(agent === "claude" ? {} : { agent }),
       });
     },
-    interrupt: (cardId) => tellRenderer("agent-interrupt", { cardId }),
+    interrupt: (cardId) => {
+      flowApprovals.stopTurn(cardId);
+      tellRenderer("agent-interrupt", { cardId });
+    },
     docs: {
       board: () => readJsonSafe(boardPath(), (v) => !!v && typeof v === "object"),
       note: getJournalNote,
@@ -536,8 +542,8 @@ function createRemote(): RemoteControl {
     chat: (s, rev, pages) =>
       readClaudeChat(claudeLiveSessions.get(s.cardId) ?? s.sessionId, rev, s.agent, s.cardId, pages),
     prompts: {
-      list: () => claudeHost?.prompts.list() ?? [],
-      answer: (id, answer) => claudeHost?.prompts.answer(id, answer) ?? false,
+      list: () => [...(claudeHost?.prompts.list() ?? []), ...flowApprovals.list()],
+      answer: (id, answer) => flowApprovals.answer(id, answer) || (claudeHost?.prompts.answer(id, answer) ?? false),
       dismissCard: (cardId) => claudeHost?.prompts.dismissCard(cardId),
     },
     keepAwake: () => {
@@ -630,8 +636,8 @@ function ensureClaudeHost(): ClaudeHost {
       const rec = claudeSessions.get(fromCardId);
       return inboxService.askChannel(fromCardId, rec?.title ?? "Claude", body);
     },
-    flowTool: async (fromCardId, tool, args) =>
-      flowMcp ? flowMcp.handle(fromCardId, tool, args) : { error: "Flows are not ready yet" },
+    flowTool: async (fromCardId, tool, args, signal) =>
+      flowMcp ? flowMcp.handle(fromCardId, tool, args, signal) : { error: "Flows are not ready yet" },
   });
   return claudeHost;
 }
@@ -4546,10 +4552,26 @@ app.whenReady().then(async () => {
       sendToWindow("flows:event", event);
     },
   });
-  flowMcp = createFlowMcp({ store: flowsStore, runner: flowRunner, openCard: openFlowCardOnBoard, listSessions: () => sessionStore.list(), confirmRun: async (flow) => {
+  flowMcp = createFlowMcp({ store: flowsStore, runner: flowRunner, openCard: openFlowCardOnBoard, listSessions: () => sessionStore.list(), confirmRun: async (flow, cardId, signal) => {
     const sessions = await sessionStore.list();
     const sessionName = (id: string) => sessions.find((s) => s.id === id)?.name ?? (id || "?");
-    return confirmFlowRun(mainWindow, flow, sessionName, appSettings.locale === "ko");
+    const ko = appSettings.locale === "ko";
+    // A phone can scroll, so it gets every command whole.
+    const detail = describeFlowSteps(flow, sessionName, { steps: Infinity, command: Infinity });
+    return askBoth(
+      flowApprovals,
+      { cardId, title: ko ? `Flow "${flow.name}"` : `the Flow "${flow.name}"`, detail, signal, turnBound: true },
+      (mac) => confirmFlowRun(mainWindow, flow, sessionName, ko, AbortSignal.any(signal ? [mac, signal] : [mac]))
+    );
+  }, askStep: ({ cardId, flow, label, rest }) => {
+    const sessionName = (id: string) => sessionStore.get(id)?.name ?? (id || "?");
+    const ko = appSettings.locale === "ko";
+    const next = describeFlowSteps(rest, sessionName, { steps: Infinity, command: Infinity });
+    return flowApprovals.ask({
+      cardId,
+      title: ko ? `Flow "${flow.name}"의 승인 단계 "${label}" 다음` : `what follows "${label}" in the Flow "${flow.name}"`,
+      detail: next || label,
+    });
   } });
   registerIpc();
   inboxService = createInboxService({

@@ -23,6 +23,9 @@ type StepState = {
 
 type RunState = {
   runId: string;
+  /** The Claude card that started it, and the Flow as it was approved. */
+  from: string;
+  flow: FlowDef;
   flowId: string;
   flowName: string;
   status: "running" | "waiting" | "done" | "error" | "aborted";
@@ -59,7 +62,15 @@ export function createFlowMcp(deps: {
   /** Put the Flow's card on the board so the user sees logs and can approve. */
   openCard?: (flowId: string) => Promise<{ cardId: string } | { error: string }>;
   /** Ask the user before a run that Claude started. */
-  confirmRun: (flow: FlowDef) => Promise<boolean>;
+  confirmRun: (flow: FlowDef, fromCardId: string, signal?: AbortSignal) => Promise<boolean>;
+  /**
+   * Offer an approve step somewhere besides the Flow's card (the phone). `rest`
+   * is what runs once it is approved. Claude can never answer it.
+   */
+  askStep?: (ask: { cardId: string; flow: FlowDef; label: string; rest: FlowDef }) => {
+    answer: Promise<boolean | null>;
+    close: () => void;
+  };
   /** Saved SSH sessions, so steps can name one. */
   listSessions?: () => Promise<SavedSession[]> | SavedSession[];
 }) {
@@ -75,9 +86,35 @@ export function createFlowMcp(deps: {
     }
   }
 
-  function track(flow: FlowDef, runId: string): void {
+  /** Open approve-step questions, by run and step. */
+  const asking = new Map<string, () => void>();
+
+  function closeAsk(runId: string, stepId?: string): void {
+    for (const [key, close] of [...asking]) {
+      if (stepId ? key !== `${runId}:${stepId}` : !key.startsWith(`${runId}:`)) continue;
+      asking.delete(key);
+      close();
+    }
+  }
+
+  function askStep(run: RunState, stepId: string, label: string): void {
+    const at = run.flow.steps.findIndex((s) => s.id === stepId);
+    if (!deps.askStep || at < 0) return;
+    closeAsk(run.runId, stepId);
+    const rest = { ...run.flow, steps: run.flow.steps.slice(at + 1) };
+    const q = deps.askStep({ cardId: run.from, flow: run.flow, label, rest });
+    asking.set(`${run.runId}:${stepId}`, q.close);
+    void q.answer.then((ok) => {
+      if (ok === true) deps.runner.approve(run.runId, stepId);
+      else if (ok === false) deps.runner.abort(run.runId);
+    });
+  }
+
+  function track(flow: FlowDef, runId: string, from: string): void {
     runs.set(runId, {
       runId,
+      from,
+      flow,
       flowId: flow.id,
       flowName: flow.name,
       status: "running",
@@ -110,6 +147,8 @@ export function createFlowMcp(deps: {
     }
     const step =
       "stepId" in event ? run.steps.find((s) => s.id === event.stepId) : undefined;
+    if (event.type === "step" && event.status !== "waiting") closeAsk(run.runId, event.stepId);
+    if (event.type === "finished" || event.type === "aborted") closeAsk(run.runId);
     switch (event.type) {
       case "step":
         if (step) {
@@ -130,6 +169,7 @@ export function createFlowMcp(deps: {
         run.status = "waiting";
         run.waitingFor = event.label;
         if (step) step.status = "waiting";
+        askStep(run, event.stepId, event.label);
         break;
       case "finished":
         run.status = event.status;
@@ -200,7 +240,8 @@ export function createFlowMcp(deps: {
   async function handle(
     fromCardId: string,
     tool: string,
-    args: unknown
+    args: unknown,
+    signal?: AbortSignal
   ): Promise<{ result: string } | { error: string }> {
     const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
 
@@ -323,7 +364,7 @@ export function createFlowMcp(deps: {
         };
       }
       const approved = JSON.stringify(flow.steps);
-      if (!(await deps.confirmRun(flow))) {
+      if (!(await deps.confirmRun(flow, fromCardId, signal))) {
         return { error: "The user did not approve this run." };
       }
       // The Flow may have been edited while the dialog was open.
@@ -339,7 +380,7 @@ export function createFlowMcp(deps: {
       }
       const started = await deps.runner.start({ flowId: flow.id, cardId });
       if ("error" in started) return { error: started.error };
-      track(flow, started.runId);
+      track(flow, started.runId, fromCardId);
       return {
         result:
           `Started "${flow.name}" (run ${started.runId}). It runs in the background ` +

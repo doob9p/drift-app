@@ -342,7 +342,7 @@ type ClaudeHostDeps = {
   /** MCP ask_channel: 다른 팀 채널에 묻고 답을 기다린다 */
   askChannel?: (fromCardId: string, body: unknown) => Promise<{ result: string } | { error: string }>;
   /** MCP flow_*: list/run the user's Flows (electron/flow-mcp.ts) */
-  flowTool?: (fromCardId: string, tool: string, args: unknown) => Promise<{ result: string } | { error: string }>;
+  flowTool?: (fromCardId: string, tool: string, args: unknown, signal?: AbortSignal) => Promise<{ result: string } | { error: string }>;
 };
 
 const STATUSLINE_RELAY_SOURCE = `const http = require("node:http");
@@ -1181,7 +1181,10 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         }
         let body: { tool?: string; args?: unknown } = {};
         try { body = JSON.parse((await readBody(req)) || "{}"); } catch { sendJson(res, 400, { error: "Bad request" }); return; }
-        sendJson(res, 200, await deps.flowTool(cardId, String(body.tool || ""), body.args));
+        // A tool call that is gone takes its question with it.
+        const gone = new AbortController();
+        res.on("close", () => { if (!res.writableEnded) gone.abort(); });
+        sendJson(res, 200, await deps.flowTool(cardId, String(body.tool || ""), body.args, gone.signal));
         return;
       }
       if (route === "screen" && req.method === "POST") {
