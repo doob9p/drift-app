@@ -6042,10 +6042,6 @@ export function createBoardPane(
     if (existing) {
       if (opts?.sourceCardId && !existing.sourceCardId) {
         existing.sourceCardId = opts.sourceCardId;
-        cardEls
-          .get(existing.id)
-          ?.querySelector(".board-card-web-unlink")
-          ?.removeAttribute("hidden");
         updateLinks();
       }
       if (existing.minimized) {
@@ -6229,7 +6225,6 @@ export function createBoardPane(
         <div class="board-card-actions">
           <button type="button" class="icon ghost board-card-web-ai" title="${t("board.webAi.toggle")}" aria-label="${t("board.webAi.toggle")}" aria-pressed="false">${icons.bot(12)}</button>
           <button type="button" class="icon ghost board-card-web-ai-mode" title="${t("board.webAi.mode")}" aria-label="${t("board.webAi.mode")}" aria-haspopup="menu" aria-expanded="false">${icons.chevronDown(10)}</button>
-          <button type="button" class="icon ghost board-card-web-unlink" title="${t("board.web.unlink")}" aria-label="${t("board.web.unlink")}"${card.sourceCardId ? "" : " hidden"}>${icons.unlink(12)}</button>
           <button type="button" class="icon ghost board-card-more" data-i18n-title="board.menu.more" title="${t("board.menu.more")}" aria-label="${t("board.menu.more")}" aria-haspopup="menu">${icons.more(13)}</button>
           <button type="button" class="icon ghost board-card-min" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
           <button type="button" class="icon ghost board-card-close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
@@ -6527,6 +6522,13 @@ export function createBoardPane(
       });
     });
     const setAiAllowed = (allowed: boolean): void => {
+      // Turning control off also drops the line to the card that had it.
+      if (!allowed && card.aiAllowed && card.sourceCardId) {
+        delete card.sourceCardId;
+        delete el.dataset.srcCard;
+        updateLinks();
+        schedulePersist();
+      }
       card.aiAllowed = allowed;
       if (!allowed) card.aiNoAskOrigin = undefined;
       syncAiMode();
@@ -6609,7 +6611,6 @@ export function createBoardPane(
       },
       link: (sourceCardId) => {
         card.sourceCardId = sourceCardId;
-        el.querySelector(".board-card-web-unlink")?.removeAttribute("hidden");
         setAiAllowed(true);
         updateLinks();
         schedulePersist();
@@ -6666,13 +6667,6 @@ export function createBoardPane(
     el.querySelector(".board-card-web-external")!.addEventListener("click", (e) => {
       e.stopPropagation();
       handlers.onOpenExternal(card.url);
-    });
-    el.querySelector(".board-card-web-unlink")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      delete card.sourceCardId;
-      el.querySelector(".board-card-web-unlink")?.setAttribute("hidden", "");
-      updateLinks();
-      schedulePersist();
     });
     el.querySelector(".board-card-min")!.addEventListener("click", (e) => {
       e.stopPropagation();

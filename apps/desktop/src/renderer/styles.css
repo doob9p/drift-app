@@ -3684,10 +3684,6 @@ body.is-resizing-col {
   opacity: 0.6;
 }
 
-.board-card-web-unlink[hidden] {
-  display: none;
-}
-
 .board-link-dot.is-cwd {
   fill: color-mix(in srgb, var(--accent) 30%, var(--panel));
   opacity: 0.85;
