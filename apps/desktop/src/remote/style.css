@@ -37,6 +37,7 @@ body {
 }
 #app {
   display: flex;
+  position: relative;
   flex-direction: column;
   height: 100dvh;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
@@ -552,7 +553,8 @@ button.icon {
 
 /* New session */
 .sheet-back {
-  position: fixed;
+  /* Inside #app, not fixed: #app is what shrinks above the iOS keyboard. */
+  position: absolute;
   inset: 0;
   z-index: 20;
   display: flex;
@@ -564,7 +566,8 @@ button.icon {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 80%;
+  /* With the keyboard up 80% leaves no room for the list: use nearly all of it. */
+  max-height: max(80%, min(100% - 12px, 560px));
   padding: 16px 14px env(safe-area-inset-bottom);
   border-radius: 22px 22px 0 0;
   background: var(--bg);
@@ -661,9 +664,11 @@ button.icon {
   color: var(--dim);
   font-size: 12px;
 }
-.who img {
-  width: 26px;
-  height: 26px;
+.who .avatar.crew-ch,
+.who .avatar.crew-ch svg {
+  width: 30px;
+  height: 30px;
+  background: none;
 }
 .bubble {
   max-width: 85%;
