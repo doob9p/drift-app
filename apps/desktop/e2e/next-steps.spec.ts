@@ -34,6 +34,8 @@ test("next-step suggestions hang under the card without resizing it", async ({ d
   const cardBox = (await card.boundingBox())!;
   const dockBox = (await dock.boundingBox())!;
   expect(dockBox.y).toBeGreaterThanOrEqual(cardBox.y + cardBox.height - 2);
+  // A short window (CI) leaves the row below the fold: pan to it first.
+  await dock.locator(".claude-next-pick").first().scrollIntoViewIfNeeded();
   // Hit-testable, so it is really painted outside the card rather than clipped.
   expect(
     await dock.locator(".claude-next-pick").first().evaluate((x) => {
