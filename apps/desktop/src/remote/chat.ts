@@ -1,3 +1,4 @@
+import { mascotSvg, type MascotAgent } from "../renderer/agent-mascot";
 import type { ChatSnapshot } from "../shared/claude-chat-core";
 import { call } from "./api";
 import { chatRows, type ChatRow, type ToolItem } from "./chat-rows";
@@ -19,8 +20,17 @@ export const shortTime = (at: string) => {
   return d.toDateString() === new Date().toDateString() ? clock.format(d) : date.format(d);
 };
 
-export const avatar = (agent: string) =>
-  el("i", { className: `avatar ${agent}`, textContent: agent.charAt(0).toUpperCase() });
+const FACES: Record<string, string> = { running: "run", waiting: "wait", done: "done", error: "err", idle: "idle" };
+
+/** The app's mascot, with the face for `status`; "calm" (breathing) without one. */
+export const avatar = (agent: string, status?: string) => {
+  const node = el("i", {
+    className: "avatar crew-ch",
+    innerHTML: mascotSvg(agent === "codex" || agent === "gemini" ? (agent as MascotAgent) : "claude"),
+  });
+  node.dataset.s = (status && FACES[status]) || "calm";
+  return node;
+};
 
 function toolLine(tool: ToolItem): HTMLElement {
   return el(
@@ -74,7 +84,7 @@ export function chatView(cardId: string, agent: string) {
         const seen = new Set(chat?.items.map((i) => i.id));
         for (const i of next.items) {
           if (i.kind !== "user" || seen.has(i.id)) continue;
-          const at = pending.findIndex((p) => p.text.trim() === i.text.trim());
+          const at = pending.findIndex((p) => p.text.trim() === i.text.replace(/\[Image[^\]]*\]/g, "").trim());
           if (at >= 0) pending.splice(at, 1);
         }
         chat = next;
@@ -146,7 +156,7 @@ export function chatView(cardId: string, agent: string) {
           "div",
           { className: "row-mine pending" },
           el("small", { textContent: t("sending") }),
-          el("div", { className: "bubble", textContent: p.text })
+          el("div", { className: "bubble", textContent: p.text || t("photo") })
         )
       ),
       typing

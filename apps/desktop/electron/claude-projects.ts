@@ -527,6 +527,12 @@ function newestTranscriptFiles(
   return out.sort((a, b) => b.at - a.at).slice(0, SESSION_LIMIT);
 }
 
+/** When a conversation in `cwd` was last written, ms; 0 if there is none. */
+export function claudeLastUsed(cwd: string): number {
+  const dir = path.join(claudeProjectsDir(), cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+  return newestTranscriptFiles(dir, (n) => n.endsWith(".jsonl"), 0)[0]?.at ?? 0;
+}
+
 export function listClaudeTranscripts(): ClaudeTranscriptSession[] {
   const root = claudeProjectsDir();
   if (!existsSync(root)) return [];

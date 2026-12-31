@@ -3,6 +3,9 @@ import { request } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAlertTracker } from "../electron/remote/alerts";
+import { createRemotePush, parseSubscription } from "../electron/remote/push";
+import { plainPreview } from "../src/shared/remote-core";
 import { createRemoteAuth, PAIR_CODE_TTL_MS } from "../electron/remote/auth";
 import { createRemoteControl, type RemoteSession } from "../electron/remote/control";
 import { isTailscaleIPv4, tailscaleAddress } from "../electron/remote/tailscale";
@@ -79,6 +82,8 @@ describe("remote server", () => {
   let origin: string;
   let cookie: string;
   let board: unknown[];
+  let created: [string, string][];
+  let interrupted: string[];
   const released = vi.fn();
 
   const post = (route: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -93,6 +98,8 @@ describe("remote server", () => {
   beforeEach(async () => {
     writes = [];
     dismissed = [];
+    created = [];
+    interrupted = [];
     released.mockClear();
     sessions = [
       { cardId: "c1", tabId: "t1", title: "Agent", cwd: "/x/proj", sessionId: "s", status: "idle" },
@@ -114,6 +121,9 @@ describe("remote server", () => {
       dataDir: () => dir,
       staticDir: path.join(dir, "static"),
       sessions: () => sessions,
+      folders: async () => [{ path: "/x/proj", at: 2 }, { path: "/y/proj", at: 1 }, { path: "/z/new", at: 3 }],
+      interrupt: (id) => interrupted.push(id),
+      create: async (cwd, agent) => (created.push([cwd, agent]), { cardId: "c2" }),
       docs: {
         board: async () => ({ cards: board }),
         note: async (id) => (id === "n1" ? { body: "# 메모" } : null),
@@ -166,6 +176,52 @@ describe("remote server", () => {
     cookie = "";
     expect((await get("/api/docs")).status).toBe(401);
     expect((await get("/api/doc?id=d1")).status).toBe(401);
+  });
+
+  it("starts a session only in a folder the Mac offered", async () => {
+    const { folders } = (await (await get("/api/folders")).json()) as {
+      folders: { id: string; name: string; parent: string }[];
+    };
+    // Most recently used first.
+    expect(folders.map((f) => [f.name, f.parent])).toEqual([["new", "z"], ["proj", "x"], ["proj", "y"]]);
+    expect(JSON.stringify(folders)).not.toContain("/x/proj");
+
+    const ok = await post("/api/create", { folder: folders[2]!.id, agent: "codex" });
+    expect(await ok.json()).toEqual({ cardId: "c2" });
+    expect(created).toEqual([["/y/proj", "codex"]]);
+
+    expect((await post("/api/create", { folder: "/etc", agent: "claude" })).status).toBe(409);
+    expect((await post("/api/create", { folder: folders[0]!.id, agent: "sh" })).status).toBe(400);
+    cookie = "";
+    expect((await post("/api/create", { folder: folders[0]!.id, agent: "claude" })).status).toBe(401);
+    expect((await get("/api/folders")).status).toBe(401);
+    expect(created).toHaveLength(1);
+  });
+
+  it("types photos in as file paths, then presses Enter", async () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]);
+    const res = await post("/api/send", { card: "c1", text: "이거 봐줘", images: [jpeg.toString("base64")] });
+    expect(res.status).toBe(200);
+    const typed = writes.map(([, data]) => data);
+    const file = /'(.+\.jpg)'/.exec(typed[0]!)![1]!;
+    expect(readFileSync(file)).toEqual(jpeg);
+    expect(typed.slice(1)).toEqual([" ", "\x1b[200~이거 봐줘\x1b[201~", "\r"]);
+    for (const images of [["aGVsbG8="], "x", Array(5).fill(jpeg.toString("base64"))]) {
+      expect((await post("/api/send", { card: "c1", text: "", images })).status).toBe(400);
+    }
+  });
+
+  it("stops a turn, but not while a prompt waits for an answer", async () => {
+    expect((await post("/api/stop", { card: "c1" })).status).toBe(200);
+    sessions[0]!.status = "waiting";
+    expect((await post("/api/stop", { card: "c1" })).status).toBe(409);
+    expect(interrupted).toEqual(["c1"]);
+  });
+
+  it("shows the list's last message without markdown marks", () => {
+    expect(plainPreview("## 결과\n- 테스트 **42개** `npm test` [문서](http://a) my_var_name")).toBe(
+      "결과 테스트 42개 npm test 문서 my_var_name"
+    );
   });
 
   it("lists each card with its newest message", async () => {
@@ -280,5 +336,37 @@ describe("remote server", () => {
     expect(status.url).toBeNull();
     expect(released).toHaveBeenCalledTimes(1);
     await expect(get("/api/state")).rejects.toThrow();
+  });
+});
+
+describe("phone notifications", () => {
+  it("speaks up only for a new wait, or the end of a turn", () => {
+    const alerts = createAlertTracker();
+    const feed = (status: string, asking = false) => alerts([{ cardId: "a", status, asking }]).map((a) => a.kind);
+    expect(feed("done")).toEqual([]);
+    expect(feed("running")).toEqual([]);
+    expect(feed("running", true)).toEqual(["waiting"]);
+    expect(feed("running", true)).toEqual([]);
+    expect(feed("running")).toEqual([]);
+    expect(feed("done")).toEqual(["done"]);
+    expect(feed("idle")).toEqual([]);
+    expect(feed("done")).toEqual([]);
+  });
+
+  it("only posts to real push services, and forgets a dropped subscription", async () => {
+    const keys = { p256dh: "p", auth: "a" };
+    const good = { endpoint: "https://web.push.apple.com/abc", keys };
+    for (const endpoint of ["http://web.push.apple.com/a", "https://127.0.0.1/a", "https://push.apple.com.evil.test/a", "https://fcm.googleapis.com:8443/a"]) {
+      expect(parseSubscription({ endpoint, keys })).toBeNull();
+    }
+    const send = vi.fn().mockRejectedValue({ statusCode: 410 });
+    const push = createRemotePush({ file: () => path.join(dir, "push.json"), send });
+    expect(push.subscribe("d1", good)).toBe(true);
+    const message = { title: "t", body: "b", cardId: "c" };
+    await push.notify(message, "https://x.ts.net", new Set(["d1"]));
+    expect(send).not.toHaveBeenCalled();
+    await push.notify(message, "https://x.ts.net", new Set());
+    await push.notify(message, "https://x.ts.net", new Set());
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });

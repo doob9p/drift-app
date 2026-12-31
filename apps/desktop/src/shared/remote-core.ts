@@ -18,6 +18,17 @@ export type RemoteCard = {
 
 export type RemoteState = { cards: RemoteCard[]; prompts: ClaudePrompt[] };
 
+export const REMOTE_AGENTS = ["claude", "codex", "gemini"] as const;
+export type RemoteAgent = (typeof REMOTE_AGENTS)[number];
+
+export const isRemoteAgent = (v: unknown): v is RemoteAgent => REMOTE_AGENTS.includes(v as RemoteAgent);
+
+/**
+ * A folder a phone may start a session in. It sends back `id`, never a path.
+ * `parent`: the enclosing folder's name, to tell two "app" folders apart.
+ */
+export type RemoteFolder = { id: string; name: string; parent: string; /** Last used, ms; 0 = unknown. */ at: number };
+
 export type RemoteDocKind = "pdf" | "sheet" | "image" | "markdown" | "text";
 
 /** A document card on the board. `name`: the file name, "" for a memo. */
@@ -45,12 +56,30 @@ export function isRemoteKey(v: unknown): v is RemoteKey {
 }
 
 export const REMOTE_MAX_TEXT = 20_000;
+export const REMOTE_MAX_IMAGES = 4;
+/** Per photo, after the phone has shrunk it. */
+export const REMOTE_MAX_IMAGE_BYTES = 3 * 1024 * 1024;
+
+/** A message as one line for the list: markdown marks out, the words kept. */
+export function plainPreview(text: string): string {
+  return text
+    .replace(/```[\w-]*/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+)/gm, "")
+    .replace(/(\*\*|__|~~)(?=\S)([\s\S]*?\S)\1/g, "$2")
+    .replace(/`([^`\n]*)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 /** What the settings screen on the Mac shows. */
 export type RemoteStatus = {
   enabled: boolean;
   /** Listening address, e.g. http://100.64.0.2:47615; null while off or waiting for Tailscale. */
   url: string | null;
-  error: "no_tailscale" | "port_in_use" | "failed" | null;
+  /** Phone notifications, which need the https address. */
+  push: boolean;
+  /** no_https: remote access works, but over http and without notifications. */
+  error: "no_tailscale" | "no_https" | "port_in_use" | "failed" | null;
   devices: { id: string; name: string; createdAt: number; lastSeen: number; connected: boolean }[];
 };

@@ -90,6 +90,15 @@ test("a paired phone sees a card, answers its approval and types into it", async
   await expect(phone.locator(".term .xterm-rows")).toContainText("폰에서-2");
   await phone.screenshot({ path: "test-results/remote-phone-terminal.png" });
 
+  // A photo: shrunk on the phone, typed into the card as a file path.
+  await phone.locator('input[type="file"]').setInputFiles(path.resolve(__dirname, "../src/remote/public/mark.png"));
+  await expect(phone.locator(".tray img")).toHaveCount(1);
+  await phone.screenshot({ path: "test-results/remote-phone-photo.png" });
+  await phone.locator(".composer textarea").fill("");
+  await phone.getByRole("button", { name: /^(보내기|Send)$/ }).click();
+  await expect(phone.locator(".tray img")).toHaveCount(0);
+  await expect(phone.locator(".term .xterm-rows")).toContainText(".jpg");
+
   // A file pinned on the board can be read on the phone.
   const doc = path.join(drift.project, "plan.md");
   writeFileSync(doc, "# 배포 계획\n");
@@ -103,12 +112,40 @@ test("a paired phone sees a card, answers its approval and types into it", async
   await expect(phone.locator("article h1")).toHaveText("배포 계획");
   await phone.screenshot({ path: "test-results/remote-phone-doc.png" });
 
+  // Settings: without https on the Mac, the notification switch says why it is off.
+  await phone.getByRole("button", { name: "Back" }).click();
+  await phone.getByRole("button", { name: /^(설정|Settings)$/ }).click();
+  await expect(phone.locator(".settings p")).toHaveText(/Mac|맥/);
+  await expect(phone.locator(".setting input")).toBeDisabled();
+  await phone.screenshot({ path: "test-results/remote-phone-settings.png" });
+  await phone.getByRole("button", { name: "Back" }).click();
+  await phone.locator(".row", { hasText: "원격 카드" }).click();
+
+  // A new session from the phone: the card opens on the Mac and the phone lands in it.
+  await phone.getByRole("button", { name: "Back" }).click();
+  await phone.getByRole("button", { name: /^(대화|Chats)$/ }).click();
+  await phone.screenshot({ path: "test-results/remote-phone-list.png" });
+  const cards = await page.locator(".board-card-claude").count();
+  await phone.getByRole("button", { name: /^(새 세션|New session)$/ }).click();
+  await expect(phone.locator(".folders .row", { hasText: "proj" })).toBeVisible();
+  await phone.screenshot({ path: "test-results/remote-phone-new.png" });
+  await phone.locator(".folders .row", { hasText: "proj" }).click();
+  await expect(page.locator(".board-card-claude")).toHaveCount(cards + 1);
+  await expect(phone.locator(".composer textarea")).toBeVisible();
+  await expect(phone.locator("h1")).toHaveText(/proj/);
+
   // A second pairing by pasting the link, as a home-screen app has to.
   await phone.evaluate(() => fetch("/api/state"));
   await phone.context().clearCookies();
   await phone.reload();
   await page.locator("#settings-remote button", { hasText: /^(휴대폰 연결|Connect a phone)$/ }).click();
   const second = await page.locator(".settings-remote-qr img").getAttribute("data-url");
+  // Nothing pasted, or not a link: say so instead of doing nothing.
+  await phone.locator(".pair button").click();
+  await expect(phone.locator(".problem")).toHaveText(/링크|link/);
+  await phone.locator(".pair input").fill("hello");
+  await phone.locator(".pair button").click();
+  await expect(phone.locator(".problem")).toBeVisible();
   await phone.locator(".pair input").fill(second!);
   await phone.locator(".pair button").click();
   await expect(phone.locator(".row", { hasText: "원격 카드" })).toBeVisible();
@@ -121,4 +158,5 @@ test("a paired phone sees a card, answers its approval and types into it", async
     await expect(revoke).toHaveCount(left - 1);
   }
   await expect(phone.locator(".message")).toHaveText(/QR/);
+  await phone.screenshot({ path: "test-results/remote-phone-pair.png" });
 });

@@ -52,10 +52,15 @@ export function createRemoteSettings(host: HTMLElement, api: RemoteBridge) {
   }
 
   /** Same switch as the other settings: an invisible checkbox over a drawn track. */
-  function switchRow(label: string, checked: boolean, onChange: (on: boolean) => void): HTMLElement {
+  function switchRow(
+    id: string,
+    label: string,
+    checked: boolean,
+    onChange: (on: boolean) => void
+  ): HTMLElement {
     const input = node("input", "settings-toggle");
     input.type = "checkbox";
-    input.id = "settings-remote-enabled";
+    input.id = id;
     input.checked = checked;
     input.onchange = () => onChange(input.checked);
     const track = node("span", "settings-switch-track");
@@ -77,9 +82,17 @@ export function createRemoteSettings(host: HTMLElement, api: RemoteBridge) {
     if (!current.url) hideQr();
 
     const parts: HTMLElement[] = [
-      switchRow(t("settings.remote.enable"), current.enabled, (on) => void api.setEnabled(on).then(update)),
+      switchRow("settings-remote-enabled", t("settings.remote.enable"), current.enabled, (on) =>
+        void api.setEnabled(on).then(update)
+      ),
       node("p", "settings-hint", t("settings.remote.warning")),
     ];
+    if (current.enabled) {
+      parts.push(
+        switchRow("settings-remote-push", t("settings.remote.push"), current.push, (on) => void api.setPush(on).then(update)),
+        node("p", "settings-hint", t("settings.remote.pushHint"))
+      );
+    }
 
     if (current.error) parts.push(node("p", "settings-remote-error", t(`settings.remote.error.${current.error}`)));
     if (current.url) {

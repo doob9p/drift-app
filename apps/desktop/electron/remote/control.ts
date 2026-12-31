@@ -2,14 +2,18 @@
  * Remote access as main.ts sees it: the on/off switch, the server, the terminal
  * mirrors and keeping the Mac awake. Nothing runs while it is off.
  */
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ClaudePrompt, ClaudePromptAnswer } from "../../src/shared/claude-prompts-core";
 import { isPromptAnswerKey } from "../../src/shared/claude-prompts-core";
 import type { ChatSnapshot } from "../../src/shared/claude-chat-core";
-import { REMOTE_KEYS, type RemoteStatus } from "../../src/shared/remote-core";
-import { AWAITING_APPROVAL_ERROR, isAwaitingApproval, submitPrompt } from "../inbox/paste";
+import { REMOTE_KEYS, plainPreview, type RemoteAgent, type RemoteStatus } from "../../src/shared/remote-core";
+import { AWAITING_APPROVAL_ERROR, bracketedPaste, isAwaitingApproval, submitPrompt } from "../inbox/paste";
+import { createAlertTracker, type AlertKind } from "./alerts";
 import { createRemoteAuth } from "./auth";
+import { tailscaleCert, type RemoteTls } from "./https";
+import { createRemotePush, type PushSender } from "./push";
 import { createRemoteDocs, type RemoteDocsDeps } from "./docs";
 import { createRemoteServer } from "./server";
 import { createTermMirror, type TermMirror } from "./mirror";
@@ -19,6 +23,13 @@ import { tailscaleAddress } from "./tailscale";
 export const REMOTE_PORT = 47615;
 /** Tailscale may come up after Drift does, or change address. */
 const RECHECK_MS = 15_000;
+/** Certificates are asked for again this often (renewal); a failed request waits this long. */
+const CERT_RENEW_MS = 24 * 60 * 60_000;
+const CERT_RETRY_MS = 10 * 60_000;
+const ALERT_TEXT: Record<"ko" | "en", Record<AlertKind, string>> = {
+  ko: { waiting: "확인을 기다리고 있어요", done: "작업이 끝났어요", error: "오류가 났어요" },
+  en: { waiting: "Waiting for you", done: "Finished", error: "Ran into an error" },
+};
 
 export type RemoteSession = {
   cardId: string;
@@ -35,6 +46,11 @@ export type RemoteControlDeps = {
   staticDir: string;
   sessions: () => RemoteSession[];
   docs: RemoteDocsDeps;
+  /** Project folders this Mac already knows: the only places a phone can start a session. */
+  folders: () => Promise<{ path: string; at: number }[]>;
+  /** Stops the agent's turn, as the Mac's own stop button does. */
+  interrupt: (cardId: string) => void;
+  create: (cwd: string, agent: RemoteAgent) => Promise<{ cardId: string } | { error: string }>;
   tabSize: (tabId: string) => { cols: number; rows: number };
   /** Makes the TUI redraw, to fill a mirror that started late. */
   redraw: (tabId: string) => void;
@@ -50,6 +66,10 @@ export type RemoteControlDeps = {
   onStatus: (status: RemoteStatus) => void;
   /** Tests bind to loopback; otherwise the Tailscale address is used. */
   address?: () => string | null;
+  locale?: () => string;
+  /** Tests stand in for Tailscale's certificate and the push services. */
+  tls?: () => Promise<RemoteTls>;
+  sendPush?: PushSender;
   port?: number;
 };
 
@@ -58,6 +78,14 @@ export function createRemoteControl(deps: RemoteControlDeps) {
   const auth = createRemoteAuth({ file: path.join(deps.dataDir(), "remote-devices.json") });
   const mirrors = new Map<string, TermMirror>();
   let enabled = false;
+  let pushOn = false;
+  /** Whether the running server is https. */
+  let secure = false;
+  let certAt = 0;
+  let certFailedAt = 0;
+  const alerts = createAlertTracker();
+  const push = createRemotePush({ file: () => path.join(deps.dataDir(), "remote-push.json"), send: deps.sendPush });
+  const getTls = deps.tls ?? (() => tailscaleCert(path.join(deps.dataDir(), "remote-tls")));
   let bound: string | null = null;
   let error: RemoteStatus["error"] = null;
   let release: (() => void) | null = null;
@@ -68,6 +96,33 @@ export function createRemoteControl(deps: RemoteControlDeps) {
 
   const sessionOf = (cardId: string) => deps.sessions().find((s) => s.cardId === cardId);
   const sessionByTab = (tabId: string) => deps.sessions().find((s) => s.tabId === tabId);
+
+  const folderId = (cwd: string) => createHash("sha256").update(cwd).digest("hex").slice(0, 16);
+  let creating = false;
+  /** Cards a photo message is still being typed into. */
+  const typing = new Set<string>();
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const quote = (file: string) => `'${file.replace(/'/g, process.platform === "win32" ? "''" : `'\\''`)}'`;
+
+  /** Pictures go in as pasted paths, which is what the CLIs attach (same as the Mac's chat box). */
+  async function sendWithImages(cardId: string, tabId: string, text: string, images: Buffer[]) {
+    const folder = path.join(deps.dataDir(), "remote-uploads");
+    mkdirSync(folder, { recursive: true });
+    for (const image of images) {
+      const file = path.join(folder, `${randomUUID()}.jpg`);
+      writeFileSync(file, image, { mode: 0o600 });
+      if (!deps.write(tabId, bracketedPaste(quote(file)))) return { error: "gone" };
+      await wait(250);
+      deps.write(tabId, " ");
+    }
+    if (text) deps.write(tabId, bracketedPaste(text, "\n"));
+    // Enter in the same write would be read as part of the paste.
+    await wait(500);
+    const now = sessionOf(cardId);
+    if (!now) return { error: "gone" };
+    if (isAwaitingApproval(now)) return { error: AWAITING_APPROVAL_ERROR };
+    return deps.write(now.tabId, "\r") ? { ok: true as const } : { error: "gone" };
+  }
 
   function mirrorFor(tabId: string): TermMirror {
     let mirror = mirrors.get(tabId);
@@ -82,6 +137,26 @@ export function createRemoteControl(deps: RemoteControlDeps) {
     auth,
     staticDir: deps.staticDir,
     docs: createRemoteDocs(deps.docs),
+    folders: async () =>
+      (await deps.folders())
+        .sort((a, b) => b.at - a.at)
+        .map((f) => ({
+          id: folderId(f.path),
+          name: path.basename(f.path) || f.path,
+          parent: path.basename(path.dirname(f.path)),
+          at: f.at,
+        })),
+    create: async (id, agent) => {
+      // One at a time: a repeated tap must not open a pile of cards.
+      if (creating) return { error: "busy" };
+      creating = true;
+      try {
+        const cwd = (await deps.folders()).find((f) => folderId(f.path) === id)?.path;
+        return cwd ? await deps.create(cwd, agent) : { error: "no_folder" };
+      } finally {
+        creating = false;
+      }
+    },
     cards: () =>
       deps.sessions().map((s) => ({
         cardId: s.cardId,
@@ -98,11 +173,27 @@ export function createRemoteControl(deps: RemoteControlDeps) {
       const session = sessionOf(cardId);
       return session ? deps.chat(session, rev, pages) : null;
     },
-    send: (cardId, text) => {
+    stop: (cardId) => {
+      const session = sessionOf(cardId);
+      // Esc on a permission prompt would reject it.
+      if (!session || isAwaitingApproval(session)) return false;
+      deps.interrupt(cardId);
+      return true;
+    },
+    send: async (cardId, text, images) => {
       const session = sessionOf(cardId);
       if (!session) return { error: "no_card" };
       // An Enter here would answer the permission prompt.
       if (isAwaitingApproval(session)) return { error: AWAITING_APPROVAL_ERROR };
+      if (typing.has(cardId)) return { error: "busy" };
+      if (images.length) {
+        typing.add(cardId);
+        try {
+          return await sendWithImages(cardId, session.tabId, text, images);
+        } finally {
+          typing.delete(cardId);
+        }
+      }
       const sent = submitPrompt(session, text, {
         write: deps.write,
         latest: () => sessionOf(cardId),
@@ -123,6 +214,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
       return session ? mirrorFor(session.tabId).snapshot() : null;
     },
     onDevicesChanged: () => deps.onStatus(status()),
+    push,
   });
 
   function status(): RemoteStatus {
@@ -130,6 +222,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
     return {
       enabled,
       url: server.url(),
+      push: pushOn,
       error,
       devices: auth.list().map((d) => ({ ...d, connected: connected.has(d.id) })),
     };
@@ -143,7 +236,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
         const chat = await deps.chat(s, seen?.rev ?? "", 1).catch(() => null);
         if (!chat) return;
         const item = [...chat.items].reverse().find((i) => i.kind === "user" || i.kind === "assistant");
-        const last = item && "text" in item ? { text: item.text.replace(/\s+/g, " ").slice(0, 120), at: item.at } : undefined;
+        const last = item && "text" in item ? { text: plainPreview(item.text).slice(0, 120), at: item.at } : undefined;
         previews.set(s.cardId, { rev: chat.rev, last });
       })
     );
@@ -157,6 +250,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
   function stopServer(): void {
     server.stop();
     bound = null;
+    secure = false;
     release?.();
     release = null;
     dropMirrors();
@@ -166,13 +260,27 @@ export function createRemoteControl(deps: RemoteControlDeps) {
   async function sync(): Promise<void> {
     const before = JSON.stringify([server.url(), error]);
     const address = enabled ? (deps.address ?? tailscaleAddress)() : null;
-    if (address !== bound || !server.url()) {
+    const wantsTls = pushOn && !!address && Date.now() - certFailedAt >= CERT_RETRY_MS;
+    let tls: RemoteTls | null = null;
+    if (wantsTls && (!secure || address !== bound || Date.now() - certAt >= CERT_RENEW_MS)) {
+      try {
+        tls = await getTls();
+        certAt = Date.now();
+      } catch (err) {
+        certFailedAt = certAt = Date.now();
+        console.warn("[remote] no certificate", (err as Error).message);
+      }
+    }
+    if (tls && secure && address === bound) server.renew(tls);
+    const changeScheme = (!!tls && !secure) || (!pushOn && secure);
+    if (address !== bound || !server.url() || changeScheme) {
       stopServer();
       error = null;
       if (enabled && !address) error = "no_tailscale";
       else if (address) {
         try {
-          await server.start(address, deps.port ?? REMOTE_PORT);
+          await server.start(address, deps.port ?? REMOTE_PORT, tls);
+          secure = !!tls;
           bound = address;
           release = deps.keepAwake();
           for (const s of deps.sessions()) {
@@ -185,6 +293,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
         }
       }
     }
+    if (server.url()) error = pushOn && !secure ? "no_https" : null;
     if (JSON.stringify([server.url(), error]) !== before) deps.onStatus(status());
   }
 
@@ -199,13 +308,34 @@ export function createRemoteControl(deps: RemoteControlDeps) {
     timer = enabled ? setInterval(() => void apply(), RECHECK_MS) : null;
   }
 
+  function watchAlerts(): void {
+    const asking = new Set(deps.prompts.list().map((p) => p.cardId));
+    const sessions = deps.sessions();
+    const found = alerts(sessions.map((s) => ({ cardId: s.cardId, status: s.status, asking: asking.has(s.cardId) })));
+    const url = server.url();
+    if (!url || !secure) return;
+    const text = ALERT_TEXT[deps.locale?.() === "ko" ? "ko" : "en"];
+    for (const a of found) {
+      // Title and state only: a lock screen is no place for commands or answers.
+      const title = sessions.find((s) => s.cardId === a.cardId)?.title ?? "Drift";
+      void push.notify({ title, body: text[a.kind], cardId: a.cardId }, url, server.connected());
+    }
+  }
+
+  function save(): void {
+    mkdirSync(deps.dataDir(), { recursive: true });
+    writeFileSync(settingsFile(), JSON.stringify({ enabled, push: pushOn }), { encoding: "utf8", mode: 0o600 });
+  }
+
   return {
     status,
 
     /** Restores the switch from the last run. */
     async init(): Promise<void> {
       try {
-        enabled = (JSON.parse(readFileSync(settingsFile(), "utf8")) as { enabled?: unknown }).enabled === true;
+        const saved = JSON.parse(readFileSync(settingsFile(), "utf8")) as { enabled?: unknown; push?: unknown };
+        enabled = saved.enabled === true;
+        pushOn = saved.push === true;
       } catch {
         enabled = false;
       }
@@ -215,10 +345,16 @@ export function createRemoteControl(deps: RemoteControlDeps) {
 
     setEnabled(next: boolean): Promise<RemoteStatus> {
       enabled = next;
-      mkdirSync(deps.dataDir(), { recursive: true });
-      writeFileSync(settingsFile(), JSON.stringify({ enabled }), { encoding: "utf8", mode: 0o600 });
+      save();
       if (!enabled) auth.cancelCode();
       watch();
+      return apply();
+    },
+
+    setPush(next: boolean): Promise<RemoteStatus> {
+      pushOn = next;
+      certFailedAt = 0;
+      save();
       return apply();
     },
 
@@ -229,7 +365,10 @@ export function createRemoteControl(deps: RemoteControlDeps) {
     },
 
     revoke(id: string): RemoteStatus {
-      if (auth.revoke(id)) server.kick(id);
+      if (auth.revoke(id)) {
+        push.remove(id);
+        server.kick(id);
+      }
       return status();
     },
 
@@ -256,6 +395,8 @@ export function createRemoteControl(deps: RemoteControlDeps) {
 
     /** Cards, statuses or prompts changed. Coalesced: hooks arrive in bursts. */
     changed(): void {
+      // Not coalesced: a status that comes and goes within 100ms still counts.
+      watchAlerts();
       if (!server.url() || publishTimer) return;
       publishTimer = setTimeout(() => {
         publishTimer = null;

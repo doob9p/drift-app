@@ -63,6 +63,8 @@ export default defineConfig({
                 "electron-updater",
                 // 번들하면 node:stream interop 에서 시작 시 죽는다
                 "iconv-lite",
+                // web-push 의 프록시 모듈이 있을 때만 require 하는 선택 의존성(설치하지 않음)
+                "kerberos",
                 "node-pty",
                 // 회의 녹음: 네이티브 애드온(.node)이라 번들하지 않고 런타임에 require 한다
                 "pyannote-cpp-node",

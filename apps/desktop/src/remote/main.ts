@@ -1,11 +1,21 @@
 /** The phone page: agent cards, their conversation and terminal, approvals and input. */
-import type { RemoteCard, RemoteDoc, RemoteKey, RemoteScreen, RemoteState } from "../shared/remote-core";
+import {
+  REMOTE_MAX_IMAGES,
+  type RemoteCard,
+  type RemoteDoc,
+  type RemoteKey,
+  type RemoteScreen,
+  type RemoteState,
+} from "../shared/remote-core";
 import { call } from "./api";
 import { avatar, chatView, shortTime } from "./chat";
 import { docList, docView } from "./docs";
 import { el, icon } from "./dom";
+import { newSessionSheet } from "./new-session";
+import { shrinkPhoto, type Photo } from "./photo";
 import { promptList } from "./prompts";
-import { statusLabel, t } from "./strings";
+import { notificationPrompt, settingsView } from "./settings";
+import { statusLabel, t, type StringKey } from "./strings";
 import { terminalView } from "./terminal";
 import "./style.css";
 
@@ -43,28 +53,83 @@ const brand = () =>
     { className: "brand" },
     el("img", { className: "mark", src: "/mark.png", alt: "" }),
     el("img", { className: "word", src: "/word.png", alt: "Drift" }),
-    el("span", { textContent: t("connected") })
+    el("span", { textContent: t("connected") }),
+    el("button", { type: "button", className: "icon gear", ariaLabel: t("settings"), onclick: showSettings }, icon(GEAR))
   );
 
-/** `withPaste`: a home-screen app cannot be opened by the camera, so it takes the link as text. */
-function showMessage(text: string, withPaste = true): void {
+const GEAR =
+  "M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 3.6 14H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 2.7-1.1V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0 1.1 2.7h.3a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1.3z";
+
+function showSettings(): void {
+  leave();
+  home = "chats";
+  const view = settingsView();
+  cleanup = view.dispose;
+  root.replaceChildren(
+    el("header", {}, backButton(showList), el("h1", { textContent: t("settings") })),
+    banner,
+    view.node
+  );
+  connect();
+}
+
+/** The first screen of a phone that is not connected: what to do, in order. */
+function showMessage(text: string): void {
   stream?.close();
   stream = null;
   cleanup();
   cleanup = () => {};
   update = () => {};
+  // A home-screen app cannot be opened by the camera, so it takes the link as text.
+  const installed = matchMedia("(display-mode: standalone)").matches;
   const link = el("input", { type: "text", placeholder: t("pasteLink"), autocomplete: "off" });
-  const form = el("form", { className: "pair" }, link, el("button", { className: "primary", textContent: t("connect") }));
-  form.onsubmit = (e) => {
+  const connectButton = el("button", { className: "primary", textContent: t("connect") });
+  const problem = el("p", { className: "problem", role: "alert", hidden: true });
+  const form = el("form", { className: "pair", noValidate: true }, link, problem, connectButton);
+  const explain = (key: StringKey) => {
+    problem.textContent = t(key);
+    problem.hidden = false;
+  };
+  link.oninput = () => (problem.hidden = true);
+  form.onsubmit = async (e) => {
     e.preventDefault();
     const code = /code=([\w-]+)/.exec(link.value)?.[1];
-    if (code) void pair(code).then(start);
+    if (!code) {
+      explain(link.value.trim() ? "notALink" : "emptyLink");
+      return;
+    }
+    problem.hidden = true;
+    connectButton.disabled = true;
+    connectButton.textContent = t("connecting");
+    const status = await requestPair(code);
+    connectButton.disabled = false;
+    connectButton.textContent = t("connect");
+    if (status === 200) void start();
+    else explain(status === 401 ? "badCode" : "unreachable");
   };
-  root.replaceChildren(el("p", { className: "message", textContent: text }), withPaste ? form : "");
+  const steps = [t("step1"), t("step2"), t(installed ? "step3Paste" : "step3Scan")];
+  root.replaceChildren(
+    el(
+      "div",
+      { className: "scroll welcome" },
+      el(
+        "div",
+        { className: "logo" },
+        el("img", { className: "mark", src: "/mark.png", alt: "" }),
+        el("img", { className: "word", src: "/word.png", alt: "Drift" })
+      ),
+      el("div", { className: "crew" }, avatar("codex"), avatar("claude"), avatar("gemini")),
+      el("h2", { textContent: t("welcome") }),
+      el("p", { className: "message", textContent: text }),
+      el("ol", {}, ...steps.map((step) => el("li", { textContent: step }))),
+      form,
+      el("small", { textContent: t("needTailscale") })
+    )
+  );
 }
 
 /** Trades the one-time code for this device's cookie. */
-async function pair(code: string): Promise<boolean> {
+async function requestPair(code: string): Promise<number> {
   const name = /iPhone/.test(navigator.userAgent)
     ? "iPhone"
     : /iPad/.test(navigator.userAgent)
@@ -72,9 +137,7 @@ async function pair(code: string): Promise<boolean> {
       : /Android/.test(navigator.userAgent)
         ? "Android"
         : "Browser";
-  const ok = (await call("/api/pair", { code, name })).status === 200;
-  if (!ok) showMessage(t("badCode"));
-  return ok;
+  return (await call("/api/pair", { code, name })).status;
 }
 
 function connect(): void {
@@ -109,13 +172,44 @@ function connect(): void {
 
 const waiting = (c: RemoteCard) => c.status === "waiting" || state.prompts.some((p) => p.cardId === c.cardId);
 
+const TAB_ICONS = {
+  chats: "M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z",
+  docs: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h4",
+};
+/** The bottom sheet on screen: new session, or the notification question. */
+let sheet: { node: HTMLElement; close: () => void } | null = null;
+let asked = false;
+
+function openNewSession(): void {
+  sheet?.close();
+  sheet = newSessionSheet((cardId) => {
+    // The card is opened by a tap here, so read it before the next stream event.
+    void call("/api/state").then((res) => {
+      if (res.status === 200) state = res.body as unknown as RemoteState;
+      showCard(cardId);
+    });
+  });
+  root.append(sheet.node);
+}
+
 function homeTabs(on: "chats" | "docs"): HTMLElement {
   const tab = (name: "chats" | "docs", go: () => void) =>
-    el("button", { type: "button", className: name === on ? "on" : "", textContent: t(name), onclick: go });
-  return el("nav", { className: "tabbar" }, tab("chats", showList), tab("docs", showDocs));
+    el(
+      "button",
+      { type: "button", className: name === on ? "tab on" : "tab", onclick: go },
+      el("i", {}, icon(TAB_ICONS[name])),
+      el("span", { textContent: t(name) })
+    );
+  const add = el(
+    "button",
+    { type: "button", className: "add", ariaLabel: t("newSession"), onclick: openNewSession },
+    icon("M12 5v14M5 12h14")
+  );
+  return el("nav", { className: "tabbar" }, tab("chats", showList), add, tab("docs", showDocs));
 }
 
 function leave(): void {
+  sheet?.close();
   cleanup();
   cleanup = () => {};
   update = () => {};
@@ -127,6 +221,16 @@ function showList(): void {
   home = "chats";
   const list = el("div", { className: "scroll list" });
   root.replaceChildren(brand(), banner, list, homeTabs("chats"));
+  if (!asked) {
+    asked = true;
+    void notificationPrompt().then((prompt) => {
+      // Only if the list is still what is on screen.
+      if (!prompt || !list.isConnected) return;
+      sheet?.close();
+      sheet = prompt;
+      root.append(prompt.node);
+    });
+  }
   update = () => {
     const cards = [...state.cards].sort((a, b) => Number(waiting(b)) - Number(waiting(a)));
     list.replaceChildren(
@@ -136,7 +240,7 @@ function showList(): void {
             return el(
               "button",
               { type: "button", className: "row", onclick: () => showCard(c.cardId) },
-              avatar(c.agent),
+              avatar(c.agent, status),
               el(
                 "span",
                 {},
@@ -188,6 +292,11 @@ function showDoc(doc: RemoteDoc): void {
 
 /** What was typed but not sent, per card. */
 const drafts = new Map<string, string>();
+const photoDrafts = new Map<string, Photo[]>();
+
+const SEND_ICON = "M12 19V5M6 11l6-6 6 6";
+const STOP_ICON = "M8 8h8v8H8z";
+const PHOTO_ICON = "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.5 9h.01";
 
 function showCard(cardId: string): void {
   cleanup();
@@ -209,28 +318,90 @@ function showCard(cardId: string): void {
   let chat: ReturnType<typeof chatView> | null = null;
 
   const input = el("textarea", { rows: 1, placeholder: t("placeholder"), value: drafts.get(cardId) ?? "" });
-  const send = el("button", { type: "button", className: "send", ariaLabel: t("send") }, icon("M12 19V5M6 11l6-6 6 6"));
+  const send = el("button", { type: "button", className: "send" });
+  const photos = photoDrafts.get(cardId) ?? [];
+  photoDrafts.set(cardId, photos);
+  const tray = el("div", { className: "tray" });
+  let running = false;
+  let sending = false;
+  /** With nothing to send while the agent works, the button stops it. */
+  let stops = false;
   const typed = () => {
     drafts.set(cardId, input.value);
-    send.disabled = !input.value.trim();
+    const empty = !input.value.trim() && !photos.length;
+    stops = running && empty && !sending;
+    send.classList.toggle("stop", stops);
+    send.ariaLabel = t(stops ? "stop" : "send");
+    send.replaceChildren(icon(stops ? STOP_ICON : SEND_ICON));
+    send.disabled = sending || (empty && !stops);
   };
+  const showPhotos = () => {
+    tray.hidden = !photos.length;
+    tray.replaceChildren(
+      ...photos.map((photo) =>
+        el(
+          "button",
+          {
+            type: "button",
+            ariaLabel: t("removePhoto"),
+            onclick: () => {
+              photos.splice(photos.indexOf(photo), 1);
+              showPhotos();
+            },
+          },
+          el("img", { src: photo.url, alt: "" })
+        )
+      )
+    );
+    typed();
+  };
+  const picker = el("input", { type: "file", accept: "image/*", multiple: true, hidden: true });
+  picker.onchange = async () => {
+    const files = [...(picker.files ?? [])];
+    picker.value = "";
+    if (photos.length + files.length > REMOTE_MAX_IMAGES) fail(t("tooManyPhotos"));
+    for (const file of files.slice(0, REMOTE_MAX_IMAGES - photos.length)) {
+      try {
+        photos.push(await shrinkPhoto(file));
+      } catch {
+        fail(t("photoFailed"));
+      }
+    }
+    showPhotos();
+  };
+  const attach = el(
+    "button",
+    { type: "button", className: "attach", ariaLabel: t("photo"), onclick: () => picker.click() },
+    icon(PHOTO_ICON)
+  );
   input.oninput = typed;
-  typed();
   // Tapping a button must not take focus from the text box, or the keyboard closes.
   const keepKeyboard = (e: Event) => e.preventDefault();
   send.onpointerdown = keepKeyboard;
   send.onclick = async () => {
+    if (stops) {
+      if ((await call("/api/stop", { card: cardId })).status !== 200) fail(t("sendFailed"));
+      return;
+    }
     const text = input.value;
-    if (!text.trim()) return;
-    send.disabled = true;
-    const res = await call("/api/send", { card: cardId, text });
-    send.disabled = false;
+    const sent = [...photos];
+    if (sending || (!text.trim() && !sent.length)) return;
+    sending = true;
+    typed();
+    const res = await call(
+      "/api/send",
+      { card: cardId, text, ...(sent.length ? { images: sent.map((p) => p.data) } : {}) },
+      sent.length ? 60_000 : undefined
+    );
+    sending = false;
     if (res.status !== 200) {
-      fail(res.status === 409 ? t("awaiting") : t("sendFailed"));
+      typed();
+      fail(res.status === 409 && res.body.error !== "busy" && res.body.error !== "gone" ? t("awaiting") : t("sendFailed"));
       return;
     }
     input.value = "";
-    typed();
+    photos.splice(0, sent.length);
+    showPhotos();
     chat?.sent(text);
   };
   // With a real keyboard Enter sends; on a touch keyboard it is a new line.
@@ -309,7 +480,7 @@ function showCard(cardId: string): void {
     body,
     prompts.node,
     error,
-    el("footer", {}, el("div", { className: "composer" }, more, input, send), drawer)
+    el("footer", {}, tray, el("div", { className: "composer" }, more, attach, input, send), drawer, picker)
   );
   update = () => {
     const card = state.cards.find((c) => c.cardId === cardId);
@@ -322,6 +493,8 @@ function showCard(cardId: string): void {
     status.textContent = `${card.agent.charAt(0).toUpperCase()}${card.agent.slice(1)} · ${statusLabel(current)}`;
     status.className = `status ${current}`;
     chat?.busy(current === "running");
+    running = current === "running";
+    typed();
     prompts.update(state.prompts.filter((p) => p.cardId === cardId));
   };
   cleanup = () => {
@@ -329,6 +502,7 @@ function showCard(cardId: string): void {
     term = null;
     window.clearTimeout(errorTimer);
   };
+  showPhotos();
   select(tab);
 }
 
@@ -350,13 +524,16 @@ function followKeyboard(): void {
   fit();
 }
 
-async function start(paired?: boolean): Promise<void> {
-  if (paired === false) return;
+async function start(): Promise<void> {
   const code = new URLSearchParams(location.hash.slice(1)).get("code");
   if (code) {
     // The code is single-use; keep it out of history and the home-screen shortcut.
     history.replaceState(null, "", location.pathname);
-    if (!(await pair(code))) return;
+    const status = await requestPair(code);
+    if (status !== 200) {
+      showMessage(t(status === 401 ? "badCode" : "unreachable"));
+      return;
+    }
   }
   const res = await call("/api/state");
   if (res.status === 401) {
@@ -366,11 +543,32 @@ async function start(paired?: boolean): Promise<void> {
   if (res.status === 200) state = res.body as unknown as RemoteState;
   followKeyboard();
   showList();
+  // Opened by tapping a notification.
+  const wanted = /card=([^&]+)/.exec(location.hash)?.[1];
+  if (wanted) {
+    history.replaceState(null, "", location.pathname);
+    openFromNotification(decodeURIComponent(wanted));
+  }
 }
+
+function openFromNotification(cardId: string): void {
+  if (!state.cards.some((c) => c.cardId === cardId)) return;
+  sheet?.close();
+  cleanup();
+  cleanup = () => {};
+  showCard(cardId);
+}
+
+navigator.serviceWorker?.addEventListener("message", (e: MessageEvent<{ cardId?: string }>) => {
+  if (e.data?.cardId) openFromNotification(e.data.cardId);
+});
 
 // Safari drops the stream in the background; come back with a fresh screen.
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && stream) connect();
+  if (!stream) return;
+  // Closed while hidden, so the Mac knows to send a notification instead.
+  if (document.hidden) stream.close();
+  else connect();
 });
 
 void start();

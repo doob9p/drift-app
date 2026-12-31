@@ -168,6 +168,7 @@ import {
 } from "./pipelines";
 import {
   addWorktree,
+  claudeLastUsed,
   deleteClaudeTranscript,
   forgetClaudeProject,
   listClaudeProjectFolders,
@@ -337,6 +338,30 @@ ipcMain.on(
     resolve(msg.result);
   }
 );
+function freeSessionTitle(base: string): string {
+  const taken = new Set([...claudeSessions.values()].map((s) => s.title));
+  let title = base.slice(0, 60);
+  for (let i = 2; taken.has(title); i++) title = `${base.slice(0, 56)} ${i}`;
+  return title;
+}
+/** Asks the board to open a session card and waits for its id. */
+function requestSessionCard(
+  win: BrowserWindow,
+  input: { sourceCardId: string; cwd: string; title: string; prompt: string; agent?: "codex" | "gemini" }
+): Promise<{ cardId: string } | { error: string }> {
+  const reqId = webAiRequestId();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      sessionCreatePending.delete(reqId);
+      resolve({ error: "Drift did not respond." });
+    }, 30_000);
+    sessionCreatePending.set(reqId, (value) => {
+      clearTimeout(timer);
+      resolve(value);
+    });
+    win.webContents.send("claude:mcp-create", { reqId, ...input });
+  });
+}
 /** Sessions each Claude card created this run (session_create limit). */
 const sessionCreateCount = new Map<string, number>();
 const SESSION_CREATE_LIMIT = 3;
@@ -381,22 +406,8 @@ async function createSessionFromMcp(
       return { error: `Could not create the folder: ${err instanceof Error ? err.message : String(err)}` };
     }
   }
-  const base = (typeof b.title === "string" && b.title.trim()) || path.basename(cwd) || "Claude";
-  const taken = new Set([...claudeSessions.values()].map((s) => s.title));
-  let title = base.slice(0, 60);
-  for (let i = 2; taken.has(title); i++) title = `${base.slice(0, 56)} ${i}`;
-  const reqId = webAiRequestId();
-  const opened = await new Promise<{ cardId: string } | { error: string }>((resolve) => {
-    const timer = setTimeout(() => {
-      sessionCreatePending.delete(reqId);
-      resolve({ error: "Drift did not respond." });
-    }, 30_000);
-    sessionCreatePending.set(reqId, (value) => {
-      clearTimeout(timer);
-      resolve(value);
-    });
-    win.webContents.send("claude:mcp-create", { reqId, sourceCardId: fromCardId, cwd, title, prompt });
-  });
+  const title = freeSessionTitle((typeof b.title === "string" && b.title.trim()) || path.basename(cwd) || "Claude");
+  const opened = await requestSessionCard(win, { sourceCardId: fromCardId, cwd, title, prompt });
   if ("error" in opened) return opened;
   sessionCreateCount.set(fromCardId, (sessionCreateCount.get(fromCardId) ?? 0) + 1);
   const title2 = claudeSessions.get(opened.cardId)?.title ?? title;
@@ -470,6 +481,27 @@ function createRemote(): RemoteControl {
     dataDir,
     staticDir: path.join(__dirname, "../dist/remote"),
     sessions: () => [...claudeSessions.values()],
+    locale: () => appSettings.locale,
+    folders: async () => {
+      const open = [...claudeSessions.values()].map((s) => path.resolve(s.cwd));
+      const known = (await listClaudeProjectFolders(open)).map((f) => f.path);
+      // Folders with a card open come first.
+      return [...new Set([...open, ...known])]
+        .filter((p) => existsSync(p))
+        .map((p) => ({ path: p, at: open.includes(p) ? Date.now() : claudeLastUsed(p) }));
+    },
+    create: async (cwd, agent) => {
+      const win = mainWindow;
+      if (!win || win.isDestroyed()) return { error: "no_window" };
+      return requestSessionCard(win, {
+        sourceCardId: "",
+        cwd,
+        title: freeSessionTitle(path.basename(cwd) || "Claude"),
+        prompt: "",
+        ...(agent === "claude" ? {} : { agent }),
+      });
+    },
+    interrupt: (cardId) => tellRenderer("agent-interrupt", { cardId }),
     docs: {
       board: () => readJsonSafe(boardPath(), (v) => !!v && typeof v === "object"),
       note: getJournalNote,
@@ -3298,6 +3330,7 @@ function registerIpc(): void {
 
   ipcMain.handle("remote:status", () => remote?.status());
   ipcMain.handle("remote:set-enabled", (_e, enabled: unknown) => remote?.setEnabled(enabled === true));
+  ipcMain.handle("remote:set-push", (_e, on: unknown) => remote?.setPush(on === true));
   ipcMain.handle("remote:pair", async () => {
     const url = remote?.pairingUrl();
     return url ? { url, qr: await QRCode.toDataURL(url, { margin: 2, width: 440 }) } : null;

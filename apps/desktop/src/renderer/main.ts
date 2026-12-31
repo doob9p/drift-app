@@ -4286,13 +4286,14 @@ function updateNextRun(event: FlowEvent): void {
   });
 }
 // Claude's session_create: a new Claude card grows out of the caller, linked to
-// it. The prompt is pasted into the input box once it is ready, never sent.
-api.onClaudeMcpCreate(({ reqId, sourceCardId, cwd, title, prompt }) => {
+// it (the phone's "new session" uses this too, with no caller). The prompt is pasted into the input box once it is ready, never sent.
+api.onClaudeMcpCreate(({ reqId, sourceCardId, cwd, title, prompt, agent }) => {
   void (async () => {
     const source = board.findCard(sourceCardId);
     const card = await openClaudeSession({
       cwd,
       title,
+      agent,
       layout:
         (source ? board.freeSpotBeside(source.id, 720, 630) : null) ??
         (source ? { x: source.x + source.w + 120, y: source.y } : undefined),
@@ -4301,8 +4302,11 @@ api.onClaudeMcpCreate(({ reqId, sourceCardId, cwd, title, prompt }) => {
       api.claudeMcpCreated(reqId, { error: "Drift could not open the Claude session." });
       return;
     }
-    if (source) board.linkClaude(card.id, source.id, { spawn: true });
-    board.focusCard(card.id);
+    if (source) {
+      board.linkClaude(card.id, source.id, { spawn: true });
+      // Without a source it was asked for from the phone: leave the Mac's view where it is.
+      board.focusCard(card.id);
+    }
     scheduleBoardSave();
     api.claudeMcpCreated(reqId, { cardId: card.id });
     if (!prompt) return;
@@ -4343,6 +4347,10 @@ api.onWebOpenTab(({ webContentsId, url }) => {
 
 // Claude web control (MCP web_* tools) — board side of the main-process bridge.
 api.onWebAiRequest(({ reqId, type, payload }) => {
+  if (type === "agent-interrupt") {
+    interruptAgent((payload as { cardId: string }).cardId);
+    return;
+  }
   void (async () => {
     let result: unknown = null;
     try {
@@ -6900,6 +6908,16 @@ async function openSsh(
   return res.tabId;
 }
 
+/** Cancels the card's turn (the chat view's and the phone's stop button). */
+function interruptAgent(cardId: string): void {
+  const card = board.findCard(cardId);
+  if (card?.kind !== "claude") return;
+  void api.writeTerminal(card.tabId, "\x1b");
+  // No CLI sends a hook for a cancelled turn: it would stay "running". A turn
+  // that did not stop says so with its next hook.
+  handleClaudeHook({ cardId, event: "activity", status: "idle", agent: card.agent });
+}
+
 /** Escape a path for the active local shell (zsh/bash or PowerShell). */
 function shellQuote(filePath: string): string {
   const win = api.platform === "win32" || /Windows/i.test(navigator.userAgent);
@@ -8296,14 +8314,7 @@ const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
     agentActivity.noteInput(cardId, "\r");
     await api.writeTerminal(card.tabId, "\r");
   },
-  interrupt: (cardId) => {
-    const card = board.findCard(cardId);
-    if (card?.kind !== "claude") return;
-    void api.writeTerminal(card.tabId, "\x1b");
-    // No CLI sends a hook for a cancelled turn: it would stay "running". A turn
-    // that did not stop says so with its next hook.
-    handleClaudeHook({ cardId, event: "activity", status: "idle", agent: card.agent });
-  },
+  interrupt: interruptAgent,
   runCommand: (cardId, text) => {
     const card = board.findCard(cardId);
     // Codex and Gemini have their own /mcp.

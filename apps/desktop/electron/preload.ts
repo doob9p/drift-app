@@ -506,7 +506,7 @@ export type DesktopApi = {
   ) => void;
   /** Claude asked (MCP session_create) to open a new Claude card beside it. */
   onClaudeMcpCreate: (
-    cb: (req: { reqId: string; sourceCardId: string; cwd: string; title: string; prompt: string }) => void
+    cb: (req: { reqId: string; sourceCardId: string; cwd: string; title: string; prompt: string; agent?: "codex" | "gemini" }) => void
   ) => () => void;
   claudeMcpCreated: (
     reqId: string,
@@ -1109,6 +1109,7 @@ export type DesktopApi = {
 export type RemoteBridge = {
   status: () => Promise<RemoteStatus>;
   setEnabled: (enabled: boolean) => Promise<RemoteStatus>;
+  setPush: (on: boolean) => Promise<RemoteStatus>;
   /** A one-time link and its QR image; null while the server is not listening. */
   pair: () => Promise<{ url: string; qr: string } | null>;
   revoke: (deviceId: string) => Promise<RemoteStatus>;
@@ -1435,7 +1436,7 @@ const api: DesktopApi = {
   onClaudeMcpCreate: (cb) => {
     const listener = (
       _e: Electron.IpcRendererEvent,
-      req: { reqId: string; sourceCardId: string; cwd: string; title: string; prompt: string }
+      req: { reqId: string; sourceCardId: string; cwd: string; title: string; prompt: string; agent?: "codex" | "gemini" }
     ) => cb(req);
     ipcRenderer.on("claude:mcp-create", listener);
     return () => ipcRenderer.removeListener("claude:mcp-create", listener);
@@ -1707,6 +1708,7 @@ const api: DesktopApi = {
   remote: {
     status: () => ipcRenderer.invoke("remote:status"),
     setEnabled: (enabled) => ipcRenderer.invoke("remote:set-enabled", enabled),
+    setPush: (on) => ipcRenderer.invoke("remote:set-push", on),
     pair: () => ipcRenderer.invoke("remote:pair"),
     revoke: (deviceId) => ipcRenderer.invoke("remote:revoke", deviceId),
     onStatus: (cb) => {
