@@ -56,5 +56,11 @@ test("shows what is left in each usage window of a signed-in account", async ({ 
   const pane = page.locator("#settings-accounts");
   await expect(pane).toContainText("90% 남음");
   await expect(pane).toContainText("65% 남음");
+
+  // Signing out sits behind the account menu.
+  const logout = pane.locator('[data-account="codex"][data-action="logout"]');
+  await expect(logout).toBeHidden();
+  await pane.getByLabel("계정 메뉴").last().click();
+  await expect(logout).toBeVisible();
   if (process.env.SHOT_USAGE) await page.screenshot({ path: process.env.SHOT_USAGE });
 });

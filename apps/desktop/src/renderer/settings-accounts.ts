@@ -2,6 +2,7 @@
 import type { AccountStatus } from "../../electron/account-status";
 import { escapeHtml } from "./html";
 import { t } from "./i18n";
+import { icons } from "./icons";
 import "./settings-accounts.css";
 
 export type AccountAgent = "claude" | "codex";
@@ -16,41 +17,57 @@ export type UsageRow = {
 
 const NAMES: Record<AccountAgent, string> = { claude: "Claude Code", codex: "Codex" };
 
+/** Color of a usage bar: running low at 30% left, nearly out at 10%. */
+export function usageTone(left: number): "" | "is-low" | "is-critical" {
+  return left <= 10 ? "is-critical" : left <= 30 ? "is-low" : "";
+}
+
 function title(s: AccountStatus): string {
   if (s.email) return s.email;
   if (s.method === "apikey") return t("accounts.apiKey");
-  return s.method === "subscription" ? "ChatGPT" : t("accounts.signedIn");
+  return s.method === "subscription" ? t("accounts.chatgpt") : t("accounts.signedIn");
 }
 
 function card(agent: AccountAgent, s: AccountStatus | null, usage: UsageRow[]): string {
-  const button = (action: "login" | "logout") =>
-    `<button type="button" class="settings-update-check" data-account="${agent}" data-action="${action}">${t(`accounts.${action}`)}</button>`;
-  let body: string;
-  if (!s) body = `<span class="account-state">${t("accounts.checking")}</span>`;
-  else if (!s.installed) body = `<span class="account-state">${t("accounts.notInstalled")}</span>`;
-  else if (s.loggedIn === undefined)
-    body = `<span class="account-state">${t("accounts.unknown")}</span>${button("login")}`;
-  else if (!s.loggedIn)
-    body = `<span class="account-state">${t("accounts.signedOut")}</span>${button("login")}`;
+  const attrs = (action: "login" | "logout") =>
+    `type="button" data-account="${agent}" data-action="${action}"`;
+  const login = `<button ${attrs("login")} class="account-login">${t("accounts.login")}</button>`;
+  // Signing out is rare and breaks running cards, so it stays behind a menu.
+  const menu = `<details class="account-menu"><summary aria-label="${t("accounts.menu")}">${icons.more(16)}</summary>
+    <button ${attrs("logout")}>${t("accounts.logout")}</button></details>`;
+  let who: string;
+  let action = "";
+  if (!s) who = t("accounts.checking");
+  else if (!s.installed) who = t("accounts.notInstalled");
+  else if (s.loggedIn === undefined) [who, action] = [t("accounts.unknown"), login];
+  else if (!s.loggedIn) [who, action] = [t("accounts.signedOut"), login];
   else {
     const plan = s.plan ? s.plan.charAt(0).toUpperCase() + s.plan.slice(1) : "";
-    const meta = [plan, s.org].filter(Boolean).join(" · ");
-    body = `<span class="account-who"><strong>${escapeHtml(title(s))}</strong>${
-      meta ? `<span>${escapeHtml(meta)}</span>` : ""
-    }</span>${button("logout")}`;
+    who = [title(s), plan, s.org]
+      .filter((v): v is string => Boolean(v))
+      .map((v) => `<span>${escapeHtml(v)}</span>`)
+      .join("");
+    action = menu;
   }
-  const bars = s?.loggedIn
-    ? usage
-        .map(
-          (u) => `<div class="account-usage">
-            <span>${escapeHtml(u.label)}${u.reset ? ` · ${escapeHtml(u.reset)}` : ""}</span>
-            <strong>${escapeHtml(t("accounts.left", { n: String(u.left) }))}</strong>
-            <span class="account-bar"><span style="width:${u.left}%"></span></span>
-          </div>`
-        )
-        .join("")
-    : "";
-  return `<section class="account-card"><h3>${NAMES[agent]}</h3><div class="account-row">${body}</div>${bars}</section>`;
+  const meters =
+    s?.loggedIn && usage.length
+      ? `<div class="account-meters">${usage
+          .map(
+            (u) => `<div class="account-usage ${usageTone(u.left)}">
+              <span>${escapeHtml(u.label)}</span>
+              <span class="account-bar"><span style="width:${u.left}%"></span></span>
+              <strong>${escapeHtml(t("accounts.left", { n: String(u.left) }))}</strong>
+              <span class="account-reset">${escapeHtml(u.reset ?? "")}</span>
+            </div>`
+          )
+          .join("")}</div>`
+      : "";
+  const mark = agent === "claude" ? icons.claudeMark(18) : icons.openaiMark(18);
+  return `<section class="account-card">
+    <header><span class="account-mark is-${agent}">${mark}</span>
+      <div class="account-who"><strong>${NAMES[agent]}</strong><div>${who}</div></div>${action}</header>
+    ${meters}
+  </section>`;
 }
 
 export function renderAccounts(
@@ -65,5 +82,10 @@ export function renderAccounts(
   host.querySelectorAll<HTMLButtonElement>("[data-account]").forEach((btn) => {
     btn.onclick = () =>
       onAction(btn.dataset.account as AccountAgent, btn.dataset.action as "login" | "logout");
+  });
+  host.querySelectorAll<HTMLDetailsElement>(".account-menu").forEach((menu) => {
+    menu.addEventListener("focusout", (e) => {
+      if (!menu.contains(e.relatedTarget as Node | null)) menu.open = false;
+    });
   });
 }

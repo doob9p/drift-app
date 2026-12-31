@@ -980,6 +980,7 @@ app.innerHTML = `
         </div>
 
         <div class="settings-pane hidden" data-settings-pane="accounts">
+          <h3 class="settings-accounts-title" data-i18n="settings.cat.accounts">AI accounts</h3>
           <div class="settings-accounts" id="settings-accounts"></div>
         </div>
 
