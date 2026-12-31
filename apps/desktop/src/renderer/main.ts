@@ -1,4 +1,5 @@
 import { mountCrew, type CrewState } from "./crew";
+import { renderAccounts, type AccountAgent, type UsageRow } from "./settings-accounts";
 import { mascotSvg } from "./agent-mascot";
 import "./styles.css";
 import { extractEditHunks } from "./claude-conflicts.js";
@@ -753,6 +754,10 @@ app.innerHTML = `
             <span class="settings-side-ico" aria-hidden="true">${icons.globe(15)}</span>
             <span data-i18n="settings.cat.remote">Remote access</span>
           </button>
+          <button type="button" class="settings-side-item" data-settings-cat="accounts">
+            <span class="settings-side-ico" aria-hidden="true">${icons.bot(15)}</span>
+            <span data-i18n="settings.cat.accounts">AI accounts</span>
+          </button>
           <button type="button" class="settings-side-item" data-settings-cat="permissions">
             <span class="settings-side-ico" aria-hidden="true">${icons.shield(15)}</span>
             <span data-i18n="settings.cat.permissions">Permissions</span>
@@ -972,6 +977,10 @@ app.innerHTML = `
 
         <div class="settings-pane hidden" data-settings-pane="remote">
           <div class="settings-about" id="settings-remote"></div>
+        </div>
+
+        <div class="settings-pane hidden" data-settings-pane="accounts">
+          <div class="settings-accounts" id="settings-accounts"></div>
         </div>
 
         <div class="settings-pane hidden" data-settings-pane="permissions">
@@ -4604,7 +4613,7 @@ function refitTerminals(opts?: { force?: boolean }): void {
   }
 }
 
-type SettingsCategory = "general" | "board" | "inbox" | "remote" | "permissions" | "updates";
+type SettingsCategory = "general" | "board" | "inbox" | "remote" | "accounts" | "permissions" | "updates";
 
 let activeNav: NavId = "sessions";
 let settingsModalOpen = false;
@@ -4648,6 +4657,56 @@ async function renderSettingsPermissions(): Promise<void> {
   });
 }
 
+let accountStatus: Awaited<ReturnType<typeof api.getAccountStatus>> | null = null;
+
+/** The same numbers as the top strip, as "left" rows. */
+function accountUsageRows(): Record<AccountAgent, UsageRow[]> {
+  const row = (label: string, w: { usedPercent: number; resetsAt?: number }): UsageRow => ({
+    label,
+    left: Math.round(100 - Math.max(0, Math.min(100, w.usedPercent))),
+    reset: w.resetsAt ? formatClaudeResetAt(w.resetsAt).when : undefined,
+  });
+  const five = pruneClaudeStripWindow(claudeStripUsage?.fiveHour);
+  const week = pruneClaudeStripWindow(claudeStripUsage?.sevenDay);
+  const now = Date.now() / 1000;
+  return {
+    claude: [
+      ...(five ? [row(t("claude.usage.fiveHour"), five)] : []),
+      ...(week ? [row(t("claude.usage.sevenDay"), week)] : []),
+    ],
+    codex: (codexUsage?.windows ?? [])
+      .filter((w) => !w.resetsAt || w.resetsAt > now)
+      .map((w) => row(codexWindowLabel(w.windowMinutes), w)),
+  };
+}
+
+/** Sign-in and sign-out run in a terminal card, so the CLI can ask what it needs. */
+async function runAccountCommand(agent: AccountAgent, action: "login" | "logout"): Promise<void> {
+  if (action === "logout" && !window.confirm(t("accounts.logoutConfirm"))) return;
+  const command =
+    agent === "claude" ? `claude auth ${action}` : `codex ${action}`;
+  closeSettingsModal();
+  setNav("sessions");
+  const tabId = await openLocal({ title: command });
+  if (tabId) await api.writeTerminal(tabId, `${command}\r`);
+}
+
+function paintAccounts(): void {
+  const host = document.getElementById("settings-accounts");
+  if (!host) return;
+  renderAccounts(host, accountStatus, accountUsageRows(), (agent, action) => {
+    void runAccountCommand(agent, action);
+  });
+}
+
+async function renderSettingsAccounts(): Promise<void> {
+  accountStatus = null;
+  paintAccounts();
+  const [status] = await Promise.all([api.getAccountStatus().catch(() => null), loadCodexUsage()]);
+  accountStatus = status ?? { claude: { installed: true }, codex: { installed: true } };
+  paintAccounts();
+}
+
 function setSettingsCategory(cat: SettingsCategory): void {
   settingsCategory = cat;
   document
@@ -4663,6 +4722,7 @@ function setSettingsCategory(cat: SettingsCategory): void {
   if (cat === "permissions") void renderSettingsPermissions();
   if (cat === "remote") void remoteSettings().show();
   else remoteSettingsPane?.hide();
+  if (cat === "accounts") void renderSettingsAccounts();
 }
 
 function openSettingsModal(category?: SettingsCategory): void {

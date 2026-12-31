@@ -301,6 +301,10 @@ export type DesktopApi = {
   }) => Promise<void>;
   /** Codex plan usage from its newest session log (null = none yet). */
   getCodexUsage: () => Promise<import("./codex-usage").CodexUsage | null>;
+  /** Who the local `claude` / `codex` CLI is signed in as. */
+  getAccountStatus: () => Promise<
+    Record<"claude" | "codex", import("./account-status").AccountStatus>
+  >;
   /** Is the Codex / Gemini CLI installed? (install = the command to suggest) */
   detectAgent: (
     agent: "codex" | "gemini"
@@ -1200,6 +1204,7 @@ const api: DesktopApi = {
   openClaude: (input) => ipcRenderer.invoke("claude:open", input),
   detectAgent: (agent) => ipcRenderer.invoke("agent:detect", agent),
   getCodexUsage: () => ipcRenderer.invoke("codex:usage"),
+  getAccountStatus: () => ipcRenderer.invoke("accounts:status"),
   updateClaudeSession: (input) =>
     ipcRenderer.invoke("claude:update-session", input),
   listClaudeProjects: (input) =>

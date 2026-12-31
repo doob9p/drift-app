@@ -153,6 +153,7 @@ import type { ClaudePromptAnswer } from "../src/shared/claude-prompts-core";
 import { AGENT_LABEL, detectAgentCli, isAgentKind } from "./agent-cli";
 import { deleteAgentTranscript, listCodexTranscripts, listGeminiTranscripts } from "./agent-transcripts";
 import { readCodexUsage } from "./codex-usage";
+import { parseClaudeStatus, parseCodexStatus, runStatus, type AccountStatus } from "./account-status";
 import { checkMcpHealth, listMcpConfig, runMcpAuth } from "./claude-mcp";
 import { notifyClaudeStatus } from "./claude-notify";
 import {
@@ -2762,6 +2763,24 @@ function registerIpc(): void {
     return permissionStatus();
   });
   ipcMain.handle("claude:detect", async () => ensureClaudeHost().detectClaudeCli());
+  ipcMain.handle("accounts:status", async () => {
+    const env = { ...localShellEnv(), ...process.env };
+    const claude = async (): Promise<AccountStatus> => {
+      const cli = ensureClaudeHost().detectClaudeCli();
+      // The bundled copy is not the `claude` the user's terminal would sign in.
+      if (!cli.ok || cli.source === "bundled") return { installed: false };
+      return parseClaudeStatus((await runStatus(cli.path, ["auth", "status", "--json"], env)).stdout);
+    };
+    const codex = async (): Promise<AccountStatus> => {
+      const cli = detectAgentCli("codex", env);
+      if (!cli.ok) return { installed: false };
+      const out = await runStatus(cli.path, ["login", "status"], env);
+      return parseCodexStatus(`${out.stdout}\n${out.stderr}`);
+    };
+    const [c, x] = await Promise.all([claude(), codex()]);
+    return { claude: c, codex: x };
+  });
+
   ipcMain.handle("codex:usage", async () => readCodexUsage().catch(() => null));
   ipcMain.handle("agent:detect", async (_e, agent: unknown) =>
     isAgentKind(agent)
