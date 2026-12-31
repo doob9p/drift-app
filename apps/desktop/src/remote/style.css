@@ -1128,3 +1128,14 @@ footer:has(textarea:focus) {
 .modes {
   padding-bottom: calc(14px + env(safe-area-inset-bottom));
 }
+
+/* One height whatever the folder holds, so the sheet does not jump while browsing. */
+.panel.new-session {
+  height: max(80%, min(100% - 12px, 560px));
+}
+/* Dims only when the Mac is slow to answer: a quick one changes nothing but the rows. */
+.new-session .waiting {
+  opacity: 0.5;
+  pointer-events: none;
+  transition: opacity 0.2s 0.3s;
+}

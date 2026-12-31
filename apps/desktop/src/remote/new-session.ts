@@ -34,7 +34,7 @@ export function newSessionSheet(onCreated: (cardId: string) => void): { node: HT
   );
   const search = el("input", { type: "search", placeholder: t("searchFolders"), hidden: true });
   const bar = el("div", { className: "browse-bar", hidden: true });
-  const panel = el("div", { className: "panel" }, el("h2", { textContent: t("newSession") }), agents, bar, search, error, list);
+  const panel = el("div", { className: "panel new-session" }, el("h2", { textContent: t("newSession") }), agents, bar, search, error, list);
   const node = el("div", { className: "sheet-back" }, panel);
   let closed = false;
   const close = () => {
@@ -97,8 +97,15 @@ export function newSessionSheet(onCreated: (cardId: string) => void): { node: HT
   /** The folders the Mac already knows, loaded once. */
   let recent: Parameters<typeof fill>[0] | null = null;
   const showRecent = () => {
+    waiting(false);
     bar.hidden = true;
     if (recent) fill(recent);
+  };
+
+  /** The folder on screen stays until the next one has arrived; taps wait with it. */
+  const waiting = (on: boolean) => {
+    bar.classList.toggle("waiting", on);
+    list.classList.toggle("waiting", on);
   };
 
   /** Only the last folder asked for is shown, however slow the answers are. */
@@ -119,12 +126,13 @@ export function newSessionSheet(onCreated: (cardId: string) => void): { node: HT
     });
     const start = el("button", { type: "button", className: "start", textContent: t("startHere"), disabled: true });
     start.onclick = () => void create({ path });
-    bar.replaceChildren(back, el("b", { textContent: parts.at(-1) ?? t("homeFolder") }), start);
-    bar.hidden = false;
     error.hidden = true;
-    fill({ rows: [], empty: [message("loading")] });
+    waiting(true);
     const res = await call(`/api/browse?path=${encodeURIComponent(path)}`);
     if (closed || mine !== asked) return;
+    waiting(false);
+    bar.replaceChildren(back, el("b", { textContent: parts.at(-1) ?? t("homeFolder") }), start);
+    bar.hidden = false;
     if (res.status !== 200) return fill({ rows: [], empty: [message("browseFailed")] });
     start.disabled = false;
     const { dirs } = res.body as RemoteListing;
