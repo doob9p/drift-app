@@ -6917,6 +6917,7 @@ function interruptAgent(cardId: string): void {
   const card = board.findCard(cardId);
   if (card?.kind !== "claude") return;
   void api.writeTerminal(card.tabId, "\x1b");
+  claudeChat.hold(cardId);
   // No CLI sends a hook for a cancelled turn: it would stay "running". A turn
   // that did not stop says so with its next hook.
   handleClaudeHook({ cardId, event: "activity", status: "idle", agent: card.agent });

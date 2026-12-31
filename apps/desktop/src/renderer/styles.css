@@ -14962,6 +14962,20 @@ button.git-session:hover {
   white-space: pre-wrap;
 }
 .claude-chat-user.is-pending { opacity: 0.6; }
+.claude-chat-queued { display: flex; flex-direction: column; align-items: flex-end; gap: 0.35rem; }
+.claude-chat-queued-actions { display: flex; gap: 0.35rem; }
+.claude-chat-queued-actions button {
+  padding: 0.2rem 0.7rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font: inherit;
+  font-size: var(--chat-fs-small);
+  cursor: pointer;
+}
+.claude-chat-unqueue { background: transparent; color: var(--text-2); }
+.claude-chat-unqueue:hover { color: var(--text); }
+.claude-chat-run-now { background: var(--claude); color: var(--chrome); font-weight: 600; }
+.claude-chat.is-waiting .claude-chat-run-now { display: none; }
 /* Two classes: .msg-body.md would otherwise shrink the reply. */
 .claude-chat-md.msg-body { color: var(--text); font-size: inherit; line-height: inherit; letter-spacing: 0; }
 .claude-chat-md.msg-body :is(table, th, td) { font-size: var(--chat-fs-sub); line-height: 1.6; }
@@ -14996,6 +15010,8 @@ button.git-session:hover {
   overflow: hidden;
 }
 .claude-chat-working.is-hidden { display: none; }
+.claude-chat-step { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.claude-chat-halt { flex: 0 0 auto; margin-left: auto; cursor: pointer; }
 .claude-chat-working::before {
   content: "";
   flex: 0 0 auto;

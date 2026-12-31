@@ -9,6 +9,7 @@ import { splitRefs } from "../shared/claude-chat-refs-core.js";
 import { leadingVideos, loadImages, loadRefs, saveImages, saveRefs, splitImages, thumbnail } from "./claude-chat-images.js";
 import { refChip } from "./claude-chat-ref-chip.js";
 import { loadDraft, saveDraft, wireCompose, type ComposeDeps } from "./claude-chat-compose.js";
+import { createSendQueue, type Queued } from "./claude-chat-queue.js";
 import { copyText } from "./clipboard.js";
 import { showToast } from "./toast.js";
 import { t } from "./i18n.js";
@@ -20,6 +21,7 @@ const STORE_KEY = "drift.claudeTerminalCards";
 /** The input box missing this long (trust dialog, login, a menu) points to the terminal. */
 const STUCK_MS = 4000;
 const POLL_MS = 800;
+const QUEUE_MS = 400;
 const REPLY_DND = "application/x-drift-reply";
 /** Code blocks longer than this start folded. */
 const LONG_CODE = 20;
@@ -62,6 +64,8 @@ export type ClaudeChatUi = {
   isOpen: (cardId: string) => boolean;
   toggle: (cardId: string) => void;
   find: (cardId: string) => void;
+  /** The turn was stopped: queued messages wait for the user. */
+  hold: (cardId: string) => void;
   /** Attached paths / quotes go into the message being written. */
   insert: (cardId: string, text: string) => void;
 };
@@ -104,6 +108,8 @@ type View = {
   find?: { open: () => void };
   /** Sent, not in the transcript yet. */
   pending: { text: string; images: string[]; seen: number }[];
+  /** Written while the CLI worked, not sent yet. */
+  queue: ReturnType<typeof createSendQueue>;
   box?: ReturnType<typeof wireCompose>;
   reading: boolean;
   /** How the transcript says the last turn was cut off, and the read `watch` is at. */
@@ -157,7 +163,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
   function view(id: string): View {
     let v = views.get(id);
     if (!v) {
-      views.set(id, (v = { rev: "", endRev: "", items: [], pending: [], reading: false, loaded: false, drawn: "", nodes: new Map(), todos: [], stuckAt: 0, step: "", stepAt: 0, more: false, pages: 1, shown: 1, prepended: false }));
+      views.set(id, (v = { rev: "", endRev: "", items: [], pending: [], queue: createSendQueue(), reading: false, loaded: false, drawn: "", nodes: new Map(), todos: [], stuckAt: 0, step: "", stepAt: 0, more: false, pages: 1, shown: 1, prepended: false }));
     }
     return v;
   }
@@ -222,9 +228,6 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const input = make("textarea", "claude-chat-input");
     input.rows = 2;
     input.placeholder = t("chat.view.placeholder");
-    const stop = make("button", "claude-chat-stop is-hidden", t("chat.view.stop"));
-    stop.type = "button";
-    stop.addEventListener("click", () => interrupt(id));
     const strip = make("div", "claude-chat-attachments is-hidden");
     v.box = wireCompose(id, input, menu, strip, {
       preview: deps.preview,
@@ -232,7 +235,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       files: deps.files,
       saveImage: deps.saveImage,
       history: () => v.items.flatMap((i) => (i.kind === "user" && i.text ? [i.text] : [])),
-      submit: () => void submit(id, input, notice),
+      submit: (now) => void submit(id, input, notice, now),
       changed: () => syncSend(id, input),
       interrupt: () => {
         if (deps.status(id) === "running") interrupt(id);
@@ -260,9 +263,13 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     list.addEventListener("click", (e) => {
       if (getSelection()?.isCollapsed && !(e.target as HTMLElement).closest("a, button, summary, .is-file")) input.focus();
     });
-    row.append(strip, input, stop);
+    row.append(strip, input);
     foot.append(trust, notice, menu, row);
     const working = make("div", "claude-chat-working is-hidden");
+    const stop = make("button", "claude-chat-stop claude-chat-halt", t("chat.view.stop"));
+    stop.type = "button";
+    stop.addEventListener("click", () => interrupt(id));
+    working.append(make("span", "claude-chat-step"), stop);
     host.append(pin, list, dock, todos, working, foot);
     v.find = createChatFind(host, list);
     v.el = list.parentElement!;
@@ -285,7 +292,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     draw(id);
   }
 
-  async function submit(id: string, input: HTMLTextAreaElement, notice: HTMLElement): Promise<void> {
+  async function submit(id: string, input: HTMLTextAreaElement, notice: HTMLElement, now = false): Promise<void> {
     const typed = input.value.replace(/\x1b/g, "").trim();
     const v = view(id);
     if ((!typed && !loadImages(id).length && !loadRefs(id).length) || input.readOnly) return;
@@ -295,28 +302,92 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       syncSend(id, input);
       return;
     }
-    if (!deps.canType(id)) {
+    // A command has to stay at the start of the line.
+    const command = typed.startsWith("/");
+    // Commands go straight through: several of them work in the middle of a turn.
+    const wait = !command && v.queue.busy(deps.status(id), Date.now());
+    if (!wait && !deps.canType(id)) {
       notice.classList.remove("is-hidden");
       return;
     }
     const { images, refs } = v.box?.take() ?? { images: [], refs: [] };
-    // A command has to stay at the start of the line.
-    const command = typed.startsWith("/");
     const text = (command ? [typed, ...refs] : [...refs, typed]).filter(Boolean).join(" ");
     input.value = "";
     saveDraft(id, "");
     syncSend(id, input);
-    // Slash commands may leave nothing in the transcript (/config, /model…).
-    if (!command) v.pending.push({ text, images, seen: userCount(v.items, text) });
-    draw(id);
-    const list = v.el?.querySelector<HTMLElement>(".claude-chat-list");
-    if (list) list.scrollTop = list.scrollHeight;
-    await deps.send(id, text, images);
+    if (wait) {
+      const item = v.queue.add(text, images);
+      if (now) runNow(id, item);
+      else draw(id);
+      toEnd(v);
+      return;
+    }
+    await deliver(id, text, images, command);
     if (command) {
       // A menu that opened over the input box can only be used in the terminal.
       window.setTimeout(() => {
         if (!deps.canType(id)) notice.classList.remove("is-hidden");
       }, 1200);
+    }
+  }
+
+  function toEnd(v: View): void {
+    const list = v.el?.querySelector<HTMLElement>(".claude-chat-list");
+    if (list) list.scrollTop = list.scrollHeight;
+  }
+
+  async function deliver(id: string, text: string, images: string[], command = false): Promise<void> {
+    const v = view(id);
+    // Slash commands may leave nothing in the transcript (/config, /model…).
+    if (!command) {
+      v.pending.push({ text, images, seen: userCount(v.items, text) });
+      v.queue.begin();
+    }
+    draw(id);
+    toEnd(v);
+    try {
+      await deps.send(id, text, images);
+    } finally {
+      if (!command) v.queue.end(Date.now());
+    }
+  }
+
+  function runNow(id: string, item: Queued): void {
+    const v = view(id);
+    const now = Date.now();
+    // Esc only for a turn under way: at an idle prompt it opens the CLI's rewind.
+    if (v.queue.busy(deps.status(id), now)) interrupt(id);
+    // After the interrupt, which holds the whole queue.
+    v.queue.runNow(item.id, now);
+    draw(id);
+  }
+
+  function queuedMessage(id: string, item: Queued): HTMLElement {
+    const box = make("div", "claude-chat-queued");
+    const button = (className: string, label: string, run: () => void) => {
+      const b = make("button", className, label);
+      b.type = "button";
+      b.addEventListener("click", run);
+      return b;
+    };
+    const actions = make("div", "claude-chat-queued-actions");
+    actions.append(
+      button("claude-chat-unqueue", t("chat.view.cancelQueued"), () => {
+        view(id).queue.drop(item.id);
+        draw(id);
+      }),
+      button("claude-chat-run-now", t("chat.view.runNow"), () => runNow(id, item))
+    );
+    box.append(message("claude-chat-user is-pending", item.text, item.images), actions);
+    return box;
+  }
+
+  /** Queued messages go out on their own, also while the window is not drawn. */
+  function drain(): void {
+    for (const [id, v] of views) {
+      if (!v.queue.items.length) continue;
+      const item = v.queue.next({ status: deps.status(id), canType: deps.canType(id), now: Date.now() });
+      if (item) void deliver(id, item.text, item.images);
     }
   }
 
@@ -586,6 +657,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       );
     }
     v.pending.forEach((p, n) => add(`pending:${n}:${p.text}`, () => message("claude-chat-user is-pending", p.text, p.images)));
+    for (const item of v.queue.items) add(`queued:${item.id}`, () => queuedMessage(id, item));
     const status = deps.status(id);
     if (!out.length && v.loaded && status !== "running" && status !== "waiting") add("empty", () => welcome(id));
     return out;
@@ -675,6 +747,8 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const input = panel.querySelector<HTMLTextAreaElement>(".claude-chat-input")!;
     // A menu is up in the terminal: typed text + Enter would pick an option.
     input.readOnly = waiting;
+    // A question is up: it is answered, not cancelled by a queued message.
+    panel.classList.toggle("is-waiting", waiting);
     syncSend(id, input);
     const agent = cardEl(id)?.dataset.agent;
     input.placeholder = !waiting
@@ -682,7 +756,6 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       : agent
         ? t("chat.view.waitingAgent", { name: agent === "codex" ? "Codex" : "Gemini" })
         : t("chat.view.waiting");
-    panel.querySelector(".claude-chat-stop")!.classList.toggle("is-hidden", status !== "running");
     const prompt = cardEl(id)?.querySelector("[data-claude-prompt]:not(.is-hidden)");
     const notice = panel.querySelector(".claude-chat-notice")!;
     const ready = deps.canType(id);
@@ -707,7 +780,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     if (ask !== null) notice.classList.toggle("is-hidden", !ask);
 
     const list = panel.querySelector<HTMLElement>(".claude-chat-list")!;
-    const key = `${v.rev}|${v.pending.length}|${status === "running"}|${waiting}|${v.loaded}`;
+    const key = `${v.rev}|${v.pending.length}|${v.queue.items.map((i) => i.id).join()}|${status === "running"}|${waiting}|${v.loaded}`;
     if (v.drawn !== key) {
       v.drawn = key;
       sync(id, v, list);
@@ -717,7 +790,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     const running = status === "running";
     const follow = atEnd(list);
     working.classList.toggle("is-hidden", !running);
-    if (running) working.textContent = progress(v);
+    if (running) working.querySelector(".claude-chat-step")!.textContent = progress(v);
     else v.step = "";
     if (follow && running) list.scrollTop = list.scrollHeight;
     // Content can grow or shrink without a scroll event.
@@ -772,7 +845,10 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
 
   /** A turn the transcript shows as cut off must not keep spinning. */
   function checkEnded(id: string, v: View): void {
-    if (v.ended && deps.status(id) === "running") deps.turnEnded(id, v.ended);
+    if (!v.ended || deps.status(id) !== "running") return;
+    deps.turnEnded(id, v.ended);
+    // Cancelled in the terminal. An old interruption is ignored by turnEnded.
+    if (deps.status(id) !== "running") v.queue.hold();
   }
 
   /** The card shows its terminal: the transcript is read only for how the turn stands. */
@@ -852,11 +928,13 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       void (inTerminal.has(id) ? watch(id) : refresh(id));
     }
   }, POLL_MS);
+  window.setInterval(drain, QUEUE_MS);
 
   return {
     isOpen: shows,
     toggle,
     find: (id) => view(id).find?.open(),
+    hold: (id) => view(id).queue.hold(),
     insert,
   };
 }

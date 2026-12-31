@@ -15,7 +15,8 @@ export type ComposeDeps = {
   /** Data URL of a picture on disk, for its thumbnail. */
   preview: (path: string) => Promise<string | null>;
   history: (cardId: string) => string[];
-  submit: () => void;
+  /** `now`: ⌘⏎, cancel the running turn and send. */
+  submit: (now?: boolean) => void;
   /** The text or the attachments may have changed. */
   changed: () => void;
   interrupt: () => void;
@@ -181,10 +182,10 @@ export function wireCompose(
     paint();
   }
 
-  const send = () => {
+  const send = (now = false) => {
     close();
     recall = -1;
-    deps.submit();
+    deps.submit(now);
   };
 
   input.addEventListener("input", () => {
@@ -253,14 +254,15 @@ export function wireCompose(
       deps.changed();
     } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      send();
+      e.stopPropagation();
+      send(e.metaKey || e.ctrlKey);
     } else if (e.key === "Escape") deps.interrupt();
   });
   input.setAttribute("aria-label", t("chat.view.placeholder"));
   return {
     attach,
     attachRefs,
-    send,
+    send: () => send(),
     take: () => {
       const taken = { images, refs };
       images = [];
