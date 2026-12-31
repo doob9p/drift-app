@@ -1324,3 +1324,202 @@ button.file-ref {
 .usage-list {
   margin-bottom: 20px;
 }
+
+/* A Flow the card started: one line above the input, its steps on a tap. */
+.flow-bar {
+  flex: none;
+  display: flex;
+  margin: 0 10px 2px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+  overflow: hidden;
+  position: relative;
+}
+.flow-bar button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  min-height: 46px;
+}
+.flow-bar .open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  text-align: left;
+}
+.flow-bar .open b {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.flow-bar .open small {
+  flex: none;
+  color: var(--dim);
+  font-size: 13px;
+}
+.flow-bar .dismiss {
+  width: 46px;
+  color: var(--dim);
+}
+.flow-bar .progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--brand);
+}
+.flow-bar.error {
+  border-color: var(--bad);
+}
+.flow-mark {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--dim);
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--bg);
+}
+.flow-mark.ok {
+  border: 0;
+  background: var(--good);
+}
+.flow-mark.ok::after {
+  content: "✓";
+}
+.flow-mark.fail {
+  border: 0;
+  background: var(--bad);
+}
+.flow-mark.fail::after {
+  content: "✕";
+}
+.flow-mark.running {
+  border-color: var(--line);
+  border-top-color: var(--accent);
+  animation: flow-spin 0.9s linear infinite;
+}
+.flow-mark.waiting {
+  border-color: var(--warn);
+}
+@keyframes flow-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-mark.running {
+    animation: none;
+  }
+}
+.panel.flow {
+  overflow: auto;
+}
+.flow-full {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top);
+  background: var(--bg);
+}
+.flow-full .flow-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+}
+.flow-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.flow-head h2 {
+  margin: 0;
+  font-size: 17px;
+}
+.flow button.plain,
+.flow-full button.plain {
+  flex: none;
+  min-height: 44px;
+  border: 0;
+  border-radius: 14px;
+  padding: 0 16px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+}
+.flow button.plain.danger {
+  color: var(--bad);
+}
+.flow-step {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+.flow-step span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.flow-step small {
+  color: var(--dim);
+}
+.flow-step.pending,
+.flow-step.skipped {
+  color: var(--dim);
+}
+.flow-log {
+  flex: none;
+  max-height: 34vh;
+  overflow: auto;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: #b8bdcc;
+  font: 12px/1.6 ui-monospace, Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.flow-full .flow-log {
+  flex: 1 0 180px;
+  max-height: none;
+}
+.flow-actions {
+  display: flex;
+  gap: 8px;
+  padding: 8px 16px calc(12px + env(safe-area-inset-bottom));
+}
+.flow-actions button.primary {
+  flex: 1;
+  border: 0;
+  border-radius: 14px;
+  background: var(--mine);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+}

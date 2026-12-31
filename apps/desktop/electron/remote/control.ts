@@ -9,7 +9,7 @@ import path from "node:path";
 import type { ClaudePrompt, ClaudePromptAnswer } from "../../src/shared/claude-prompts-core";
 import { isPromptAnswerKey } from "../../src/shared/claude-prompts-core";
 import type { ChatSnapshot } from "../../src/shared/claude-chat-core";
-import { REMOTE_KEYS, plainPreview, type RemoteAgent, type RemoteUsageWindow, type RemoteStatus } from "../../src/shared/remote-core";
+import { REMOTE_KEYS, plainPreview, type RemoteAgent, type RemoteUsageWindow, type RemoteStatus, type RemoteRun } from "../../src/shared/remote-core";
 import { AWAITING_APPROVAL_ERROR, bracketedPaste, isAwaitingApproval, submitPrompt } from "../inbox/paste";
 import { createAlertTracker, type AlertKind } from "./alerts";
 import { createRemoteAuth } from "./auth";
@@ -72,6 +72,12 @@ export type RemoteControlDeps = {
     list: () => ClaudePrompt[];
     answer: (id: string, answer: ClaudePromptAnswer) => boolean;
     dismissCard: (cardId: string) => void;
+  };
+  /** Flows that agent cards started. */
+  flows?: {
+    runs: () => RemoteRun[];
+    log: (cardId: string, runId: string, stepId: string) => string | null;
+    stop: (cardId: string, runId: string) => boolean;
   };
   /** Returns the release function. */
   keepAwake: () => () => void;
@@ -207,6 +213,9 @@ export function createRemoteControl(deps: RemoteControlDeps) {
       const session = sessionOf(cardId);
       return session ? deps.chat(session, rev, pages) : null;
     },
+    runs: () => (deps.flows?.runs() ?? []).filter((r) => sessionOf(r.cardId)),
+    runLog: (cardId, runId, stepId) => deps.flows?.log(cardId, runId, stepId) ?? null,
+    stopRun: (cardId, runId) => deps.flows?.stop(cardId, runId) ?? false,
     stop: (cardId) => {
       const session = sessionOf(cardId);
       // Esc on a permission prompt would reject it.

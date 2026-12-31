@@ -12,6 +12,7 @@ import { call } from "./api";
 import { avatar, chatView, shortTime } from "./chat";
 import { docList, docView } from "./docs";
 import { el, icon } from "./dom";
+import { flowView } from "./flow";
 import { modeControl } from "./mode";
 import { newSessionSheet } from "./new-session";
 import { shrinkPhoto, type Photo } from "./photo";
@@ -358,6 +359,7 @@ function showCard(cardId: string): void {
     errorTimer = window.setTimeout(() => (error.hidden = true), 4000);
   };
   const prompts = promptList(fail);
+  const flow = flowView(cardId, root, fail);
   let chat: ReturnType<typeof chatView> | null = null;
 
   const input = el("textarea", { rows: 1, placeholder: t("placeholder"), value: drafts.get(cardId) ?? "" });
@@ -560,6 +562,7 @@ function showCard(cardId: string): void {
     ),
     banner,
     body,
+    flow.node,
     prompts.node,
     error,
     el("footer", {}, tray, el("div", { className: "composer" }, more, attach, input, send), drawer, picker)
@@ -582,11 +585,13 @@ function showCard(cardId: string): void {
     chat?.busy(current === "running");
     running = current === "running";
     typed();
+    flow.update(state.runs?.find((r) => r.cardId === cardId));
     prompts.update(state.prompts.filter((p) => p.cardId === cardId));
   };
   cleanup = () => {
     mode?.close();
     closeReview();
+    flow.dispose();
     stopView();
     term = null;
     window.clearTimeout(errorTimer);

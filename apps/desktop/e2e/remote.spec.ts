@@ -192,6 +192,71 @@ test("a paired phone sees a card, answers its approval and types into it", async
   await phone.getByRole("button", { name: /^(허용|Allow)$/ }).click();
   await expect.poll(() => existsSync(marker), { timeout: 20_000 }).toBe(true);
   await expect(phone.locator(".prompt")).toHaveCount(0);
+  // The run stays as one line above the input until it is closed.
+  await expect(phone.locator(".flow-bar.done")).toContainText("원격 배포");
+  await phone.locator(".flow-bar .dismiss").click();
+  await expect(phone.locator(".flow-bar")).toBeHidden();
+
+  // Watching one go, and one fail.
+  await page.evaluate(() =>
+    window.cursorTerm.upsertFlow({
+      name: "느린 배포",
+      steps: [
+        { id: "a", kind: "local", label: "업로드", command: "echo sending-files; sleep 60" },
+        { id: "b", kind: "local", label: "재시작", command: "echo restarted" },
+      ],
+    })
+  );
+  await page.evaluate(() =>
+    window.cursorTerm.upsertFlow({
+      name: "깨지는 배포",
+      steps: [{ id: "c", kind: "local", label: "서버 재시작", command: "echo process-not-found; false" }],
+    })
+  );
+  const start = (flow: string) =>
+    fetch(`http://127.0.0.1:${port}/mcp/${encodeURIComponent(key)}/flows`, {
+      method: "POST",
+      body: JSON.stringify({ tool: "flow_run", args: { flow } }),
+    }).then((r) => r.json());
+  const allow = phone.getByRole("button", { name: /^(허용|Allow)$/ });
+
+  const slow = start("느린 배포");
+  await allow.click();
+  await slow;
+  await expect(phone.locator(".flow-bar.running")).toContainText("업로드");
+  await expect(phone.locator(".flow-bar")).toContainText("1/2");
+  await phone.screenshot({ path: "test-results/remote-phone-flow-bar.png" });
+  await phone.locator(".flow-bar .open").click();
+  await expect(phone.locator(".panel.flow .flow-log")).toContainText("sending-files");
+  await phone.screenshot({ path: "test-results/remote-phone-flow-sheet.png" });
+  await phone.getByRole("button", { name: /^(중지|Stop)$/ }).click();
+  await phone.getByRole("button", { name: /^(한 번 더 누르면 중지|Tap again to stop)$/ }).click();
+  await expect(phone.locator(".flow-bar.aborted")).toBeVisible();
+  await phone.locator(".sheet-back").click({ position: { x: 10, y: 10 } });
+  await expect(phone.locator(".sheet-back")).toHaveCount(0);
+
+  const broken = start("깨지는 배포");
+  await allow.click();
+  await broken;
+  await expect(phone.locator(".flow-bar.error")).toContainText("서버 재시작");
+  await phone.locator(".flow-bar .open").click();
+  await expect(phone.locator(".flow-full .flow-log")).toContainText("process-not-found");
+  await phone.screenshot({ path: "test-results/remote-phone-flow-failed.png" });
+  // "Fix it" sends the card a message; caught here so the test shell does not run it.
+  let asked = "";
+  await phone.route("**/api/send", (route) => {
+    asked = (route.request().postDataJSON() as { text: string }).text;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await phone.locator(".flow-full .flow-actions .primary").click();
+  await expect(phone.locator(".flow-full")).toHaveCount(0);
+  expect(asked).toContain("flow_status");
+  expect(asked).toContain("서버 재시작");
+  await phone.unroute("**/api/send");
+  await phone.locator(".flow-bar .open").click();
+  await phone.locator(".flow-full .flow-actions .plain").click();
+  await expect(phone.locator(".flow-full")).toHaveCount(0);
+  await expect(phone.locator(".flow-bar")).toBeHidden();
 
   // Input: the text box types into the card.
   await phone.locator(".composer textarea").fill("echo 폰에서-$((1+1))");

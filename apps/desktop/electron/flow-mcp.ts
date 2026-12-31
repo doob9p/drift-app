@@ -3,6 +3,7 @@ import { newId, type SavedSession } from "@drift/core";
 import type { FlowRunner } from "./flow-runner";
 import { parseSharedSteps } from "./flow-share";
 import type { FlowsStore } from "./flows-store";
+import type { RemoteRun } from "../src/shared/remote-core";
 
 /**
  * MCP flow_* tools: let a Claude card list, create, edit and run the user's
@@ -17,6 +18,8 @@ type StepState = {
   status: FlowStepRunStatus;
   exitCode?: number | null;
   error?: string;
+  startedAt?: number;
+  endedAt?: number;
   /** Tail of live output, capped. */
   tail: string;
 };
@@ -73,6 +76,8 @@ export function createFlowMcp(deps: {
   };
   /** Saved SSH sessions, so steps can name one. */
   listSessions?: () => Promise<SavedSession[]> | SavedSession[];
+  /** A run's steps or state moved (not its output). */
+  onChange?: () => void;
 }) {
   const runs = new Map<string, RunState>();
   /** Events that arrive before track() (start() emits before it returns). */
@@ -130,6 +135,7 @@ export function createFlowMcp(deps: {
     const buffered = early.get(runId);
     early.delete(runId);
     for (const ev of buffered ?? []) observe(ev);
+    deps.onChange?.();
   }
 
   /** Feed every FlowEvent here (from the runner's emit). */
@@ -153,6 +159,8 @@ export function createFlowMcp(deps: {
       case "step":
         if (step) {
           step.status = event.status;
+          if (event.status === "running" || event.status === "waiting") step.startedAt ??= Date.now();
+          else if (event.status !== "pending") step.endedAt ??= Date.now();
           step.exitCode = event.exitCode;
           step.error = event.error;
           if (event.output && !step.tail) step.tail = event.output.slice(-TAIL_MAX);
@@ -183,6 +191,44 @@ export function createFlowMcp(deps: {
       default:
         break;
     }
+    if (event.type !== "output") deps.onChange?.();
+  }
+
+  /** The latest run of each Claude card, for a paired phone. */
+  function views(): RemoteRun[] {
+    const latest = new Map<string, RunState>();
+    for (const run of runs.values()) latest.set(run.from, run);
+    const now = Date.now();
+    return [...latest.values()].map((run) => ({
+      runId: run.runId,
+      cardId: run.from,
+      name: run.flowName,
+      status: run.status,
+      steps: run.steps.map((s) => {
+        const cut = run.status === "aborted" && (s.status === "running" || s.status === "waiting");
+        return {
+          id: s.id,
+          label: s.label,
+          status: cut ? "stopped" : s.status,
+          ...(s.exitCode ? { exitCode: s.exitCode } : {}),
+          ...(s.startedAt && !cut ? { ms: (s.endedAt ?? now) - s.startedAt } : {}),
+        };
+      }),
+    }));
+  }
+
+  /** null: not a run this card started. */
+  function stepLog(cardId: string, runId: string, stepId: string): string | null {
+    const run = runs.get(runId);
+    if (!run || run.from !== cardId) return null;
+    const step = run.steps.find((s) => s.id === stepId);
+    return step ? [step.tail.trim(), step.error].filter(Boolean).join("\n") : null;
+  }
+
+  /** Stop from the phone: only a run the card started. */
+  function stop(cardId: string, runId: string): boolean {
+    if (runs.get(runId)?.from !== cardId) return false;
+    return deps.runner.abort(runId).stopped.length > 0;
   }
 
   function describe(run: RunState): string {
@@ -407,7 +453,7 @@ export function createFlowMcp(deps: {
     return { error: `Unknown flow tool: ${tool}` };
   }
 
-  return { handle, observe, track };
+  return { handle, observe, track, views, stepLog, stop };
 }
 
 export type FlowMcp = ReturnType<typeof createFlowMcp>;

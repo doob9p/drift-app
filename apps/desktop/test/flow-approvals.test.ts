@@ -112,3 +112,32 @@ describe("approve steps on the phone", () => {
     expect(run.runner.abort).not.toHaveBeenCalled();
   });
 });
+
+describe("a run on the phone", () => {
+  it("shows the card its latest run, its log, and lets only that card stop it", async () => {
+    const { runner } = await waitingRun();
+    const changed = vi.fn();
+    const mcp = createFlowMcp({
+      store: { list: async () => [flow] },
+      runner: { ...runner, start: async () => ({ runId: "r2" }) },
+      confirmRun: async () => true,
+      onChange: changed,
+    } as never);
+    const send = (e: FlowEvent) => mcp.observe(e);
+    await mcp.handle("claude-card", "flow_run", { flow: "f1" });
+    send({ type: "step", runId: "r2", flowId: "f1", stepId: "s2", status: "running" } as FlowEvent);
+    const calls = changed.mock.calls.length;
+    send({ type: "output", runId: "r2", flowId: "f1", stepId: "s2", chunk: "uploading\n" } as FlowEvent);
+    // Output is read on demand: it must not push the whole state each time.
+    expect(changed.mock.calls.length).toBe(calls);
+    expect(mcp.views()).toMatchObject([
+      { runId: "r2", cardId: "claude-card", name: "Release", steps: [{ status: "pending" }, { status: "running" }] },
+    ]);
+    expect(mcp.stepLog("claude-card", "r2", "s2")).toBe("uploading");
+    expect(mcp.stepLog("other-card", "r2", "s2")).toBeNull();
+    expect(mcp.stop("other-card", "r2")).toBe(false);
+    expect(mcp.stop("claude-card", "r2")).toBe(true);
+    send({ type: "aborted", runId: "r2", flowId: "f1" } as FlowEvent);
+    expect(mcp.views()[0]).toMatchObject({ status: "aborted", steps: [{}, { status: "stopped" }] });
+  });
+});

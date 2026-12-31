@@ -546,6 +546,11 @@ function createRemote(): RemoteControl {
       answer: (id, answer) => flowApprovals.answer(id, answer) || (claudeHost?.prompts.answer(id, answer) ?? false),
       dismissCard: (cardId) => claudeHost?.prompts.dismissCard(cardId),
     },
+    flows: {
+      runs: () => flowMcp?.views() ?? [],
+      log: (cardId, runId, stepId) => flowMcp?.stepLog(cardId, runId, stepId) ?? null,
+      stop: (cardId, runId) => flowMcp?.stop(cardId, runId) ?? false,
+    },
     keepAwake: () => {
       const id = powerSaveBlocker.start("prevent-app-suspension");
       return () => powerSaveBlocker.stop(id);
@@ -4552,7 +4557,7 @@ app.whenReady().then(async () => {
       sendToWindow("flows:event", event);
     },
   });
-  flowMcp = createFlowMcp({ store: flowsStore, runner: flowRunner, openCard: openFlowCardOnBoard, listSessions: () => sessionStore.list(), confirmRun: async (flow, cardId, signal) => {
+  flowMcp = createFlowMcp({ store: flowsStore, runner: flowRunner, openCard: openFlowCardOnBoard, listSessions: () => sessionStore.list(), onChange: () => remote?.changed(), confirmRun: async (flow, cardId, signal) => {
     const sessions = await sessionStore.list();
     const sessionName = (id: string) => sessions.find((s) => s.id === id)?.name ?? (id || "?");
     const ko = appSettings.locale === "ko";

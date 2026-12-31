@@ -29,6 +29,7 @@ import {
   type RemoteUsage,
   type RemoteListing,
   type RemoteScreen,
+  type RemoteRun
 } from "../../src/shared/remote-core";
 import type { RemoteAuth } from "./auth";
 import type { RemoteDocs } from "./docs";
@@ -78,6 +79,10 @@ export type RemoteServerDeps = {
   chat: (cardId: string, rev: string, pages: number) => Promise<ChatSnapshot | null>;
   send: (cardId: string, text: string, images: Buffer[]) => Promise<{ ok: true } | { error: string }>;
   stop: (cardId: string) => boolean;
+  runs: () => RemoteRun[];
+  /** null: not a run of this card. */
+  runLog: (cardId: string, runId: string, stepId: string) => string | null;
+  stopRun: (cardId: string, runId: string) => boolean;
   key: (cardId: string, key: RemoteKey) => boolean;
   /** null: not a Claude card, or the footer can't be read. */
   mode: (cardId: string) => Promise<RemoteMode | null>;
@@ -235,7 +240,7 @@ export function createRemoteServer(deps: RemoteServerDeps) {
       deps.onDevicesChanged();
     });
     deps.onDevicesChanged();
-    emit(client, "state", { cards: deps.cards(), prompts: deps.prompts() });
+    emit(client, "state", { cards: deps.cards(), prompts: deps.prompts(), runs: deps.runs() });
     if (!term) return;
     // Output arriving from here on is not in the snapshot: hold it until the screen is sent.
     const screen = await deps.screen(term);
@@ -289,7 +294,7 @@ export function createRemoteServer(deps: RemoteServerDeps) {
 
     if (!post) {
       if (url.pathname === "/api/state") {
-        json(res, 200, { cards: deps.cards(), prompts: deps.prompts() });
+        json(res, 200, { cards: deps.cards(), prompts: deps.prompts(), runs: deps.runs() });
         return;
       }
       const card = url.searchParams.get("card");
@@ -323,6 +328,12 @@ export function createRemoteServer(deps: RemoteServerDeps) {
               ? await deps.diff(card, target)
               : await deps.file(card, target);
         json(res, found && !("error" in found) ? 200 : 404, found ?? { error: "no_card" });
+        return;
+      }
+      if (url.pathname === "/api/run") {
+        const q = (name: string) => url.searchParams.get(name) ?? "";
+        const log = hasCard(card) ? deps.runLog(card, q("run"), q("step")) : null;
+        json(res, log === null ? 404 : 200, log === null ? { error: "gone" } : { log });
         return;
       }
       if (url.pathname === "/api/usage") {
@@ -376,6 +387,11 @@ export function createRemoteServer(deps: RemoteServerDeps) {
     const body = await readBody(req, url.pathname === "/api/send" ? MAX_SEND_BODY : MAX_BODY);
     if (!body) {
       json(res, 400, { error: "bad_request" });
+      return;
+    }
+    if (url.pathname === "/api/run-stop") {
+      const ok = hasCard(body.card) && typeof body.run === "string" && deps.stopRun(body.card, body.run);
+      json(res, ok ? 200 : 409, ok ? { ok: true } : { error: "gone" });
       return;
     }
     if (url.pathname === "/api/answer") {
@@ -510,7 +526,7 @@ export function createRemoteServer(deps: RemoteServerDeps) {
     /** Cards, statuses or prompts changed. */
     publishState(): void {
       if (!clients.size) return;
-      const state = { cards: deps.cards(), prompts: deps.prompts() };
+      const state = { cards: deps.cards(), prompts: deps.prompts(), runs: deps.runs() };
       for (const c of clients) emit(c, "state", state);
     },
 

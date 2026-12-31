@@ -18,7 +18,19 @@ export type RemoteCard = {
   last?: { text: string; at?: string };
 };
 
-export type RemoteState = { cards: RemoteCard[]; prompts: ClaudePrompt[] };
+export type RemoteState = { cards: RemoteCard[]; prompts: ClaudePrompt[]; runs?: RemoteRun[] };
+
+export type RemoteStepStatus = "pending" | "running" | "waiting" | "ok" | "fail" | "skipped" | "stopped";
+
+/** A Flow an agent card started, as its phone screen shows it. */
+export type RemoteRun = {
+  runId: string;
+  cardId: string;
+  name: string;
+  status: "running" | "waiting" | "done" | "error" | "aborted";
+  /** `ms`: how long it took, or has been going when this was sent. */
+  steps: { id: string; label: string; status: RemoteStepStatus; exitCode?: number; ms?: number }[];
+};
 
 export const REMOTE_AGENTS = ["claude", "codex", "gemini"] as const;
 export type RemoteAgent = (typeof REMOTE_AGENTS)[number];
