@@ -31,6 +31,9 @@ export const isRemoteAgent = (v: unknown): v is RemoteAgent => REMOTE_AGENTS.inc
  */
 export type RemoteFolder = { id: string; name: string; parent: string; /** Last used, ms; 0 = unknown. */ at: number };
 
+/** One folder under the Mac's home, for browsing. `path` is relative to home, "/"-separated, "" for home. */
+export type RemoteListing = { path: string; dirs: string[] };
+
 export type RemoteDocKind = "pdf" | "sheet" | "image" | "markdown" | "text";
 
 /** A document card on the board. `name`: the file name, "" for a memo. */

@@ -624,6 +624,35 @@ button.icon {
   border-radius: 16px;
 }
 
+.browse-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.browse-bar[hidden] {
+  display: none;
+}
+.browse-bar b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.browse-bar button {
+  flex: none;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px 12px;
+}
+.browse-bar .start {
+  font-weight: 700;
+}
+.browse-bar .start:disabled {
+  opacity: 0.5;
+}
+
 /* The conversation */
 .chat-wrap {
   position: relative;

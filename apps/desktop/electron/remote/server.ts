@@ -21,6 +21,7 @@ import {
   type RemoteCard,
   type RemoteFolder,
   type RemoteKey,
+  type RemoteListing,
   type RemoteScreen,
 } from "../../src/shared/remote-core";
 import type { RemoteAuth } from "./auth";
@@ -60,6 +61,9 @@ export type RemoteServerDeps = {
   docs: RemoteDocs;
   folders: () => Promise<RemoteFolder[]>;
   create: (folderId: string, agent: RemoteAgent) => Promise<{ cardId: string } | { error: string }>;
+  /** Folders under home; null: not one a phone may see. */
+  browse: (path: string) => Promise<RemoteListing | null>;
+  createAt: (path: string, agent: RemoteAgent) => Promise<{ cardId: string } | { error: string }>;
   /** Agent cards only. Every card id a phone sends is checked against this. */
   cards: () => RemoteCard[];
   prompts: () => ClaudePrompt[];
@@ -299,6 +303,11 @@ export function createRemoteServer(deps: RemoteServerDeps) {
         json(res, 200, { folders: await deps.folders() });
         return;
       }
+      if (url.pathname === "/api/browse") {
+        const listing = await deps.browse(url.searchParams.get("path") ?? "");
+        json(res, listing ? 200 : 404, listing ?? { error: "no_folder" });
+        return;
+      }
       if (url.pathname === "/api/docs") {
         json(res, 200, { docs: await deps.docs.list() });
         return;
@@ -368,9 +377,11 @@ export function createRemoteServer(deps: RemoteServerDeps) {
       return;
     }
     if (url.pathname === "/api/create") {
-      if (typeof body.folder !== "string" || !isRemoteAgent(body.agent)) json(res, 400, { error: "bad_request" });
+      const { folder, path: rel, agent } = body;
+      if (!isRemoteAgent(agent) || (typeof folder !== "string" && typeof rel !== "string"))
+        json(res, 400, { error: "bad_request" });
       else {
-        const made = await deps.create(body.folder, body.agent);
+        const made = await (typeof folder === "string" ? deps.create(folder, agent) : deps.createAt(rel as string, agent));
         json(res, "cardId" in made ? 200 : 409, made);
       }
       return;

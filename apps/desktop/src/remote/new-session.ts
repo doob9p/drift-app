@@ -1,5 +1,5 @@
 /** The sheet behind the "+" button: pick an agent and a folder, the Mac opens the card. */
-import { REMOTE_AGENTS, type RemoteAgent, type RemoteFolder } from "../shared/remote-core";
+import { REMOTE_AGENTS, type RemoteAgent, type RemoteFolder, type RemoteListing } from "../shared/remote-core";
 import { call } from "./api";
 import { avatar, shortTime } from "./chat";
 import { el, icon } from "./dom";
@@ -33,7 +33,8 @@ export function newSessionSheet(onCreated: (cardId: string) => void): { node: HT
     })
   );
   const search = el("input", { type: "search", placeholder: t("searchFolders"), hidden: true });
-  const panel = el("div", { className: "panel" }, el("h2", { textContent: t("newSession") }), agents, search, error, list);
+  const bar = el("div", { className: "browse-bar", hidden: true });
+  const panel = el("div", { className: "panel" }, el("h2", { textContent: t("newSession") }), agents, bar, search, error, list);
   const node = el("div", { className: "sheet-back" }, panel);
   let closed = false;
   const close = () => {
@@ -44,10 +45,10 @@ export function newSessionSheet(onCreated: (cardId: string) => void): { node: HT
     if (e.target === node) close();
   };
 
-  async function create(folder: RemoteFolder): Promise<void> {
+  async function create(target: { folder: string } | { path: string }): Promise<void> {
     panel.classList.add("busy");
     error.hidden = true;
-    const res = await call("/api/create", { folder: folder.id, agent }, CREATE_TIMEOUT_MS);
+    const res = await call("/api/create", { ...target, agent }, CREATE_TIMEOUT_MS);
     panel.classList.remove("busy");
     if (closed) return;
     if (res.status === 200 && typeof res.body.cardId === "string") {
@@ -59,34 +60,97 @@ export function newSessionSheet(onCreated: (cardId: string) => void): { node: HT
     error.hidden = false;
   }
 
+  const message = (key: "noFolders" | "noMatch" | "sendFailed" | "emptyFolder" | "browseFailed" | "loading") =>
+    el("p", { className: "message", textContent: t(key) });
+  type Row = { text: string; node: HTMLElement };
+  /** What the list shows now; the search box filters it. `pinned` stays. */
+  let rows: Row[] = [];
+  let pinned: HTMLElement[] = [];
+  let empty: HTMLElement[] = [];
+  const show = () => {
+    const query = search.value.trim().toLowerCase();
+    const found = rows.filter((r) => r.text.includes(query)).map((r) => r.node);
+    list.replaceChildren(...pinned, ...(found.length ? found : rows.length ? [message("noMatch")] : empty));
+  };
+  search.oninput = show;
+  const fill = (next: { rows: Row[]; pinned?: HTMLElement[]; empty: HTMLElement[] }) => {
+    ({ rows, empty } = next);
+    pinned = next.pinned ?? [];
+    search.value = "";
+    search.hidden = rows.length < SEARCH_FROM;
+    list.scrollTop = 0;
+    show();
+  };
+  const row = (name: string, onclick: () => void, detail?: string, at = 0) =>
+    el(
+      "button",
+      { type: "button", className: "row", onclick },
+      el("i", { className: "avatar doc" }, icon(FOLDER)),
+      el(
+        "span",
+        {},
+        el("span", { className: "head" }, el("b", { textContent: name }), at > 0 && el("time", { textContent: shortTime(new Date(at).toISOString()) })),
+        detail && el("small", { textContent: detail })
+      )
+    );
+
+  /** The folders the Mac already knows, loaded once. */
+  let recent: Parameters<typeof fill>[0] | null = null;
+  const showRecent = () => {
+    bar.hidden = true;
+    if (recent) fill(recent);
+  };
+
+  /** Only the last folder asked for is shown, however slow the answers are. */
+  let asked = 0;
+  async function browse(path: string): Promise<void> {
+    const mine = ++asked;
+    const parts = path ? path.split("/") : [];
+    const back = el("button", {
+      type: "button",
+      textContent: `‹ ${t("upFolder")}`,
+      onclick: () => {
+        if (parts.length) void browse(parts.slice(0, -1).join("/"));
+        else {
+          asked++;
+          showRecent();
+        }
+      },
+    });
+    const start = el("button", { type: "button", className: "start", textContent: t("startHere"), disabled: true });
+    start.onclick = () => void create({ path });
+    bar.replaceChildren(back, el("b", { textContent: parts.at(-1) ?? t("homeFolder") }), start);
+    bar.hidden = false;
+    error.hidden = true;
+    fill({ rows: [], empty: [message("loading")] });
+    const res = await call(`/api/browse?path=${encodeURIComponent(path)}`);
+    if (closed || mine !== asked) return;
+    if (res.status !== 200) return fill({ rows: [], empty: [message("browseFailed")] });
+    start.disabled = false;
+    const { dirs } = res.body as RemoteListing;
+    fill({
+      rows: dirs.map((name) => ({
+        text: name.toLowerCase(),
+        node: row(name, () => void browse(path ? `${path}/${name}` : name)),
+      })),
+      empty: [message("emptyFolder")],
+    });
+  }
+
   void call("/api/folders").then((res) => {
     const folders = (res.body.folders ?? []) as RemoteFolder[];
-    const message = (key: "noFolders" | "noMatch" | "sendFailed") =>
-      el("p", { className: "message", textContent: t(key) });
-    // The Mac sends them most recently used first.
-    const rows = folders.map((f) => ({
-      text: `${f.parent}/${f.name}`.toLowerCase(),
-      node: el(
-        "button",
-        { type: "button", className: "row", onclick: () => void create(f) },
-        el("i", { className: "avatar doc" }, icon(FOLDER)),
-        el(
-          "span",
-          {},
-          el("span", { className: "head" }, el("b", { textContent: f.name }), f.at > 0 && el("time", { textContent: shortTime(new Date(f.at).toISOString()) })),
-          el("small", { textContent: f.parent })
-        )
-      ),
-    }));
-    const show = () => {
-      const query = search.value.trim().toLowerCase();
-      const found = rows.filter((r) => r.text.includes(query)).map((r) => r.node);
-      list.replaceChildren(...(found.length ? found : [message("noMatch")]));
+    const more = row(t("browseFolders"), () => void browse(""));
+    more.classList.add("browse");
+    recent = {
+      // The Mac sends them most recently used first.
+      rows: folders.map((f) => ({
+        text: `${f.parent}/${f.name}`.toLowerCase(),
+        node: row(f.name, () => void create({ folder: f.id }), f.parent, f.at),
+      })),
+      pinned: res.status === 200 ? [more] : [],
+      empty: [message(res.status === 200 ? "noFolders" : "sendFailed")],
     };
-    search.oninput = show;
-    search.hidden = folders.length < SEARCH_FROM;
-    if (folders.length) show();
-    else list.replaceChildren(message(res.status === 200 ? "noFolders" : "sendFailed"));
+    if (bar.hidden) showRecent();
   });
 
   return { node, close };

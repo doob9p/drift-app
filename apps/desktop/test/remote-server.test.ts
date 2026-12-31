@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync, mkdirSync, readFileSync, truncateSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, truncateSync } from "node:fs";
 import { request } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -121,6 +121,7 @@ describe("remote server", () => {
       dataDir: () => dir,
       staticDir: path.join(dir, "static"),
       sessions: () => sessions,
+      home: () => path.join(dir, "home"),
       folders: async () => [{ path: "/x/proj", at: 2 }, { path: "/y/proj", at: 1 }, { path: "/z/new", at: 3 }],
       interrupt: (id) => interrupted.push(id),
       create: async (cwd, agent) => (created.push([cwd, agent]), { cardId: "c2" }),
@@ -231,6 +232,35 @@ describe("remote server", () => {
     expect((await post("/api/create", { folder: folders[0]!.id, agent: "claude" })).status).toBe(401);
     expect((await get("/api/folders")).status).toBe(401);
     expect(created).toHaveLength(1);
+  });
+
+  it("browses folders under home only, and starts a session in one", async () => {
+    const home = path.join(dir, "home");
+    for (const folder of ["work/app", ".ssh", "Library/Keychains", "work/.git"]) {
+      mkdirSync(path.join(home, folder), { recursive: true });
+    }
+    writeFileSync(path.join(home, "note.txt"), "x");
+    symlinkSync(dir, path.join(home, "outside"), "junction");
+    symlinkSync(path.join(home, ".ssh"), path.join(home, "keys"), "junction");
+    symlinkSync(path.join(home, "work"), path.join(home, "shortcut"), "junction");
+
+    const list = async (rel: string) => (await get(`/api/browse?path=${encodeURIComponent(rel)}`)).json();
+    expect(await list("")).toEqual({ path: "", dirs: ["shortcut", "work"] });
+    expect(await list("work")).toEqual({ path: "work", dirs: ["app"] });
+
+    const bad = ["..", "../static", "/etc", ".ssh", "keys", "outside", "outside/static", "library", "Library/Keychains", "work/.git", "note.txt", "gone"];
+    for (const rel of bad) {
+      expect((await get(`/api/browse?path=${encodeURIComponent(rel)}`)).status, rel).toBe(404);
+      expect((await post("/api/create", { path: rel, agent: "claude" })).status, rel).toBe(409);
+    }
+    expect(created).toEqual([]);
+
+    expect((await post("/api/create", { path: "shortcut/app", agent: "claude" })).status).toBe(200);
+    expect(created).toEqual([[realpathSync(path.join(home, "work", "app")), "claude"]]);
+    expect((await post("/api/create", { agent: "claude" })).status).toBe(400);
+
+    cookie = "";
+    expect((await get("/api/browse?path=")).status).toBe(401);
   });
 
   it("types photos in as file paths, then presses Enter", async () => {

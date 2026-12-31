@@ -4,6 +4,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import type { ClaudePrompt, ClaudePromptAnswer } from "../../src/shared/claude-prompts-core";
 import { isPromptAnswerKey } from "../../src/shared/claude-prompts-core";
@@ -12,6 +13,7 @@ import { REMOTE_KEYS, plainPreview, type RemoteAgent, type RemoteStatus } from "
 import { AWAITING_APPROVAL_ERROR, bracketedPaste, isAwaitingApproval, submitPrompt } from "../inbox/paste";
 import { createAlertTracker, type AlertKind } from "./alerts";
 import { createRemoteAuth } from "./auth";
+import { browseHome, resolveInHome } from "./browse";
 import { tailscaleCert, type RemoteTls } from "./https";
 import { createRemotePush, type PushSender } from "./push";
 import { createRemoteDocs, type RemoteDocsDeps } from "./docs";
@@ -49,8 +51,10 @@ export type RemoteControlDeps = {
   staticDir: string;
   sessions: () => RemoteSession[];
   docs: RemoteDocsDeps;
-  /** Project folders this Mac already knows: the only places a phone can start a session. */
+  /** Project folders this Mac already knows: listed first on the phone. */
   folders: () => Promise<{ path: string; at: number }[]>;
+  /** The top of what a phone may browse. Tests stand in for the home folder. */
+  home?: () => string;
   /** Stops the agent's turn, as the Mac's own stop button does. */
   interrupt: (cardId: string) => void;
   create: (cwd: string, agent: RemoteAgent) => Promise<{ cardId: string } | { error: string }>;
@@ -101,7 +105,19 @@ export function createRemoteControl(deps: RemoteControlDeps) {
   const sessionByTab = (tabId: string) => deps.sessions().find((s) => s.tabId === tabId);
 
   const folderId = (cwd: string) => createHash("sha256").update(cwd).digest("hex").slice(0, 16);
+  const home = deps.home ?? homedir;
   let creating = false;
+  async function createIn(cwdOf: () => Promise<string | undefined>, agent: RemoteAgent) {
+    // One at a time: a repeated tap must not open a pile of cards.
+    if (creating) return { error: "busy" };
+    creating = true;
+    try {
+      const cwd = await cwdOf();
+      return cwd ? await deps.create(cwd, agent) : { error: "no_folder" };
+    } finally {
+      creating = false;
+    }
+  }
   /** Cards a photo message is still being typed into. */
   const typing = new Set<string>();
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -149,17 +165,10 @@ export function createRemoteControl(deps: RemoteControlDeps) {
           parent: path.basename(path.dirname(f.path)),
           at: f.at,
         })),
-    create: async (id, agent) => {
-      // One at a time: a repeated tap must not open a pile of cards.
-      if (creating) return { error: "busy" };
-      creating = true;
-      try {
-        const cwd = (await deps.folders()).find((f) => folderId(f.path) === id)?.path;
-        return cwd ? await deps.create(cwd, agent) : { error: "no_folder" };
-      } finally {
-        creating = false;
-      }
-    },
+    create: (id, agent) =>
+      createIn(async () => (await deps.folders()).find((f) => folderId(f.path) === id)?.path, agent),
+    browse: (rel) => browseHome(home(), rel),
+    createAt: (rel, agent) => createIn(async () => (await resolveInHome(home(), rel))?.dir, agent),
     cards: () =>
       deps.sessions().map((s) => ({
         cardId: s.cardId,
