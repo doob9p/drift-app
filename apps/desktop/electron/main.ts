@@ -2815,7 +2815,7 @@ function registerIpc(): void {
   });
   ipcMain.handle("claude:detect", async () => ensureClaudeHost().detectClaudeCli());
   ipcMain.handle("accounts:status", async () => {
-    const env = { ...localShellEnv(), ...process.env };
+    const env = localShellEnv();
     const claude = async (): Promise<AccountStatus> => {
       const cli = ensureClaudeHost().detectClaudeCli();
       // The bundled copy is not the `claude` the user's terminal would sign in.

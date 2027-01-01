@@ -171,7 +171,7 @@ export function checkMcpHealth(cwd: string | null): Promise<McpHealthResult> {
 function runMcpList(cwd: string): Promise<McpHealthResult> {
   const cli = detectClaudeCli();
   if (!cli.ok) return Promise.resolve({ ok: false, error: "claude_not_found" });
-  const env = { ...localShellEnv(), ...process.env };
+  const env = localShellEnv();
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -284,7 +284,7 @@ export function runMcpAuth(
   if (!name.trim() || name.startsWith("-")) return Promise.resolve({ ok: false, error: "bad_name" });
   const cli = detectClaudeCli();
   if (!cli.ok) return Promise.resolve({ ok: false, error: "claude_not_found" });
-  const env = { ...localShellEnv(), ...process.env };
+  const env = localShellEnv();
   return new Promise((resolve) => {
     let proc: AuthProcess;
     try {

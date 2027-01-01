@@ -64,3 +64,25 @@ test("shows what is left in each usage window of a signed-in account", async ({ 
   await expect(logout).toBeVisible();
   if (process.env.SHOT_USAGE) await page.screenshot({ path: process.env.SHOT_USAGE });
 });
+
+// Started from the Dock the app gets a bare PATH; nvm and the like are only on the login shell's.
+test("finds a CLI that only the login shell has on its PATH, after Check again", async ({ drift }) => {
+  const bin = path.join(drift.home, "tools", "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(drift.home, ".zshrc"), `export PATH="${bin}:/usr/bin:/bin"\n`);
+
+  const { page } = await drift.launch({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", SHELL: "/bin/zsh" });
+  await page.locator('.rail-btn[data-nav="settings"]').click();
+  await page.locator('[data-settings-cat="accounts"]').click();
+  const recheck = page.locator('#settings-accounts [data-account="codex"][data-action="recheck"]');
+  test.skip(await recheck.waitFor({ timeout: 5000 }).then(() => false, () => true), "a system-wide codex is installed");
+
+  await recheck.click();
+  await expect(page.locator("#toast-host")).toContainText("Codex");
+
+  const codex = path.join(bin, "codex");
+  writeFileSync(codex, `#!/bin/sh\n[ "$1 $2" = "login status" ] && echo "Not logged in" >&2\nexit 0\n`);
+  chmodSync(codex, 0o755);
+  await recheck.click();
+  await expect(page.locator('#settings-accounts [data-account="codex"][data-action="login"]')).toBeVisible();
+});

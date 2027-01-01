@@ -14,7 +14,7 @@ export type Drift = {
   /** Throwaway HOME: the app never sees the real ~/.claude or ~/.ssh. */
   home: string;
   project: string;
-  launch(): Promise<{ app: ElectronApplication; page: Page }>;
+  launch(env?: Record<string, string>): Promise<{ app: ElectronApplication; page: Page }>;
 };
 
 export const test = base.extend<{ drift: Drift }>({
@@ -35,7 +35,7 @@ export const test = base.extend<{ drift: Drift }>({
     await use({
       home,
       project,
-      async launch() {
+      async launch(env = {}) {
         const app = await _electron.launch({
           args: [path.resolve(__dirname, "..")],
           env: {
@@ -43,6 +43,7 @@ export const test = base.extend<{ drift: Drift }>({
             HOME: home,
             USERPROFILE: home,
             DRIFT_USER_DATA: path.join(root, "data"),
+            ...env,
           },
         });
         apps.push(app);

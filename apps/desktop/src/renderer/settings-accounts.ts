@@ -17,7 +17,7 @@ export type UsageRow = {
 
 export type AccountAction = "login" | "logout" | "install" | "docs" | "recheck";
 
-const NAMES: Record<AccountAgent, string> = { claude: "Claude Code", codex: "Codex" };
+export const ACCOUNT_NAMES: Record<AccountAgent, string> = { claude: "Claude Code", codex: "Codex" };
 
 export type AccountInstall = {
   /** What the Install button runs in a terminal card, shown verbatim above it. */
@@ -118,7 +118,7 @@ export function accountCard(
   const mark = agent === "claude" ? icons.claudeMark(18) : icons.openaiMark(18);
   return `<section class="account-card">
     <header><span class="account-mark is-${agent}">${mark}</span>
-      <div class="account-who"><strong>${NAMES[agent]}</strong><div>${who}</div></div>${action}</header>
+      <div class="account-who"><strong>${ACCOUNT_NAMES[agent]}</strong><div>${who}</div></div>${action}</header>
     ${meters}${guide}
   </section>`;
 }

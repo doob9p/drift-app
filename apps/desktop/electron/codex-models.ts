@@ -9,7 +9,7 @@ import { parseCodexModels, type CodexModel } from "../src/shared/codex-models";
  * its app server). No conversation is started, so no tokens are used.
  */
 export function queryCodexModels(timeoutMs = 15_000): Promise<CodexModel[]> {
-  const env = { ...localShellEnv(), ...process.env };
+  const env = localShellEnv();
   const cli = detectAgentCli("codex", env);
   if (!cli.ok) return Promise.resolve([]);
   return new Promise((resolve) => {

@@ -1,5 +1,6 @@
 import { mountCrew, type CrewState } from "./crew";
 import {
+  ACCOUNT_NAMES,
   accountInstall,
   renderAccounts,
   type AccountAction,
@@ -4678,7 +4679,9 @@ async function runAccountCommand(agent: AccountAgent, action: AccountAction): Pr
     return;
   }
   if (action === "recheck") {
-    void renderSettingsAccounts();
+    await renderSettingsAccounts();
+    // Without this a miss looks like the button did nothing.
+    if (!accountStatus?.[agent].installed) showToast(t("accounts.stillMissing", { name: ACCOUNT_NAMES[agent] }), "info");
     return;
   }
   if (action === "logout" && !window.confirm(t("accounts.logoutConfirm"))) return;

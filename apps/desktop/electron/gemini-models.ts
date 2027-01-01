@@ -6,7 +6,7 @@ import { parseGeminiModels, type GeminiModelOption } from "../src/shared/gemini-
 
 /** Ask the installed `gemini` which models it offers (no prompt, so no tokens). */
 export function queryGeminiModels(timeoutMs = 30_000): Promise<GeminiModelOption[]> {
-  const env = { ...localShellEnv(), ...process.env };
+  const env = localShellEnv();
   const cli = detectAgentCli("gemini", env);
   if (!cli.ok) return Promise.resolve([]);
   return new Promise((resolve) => {
