@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { cleanDomain, installCommand, inviteText, SERVER_IMAGE, setupPrompt, TOKEN_COMMAND } from "../src/renderer/inbox-server-guide";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { BUILD_COMMAND, cleanDomain, installCommand, inviteText, SERVER_IMAGE, setupPrompt, TOKEN_COMMAND } from "../src/renderer/inbox-server-guide";
 
 describe("cleanDomain", () => {
   it("takes a domain or a pasted address", () => {
@@ -13,6 +15,11 @@ describe("cleanDomain", () => {
 });
 
 describe("installCommand", () => {
+  it("builds the image from a folder that exists in this repository, before running it", () => {
+    const folder = /#main:([^"]+)"$/.exec(BUILD_COMMAND)![1];
+    expect(existsSync(path.resolve(__dirname, "../../..", folder, "Dockerfile"))).toBe(true);
+    for (const a of ["tailscale", "domain", "lan"] as const) expect(installCommand(a, "inbox.example.com").split("\n")[0]).toBe(BUILD_COMMAND);
+  });
   it("opens the port only where the chosen access needs it", () => {
     expect(installCommand("tailscale", null)).toContain('-p "$(tailscale ip -4):8787:8787"');
     expect(installCommand("lan", null)).toContain("-p 8787:8787");

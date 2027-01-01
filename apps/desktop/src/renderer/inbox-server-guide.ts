@@ -1,10 +1,11 @@
 // 팀 수신함 서버 만들기(어디에 둘지 → 어떻게 접속할지 → 설치) 창과 팀원 초대 창.
-// 서버는 packages/inbox-server 의 Docker 이미지 하나이고, 접속 방법에 따라 명령만 다르다.
+// 이미지는 따로 배포하지 않는다. 사용자의 서버가 공개 저장소의 packages/inbox-server 로 직접 만든다.
 import { copyText } from "./clipboard.js";
 import { icons } from "./icons.js";
 import { showToast } from "./toast.js";
 
-export const SERVER_IMAGE = "ghcr.io/doob9p/drift-inbox-server:latest";
+export const SERVER_IMAGE = "drift-inbox-server";
+export const BUILD_COMMAND = `docker build -t ${SERVER_IMAGE} "https://github.com/doob9p/drift-app.git#main:packages/inbox-server"`;
 export const TOKEN_COMMAND = "docker exec drift-inbox cat /data/token";
 
 export type Place = "linux" | "cloud" | "corp";
@@ -12,11 +13,11 @@ export type Access = "tailscale" | "domain" | "lan";
 
 const PLACES: Array<{ id: Place; title: string; sub: string; needs: string[]; access: Access[] }> = [
   { id: "linux", title: "개인 리눅스 서버", sub: "집 서버, 미니 PC, 임대 서버", access: ["tailscale", "domain"],
-    needs: ["SSH로 접속할 수 있고 늘 켜져 있는 리눅스 서버", "서버에 설치된 Docker"] },
+    needs: ["SSH로 접속할 수 있고 늘 켜져 있는 리눅스 서버", "서버에 설치된 Docker와 git"] },
   { id: "cloud", title: "클라우드", sub: "AWS, Google Cloud, Oracle Cloud 등", access: ["domain", "tailscale"],
-    needs: ["작은 리눅스 서버(VM)와 SSH 키", "서버에 설치된 Docker"] },
+    needs: ["작은 리눅스 서버(VM)와 SSH 키", "서버에 설치된 Docker와 git"] },
   { id: "corp", title: "사내 서버", sub: "회사 안에서만 쓸 때", access: ["lan"],
-    needs: ["Docker를 쓸 수 있는 사내 서버", "서버 담당자의 설치 승인"] },
+    needs: ["Docker와 git이 있고 GitHub에 접속되는 사내 서버", "서버 담당자의 설치 승인"] },
 ];
 const ACCESS: Record<Access, { title: string; sub: string; address: string }> = {
   tailscale: { title: "Tailscale", sub: "도메인이 없어도 되고 수신함을 인터넷에 열지 않습니다. 서버와 팀원 PC에 모두 Tailscale이 있어야 합니다.", address: "http://<서버의 Tailscale IP>:8787" },
@@ -33,9 +34,10 @@ export function cleanDomain(raw: string): string | null {
 /** 서버 터미널에 붙여 넣을 설치 명령 */
 export function installCommand(access: Access, domain: string | null): string {
   const run = (net: string) => `docker run -d --name drift-inbox --restart unless-stopped ${net} -v drift-inbox:/data ${SERVER_IMAGE}`;
-  if (access === "tailscale") return run(`-p "$(tailscale ip -4):8787:8787"`);
-  if (access === "lan") return run("-p 8787:8787");
+  if (access === "tailscale") return `${BUILD_COMMAND}\n${run(`-p "$(tailscale ip -4):8787:8787"`)}`;
+  if (access === "lan") return `${BUILD_COMMAND}\n${run("-p 8787:8787")}`;
   return [
+    BUILD_COMMAND,
     "docker network create drift-inbox",
     run("--network drift-inbox"),
     `docker run -d --name drift-inbox-https --restart unless-stopped --network drift-inbox -p 80:80 -p 443:443 -v drift-inbox-https:/data caddy:2-alpine caddy reverse-proxy --from ${domain ?? "내_도메인"} --to drift-inbox:8787`,
@@ -48,7 +50,7 @@ export function setupPrompt(place: Place, access: Access, domain: string | null)
   return [
     `Drift 팀 수신함 서버를 ${p.title}에 설치하려고 합니다. 접속 방법은 ${ACCESS[access].title}입니다.${domain ? ` 도메인은 ${domain}입니다.` : ""}`,
     "먼저 SSH 접속 주소를 저에게 물어보고, 서버를 바꾸는 명령은 실행하기 전에 매번 확인을 받으세요.",
-    "1. 서버에 Docker가 있는지, 쓸 포트가 비어 있는지 확인하고 Docker가 없으면 설치 방법을 제안하세요.",
+    "1. 서버에 Docker와 git이 있는지, 쓸 포트가 비어 있는지 확인하고 없으면 설치 방법을 제안하세요.",
     `2. 다음 명령으로 설치하세요: ${installCommand(access, domain).replaceAll("\n", " && ")}`,
     `3. ${ACCESS[access].address.replace("<도메인>", domain ?? "<도메인>")}/healthz 가 이 컴퓨터에서 {"ok":true}로 응답하는지 확인하세요.`,
     `4. 끝나면 Drift에 넣을 서버 주소를 알려 주고, 토큰은 출력하지 말고 제가 서버에서 직접 볼 수 있게 이 명령만 알려 주세요: ${TOKEN_COMMAND}`,
@@ -114,7 +116,7 @@ export function openServerSetup(opts: { startClaude: (prompt: string) => void; d
         ${access === "domain" ? `<label class="ibg-domain"><span>도메인</span><input type="text" data-domain placeholder="예: inbox.example.com" autocomplete="off" spellcheck="false" value="${esc(domain ?? "")}" /></label>` : ""}</section>
       <section class="ibg-sec"><h3>3. 설치</h3><p>Claude가 SSH로 접속해 설치하고 연결까지 확인합니다. 서버를 바꾸는 명령은 실행하기 전에 먼저 묻습니다.</p>
         <div><button type="button" class="primary" data-claude>${icons.bot(14)}Claude에게 설치 맡기기</button></div>
-        <details><summary>직접 설치하기</summary><p>서버 터미널에 붙여 넣으세요.</p>
+        <details><summary>직접 설치하기</summary><p>서버 터미널에 붙여 넣으세요. 공개된 Drift 소스를 받아 서버를 만들고 실행합니다.</p>
           <div class="ibg-cmd"><pre data-cmd></pre><button type="button" class="ghost" data-copy-cmd>${icons.copy(12)}복사</button></div>
           <p>토큰은 처음 켤 때 만들어집니다. 아래 명령으로 확인합니다.</p>
           <div class="ibg-cmd"><pre>${TOKEN_COMMAND}</pre><button type="button" class="ghost" data-copy-token>${icons.copy(12)}복사</button></div>
