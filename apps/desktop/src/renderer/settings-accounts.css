@@ -107,3 +107,49 @@
 .account-usage.is-low .account-bar span { background: var(--warn); }
 .account-usage.is-critical strong { color: var(--danger); }
 .account-usage.is-critical .account-bar span { background: var(--danger); }
+
+/* Shown when the CLI is missing: what Install will run, and where to read more. */
+.account-guide {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 0.74rem;
+  line-height: 1.5;
+}
+.account-guide p { margin: 0; }
+.account-guide code {
+  padding: 0.45rem 0.6rem;
+  border-radius: 7px;
+  background: var(--hover);
+  color: var(--text);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.74rem;
+  user-select: all;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.account-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.account-link:hover { text-decoration: underline; }
+.account-guide-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+.account-recheck {
+  margin-left: auto;
+  height: 28px;
+  padding: 0 0.75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: none;
+  color: var(--text-2);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.account-recheck:hover { background: var(--hover); color: var(--text); }

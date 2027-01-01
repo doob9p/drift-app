@@ -1,5 +1,11 @@
 import { mountCrew, type CrewState } from "./crew";
-import { renderAccounts, type AccountAgent, type UsageRow } from "./settings-accounts";
+import {
+  accountInstall,
+  renderAccounts,
+  type AccountAction,
+  type AccountAgent,
+  type UsageRow,
+} from "./settings-accounts";
 import { mascotSvg } from "./agent-mascot";
 import "./styles.css";
 import { extractEditHunks } from "./claude-conflicts.js";
@@ -4690,11 +4696,23 @@ function accountUsageRows(): Record<AccountAgent, UsageRow[]> {
   };
 }
 
-/** Sign-in and sign-out run in a terminal card, so the CLI can ask what it needs. */
-async function runAccountCommand(agent: AccountAgent, action: "login" | "logout"): Promise<void> {
+/** Install, sign-in and sign-out run in a terminal card, so the CLI can ask what it needs. */
+async function runAccountCommand(agent: AccountAgent, action: AccountAction): Promise<void> {
+  if (action === "docs") {
+    void api.openExternal(accountInstall(agent, api.platform).docs);
+    return;
+  }
+  if (action === "recheck") {
+    void renderSettingsAccounts();
+    return;
+  }
   if (action === "logout" && !window.confirm(t("accounts.logoutConfirm"))) return;
   const command =
-    agent === "claude" ? `claude auth ${action}` : `codex ${action}`;
+    action === "install"
+      ? accountInstall(agent, api.platform).command
+      : agent === "claude"
+        ? `claude auth ${action}`
+        : `codex ${action}`;
   closeSettingsModal();
   setNav("sessions");
   const tabId = await openLocal({ title: command });
@@ -4704,9 +4722,15 @@ async function runAccountCommand(agent: AccountAgent, action: "login" | "logout"
 function paintAccounts(): void {
   const host = document.getElementById("settings-accounts");
   if (!host) return;
-  renderAccounts(host, accountStatus, accountUsageRows(), (agent, action) => {
-    void runAccountCommand(agent, action);
-  });
+  renderAccounts(
+    host,
+    accountStatus,
+    accountUsageRows(),
+    (agent, action) => {
+      void runAccountCommand(agent, action);
+    },
+    api.platform
+  );
 }
 
 async function renderSettingsAccounts(): Promise<void> {
