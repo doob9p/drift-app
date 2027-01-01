@@ -121,9 +121,28 @@ export function holdsPairing(userAgent: string, standalone: boolean, protocol: s
   return protocol === "https:" && !standalone && /iPhone|iPad/.test(userAgent);
 }
 
+/**
+ * Where this Mac is with Tailscale. missing: not installed. signed_out: installed,
+ * not logged in. stopped: logged in but switched off, or the app is not open.
+ */
+export type TailscaleState = "missing" | "signed_out" | "stopped" | "running";
+
+export type RemoteSetupStep = { id: "install" | "signin" | "phone"; state: "done" | "current" | "todo" };
+
+/** The checklist shown until this Mac can be reached: the first unfinished step is current. */
+export function remoteSetupSteps(tailscale: TailscaleState): RemoteSetupStep[] {
+  const reached = tailscale === "missing" ? 0 : tailscale === "running" ? 2 : 1;
+  return (["install", "signin", "phone"] as const).map((id, i) => ({
+    id,
+    state: i < reached ? "done" : i === reached ? "current" : "todo",
+  }));
+}
+
 /** What the settings screen on the Mac shows. */
 export type RemoteStatus = {
   enabled: boolean;
+  /** null while switched off. */
+  tailscale: TailscaleState | null;
   /** Listening address, e.g. http://100.64.0.2:47615; null while off or waiting for Tailscale. */
   url: string | null;
   /** Phone notifications, which need the https address. */

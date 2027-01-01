@@ -1,10 +1,12 @@
 /** Settings → Remote access: the switch, notifications and the paired devices. */
 import type { RemoteBridge } from "../../electron/preload";
-import type { RemoteStatus } from "../shared/remote-core";
+import { remoteSetupSteps, type RemoteSetupStep, type RemoteStatus, type TailscaleState } from "../shared/remote-core";
 import { t } from "./i18n.js";
 import { button, h, icon, PHONE_ICON, toggle } from "./remote-dom.js";
 import { openRemoteWizard } from "./remote-wizard.js";
 import "./remote.css";
+
+const TAILSCALE_DOWNLOAD = "https://tailscale.com/download";
 
 export function createRemoteSettings(host: HTMLElement, api: RemoteBridge, openExternal: (url: string) => void) {
   let status: RemoteStatus | null = null;
@@ -41,10 +43,72 @@ export function createRemoteSettings(host: HTMLElement, api: RemoteBridge, openE
     );
   }
 
+  /** Rechecks now instead of waiting for the next round: switching on again runs the same check. */
+  const recheck = () => button(t("settings.remote.setup.recheck"), "", () => void api.setEnabled(true).then(update));
+
+  function step(st: RemoteSetupStep, n: number, tailscale: TailscaleState): HTMLElement {
+    const text =
+      st.id === "install"
+        ? t("settings.remote.setup.installText")
+        : st.id === "signin"
+          ? t(tailscale === "signed_out" ? "settings.remote.setup.signinText" : "settings.remote.setup.stoppedText")
+          : t("settings.remote.setup.phoneText");
+    const current = st.state === "current";
+    const actions =
+      current &&
+      h(
+        "div",
+        "remote-step-actions",
+        st.id === "install" && button(`${t("settings.remote.setup.get")} ↗`, "primary", () => openExternal(TAILSCALE_DOWNLOAD)),
+        recheck()
+      );
+    const el = h(
+      "li",
+      `remote-step is-${st.state}`,
+      h("span", "remote-step-num", st.state === "done" ? "✓" : String(n)),
+      h(
+        "div",
+        "remote-grow",
+        h("div", "remote-name", t(`settings.remote.setup.${st.id}`)),
+        st.state !== "done" && h("div", "remote-sub", text),
+        actions,
+        current && h("p", "remote-step-wait", t("settings.remote.setup.waiting"))
+      )
+    );
+    if (current) el.setAttribute("aria-current", "step");
+    return el;
+  }
+
+  /** Switched on but Tailscale is not ready: say what to do next instead of an error line. */
+  function setup(s: RemoteStatus, tailscale: TailscaleState): HTMLElement[] {
+    const steps = remoteSetupSteps(tailscale);
+    const done = steps.filter((x) => x.state === "done").length;
+    return [
+      h(
+        "div",
+        "remote-setup-head",
+        h(
+          "div",
+          "remote-grow",
+          h("div", "remote-hero-title", t("settings.remote.setup.title")),
+          h("div", "remote-sub", t("settings.remote.setup.lead"))
+        ),
+        h("span", "remote-sub", t("settings.remote.setup.progress", { n: String(done) })),
+        toggle(t("settings.remote.enable"), s.enabled, (next) => void api.setEnabled(next).then(update), "settings-remote-enabled")
+      ),
+      h("ol", "remote-steps", ...steps.map((x, i) => step(x, i + 1, tailscale))),
+      h("p", "remote-sub", t("settings.remote.setup.later")),
+    ];
+  }
+
   function paint(): void {
     if (!status) return;
     const s = status;
     const on = !!s.url;
+    if (s.enabled && !on && s.tailscale && s.tailscale !== "running") {
+      host.replaceChildren(...setup(s, s.tailscale));
+      return;
+    }
     const hero = h(
       "div",
       `remote-hero${on ? " is-on" : ""}`,

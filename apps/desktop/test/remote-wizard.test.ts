@@ -8,6 +8,7 @@ import { canContinue, pairedSince, wizardSteps } from "../src/shared/remote-wiza
 
 const status = (over: Partial<RemoteStatus> = {}): RemoteStatus => ({
   enabled: true,
+  tailscale: "running",
   url: "http://100.64.0.2:47615",
   push: false,
   error: null,

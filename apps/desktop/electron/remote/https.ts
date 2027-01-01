@@ -1,16 +1,10 @@
 /** The certificate Tailscale issues for this machine (<name>.<tailnet>.ts.net). */
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { tailscaleBin } from "./tailscale";
 
 export type RemoteTls = { host: string; cert: string; key: string };
-
-const CANDIDATES = [
-  "/usr/local/bin/tailscale",
-  "/opt/homebrew/bin/tailscale",
-  "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-  "C:\\Program Files\\Tailscale\\tailscale.exe",
-];
 
 function run(bin: string, args: string[], cwd?: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -26,7 +20,7 @@ function run(bin: string, args: string[], cwd?: string): Promise<string> {
  * only runs once the user has switched notifications on.
  */
 export async function tailscaleCert(dir: string): Promise<RemoteTls> {
-  const bin = CANDIDATES.find((p) => existsSync(p)) ?? "tailscale";
+  const bin = tailscaleBin() ?? "tailscale";
   const status = JSON.parse(await run(bin, ["status", "--json"])) as { CertDomains?: string[] };
   const host = status.CertDomains?.[0];
   if (!host || !/^[a-z0-9.-]+\.ts\.net$/i.test(host)) throw new Error("HTTPS certificates are off for this tailnet");

@@ -9,7 +9,7 @@ import path from "node:path";
 import type { ClaudePrompt, ClaudePromptAnswer } from "../../src/shared/claude-prompts-core";
 import { isPromptAnswerKey } from "../../src/shared/claude-prompts-core";
 import type { ChatSnapshot } from "../../src/shared/claude-chat-core";
-import { REMOTE_KEYS, plainPreview, type RemoteAgent, type RemoteUsageWindow, type RemoteStatus, type RemoteRun } from "../../src/shared/remote-core";
+import { REMOTE_KEYS, plainPreview, type RemoteAgent, type RemoteUsageWindow, type RemoteStatus, type RemoteRun, type TailscaleState } from "../../src/shared/remote-core";
 import { AWAITING_APPROVAL_ERROR, bracketedPaste, isAwaitingApproval, submitPrompt } from "../inbox/paste";
 import { createAlertTracker, type AlertKind } from "./alerts";
 import { createRemoteAuth } from "./auth";
@@ -24,7 +24,7 @@ import { createResetWatch } from "./usage";
 import { createRemoteDocs, type RemoteDocsDeps } from "./docs";
 import { createRemoteServer } from "./server";
 import { createTermMirror, type TermMirror } from "./mirror";
-import { tailscaleAddress } from "./tailscale";
+import { tailscaleAddress, tailscaleState } from "./tailscale";
 
 /** Fixed, so the home-screen icon on the phone keeps working. */
 export const REMOTE_PORT = 47615;
@@ -84,6 +84,8 @@ export type RemoteControlDeps = {
   onStatus: (status: RemoteStatus) => void;
   /** Tests bind to loopback; otherwise the Tailscale address is used. */
   address?: () => string | null;
+  /** Tests stand in for asking the Tailscale CLI why there is no address. */
+  tailscale?: () => Promise<TailscaleState>;
   locale?: () => string;
   usage?: () => Promise<RemoteUsageWindow[]>;
   /** A picture of a local page; null when it did not load. */
@@ -115,6 +117,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
   const getTls = deps.tls ?? (() => tailscaleCert(path.join(deps.dataDir(), "remote-tls")));
   let bound: string | null = null;
   let error: RemoteStatus["error"] = null;
+  let tailscale: TailscaleState | null = null;
   let release: (() => void) | null = null;
   let timer: NodeJS.Timeout | null = null;
   let publishTimer: NodeJS.Timeout | null = null;
@@ -320,6 +323,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
     const connected = server.connected();
     return {
       enabled,
+      tailscale,
       url: server.url(),
       push: pushOn,
       error,
@@ -357,8 +361,9 @@ export function createRemoteControl(deps: RemoteControlDeps) {
 
   /** Brings the server in line with the switch and the current address. */
   async function sync(): Promise<void> {
-    const before = JSON.stringify([server.url(), error]);
+    const before = JSON.stringify([server.url(), error, tailscale]);
     const address = enabled ? (deps.address ?? tailscaleAddress)() : null;
+    tailscale = !enabled ? null : address ? "running" : await (deps.tailscale ?? (() => tailscaleState(null)))();
     const wantsTls = pushOn && !!address && Date.now() - certFailedAt >= CERT_RETRY_MS;
     let tls: RemoteTls | null = null;
     if (wantsTls && (!secure || address !== bound || Date.now() - certAt >= CERT_RENEW_MS)) {
@@ -393,7 +398,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
       }
     }
     if (server.url()) error = pushOn && !secure ? "no_https" : null;
-    if (JSON.stringify([server.url(), error]) !== before) deps.onStatus(status());
+    if (JSON.stringify([server.url(), error, tailscale]) !== before) deps.onStatus(status());
   }
 
   function apply(): Promise<RemoteStatus> {
