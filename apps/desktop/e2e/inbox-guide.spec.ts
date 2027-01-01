@@ -27,11 +27,25 @@ test("the inbox explains itself and walks through connecting when no server is s
   await expect(usage).toHaveCount(0);
   await expect(stage).toBeVisible();
 
+  // Making a server: the address typed there is carried into the wizard.
+  await stage.locator("[data-ibg-server]").click();
+  const setup = page.locator('[data-ibg-dialog="server"]');
+  await shot("server");
+  await setup.locator('[data-place="cloud"]').click();
+  await setup.locator("[data-domain]").fill("inbox.example.com");
+  await setup.locator("summary").click();
+  await expect(setup.locator("[data-cmd]")).toContainText("--from inbox.example.com");
+  await shot("server-cloud");
+  await setup.locator("[data-done]").click();
+  await expect(page.locator("#settings-inbox [data-w-url]")).toHaveValue("https://inbox.example.com");
+  await page.locator('.rail-btn[data-nav="settings"]').evaluate((el: HTMLElement) => el.click());
+
   await stage.locator("[data-ibg-start]").click();
   const pane = page.locator("#settings-inbox");
   await expect(pane.locator("[data-s-all]")).toBeHidden();
   await shot("wizard-1");
 
+  await pane.locator("[data-w-url]").fill("");
   await pane.locator("[data-w-connect]").click();
   await expect(pane.locator("[data-w-err]")).toContainText("https://");
 
@@ -79,6 +93,14 @@ test("the wizard connects, takes a name and channels, and receives a brief", asy
     await expect(pane).toContainText("이제 지시서를 받을 수 있습니다");
     await shot("wizard-3");
 
+    await pane.locator("[data-w-invite]").click();
+    const invite = page.locator('[data-ibg-dialog="invite"]');
+    await expect(invite).toContainText(url);
+    await expect(invite).not.toContainText(token);
+    await shot("invite");
+    await page.keyboard.press("Escape");
+    await expect(pane).toBeVisible();
+
     await pane.locator("[data-w-open]").click();
     await expect(pane).toBeHidden();
     const list = page.locator("#inbox-list-host");
@@ -102,4 +124,13 @@ test("the wizard connects, takes a name and channels, and receives a brief", asy
     await server.close();
     rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test("asking Claude to install the server opens a card that gets the request", async ({ drift }) => {
+  const { page } = await drift.launch();
+  await page.evaluate(() => document.querySelector<HTMLElement>('.rail-btn[data-nav="inbox"]')?.click());
+  await page.locator("#inbox-stage [data-ibg-server]").click();
+  await page.locator('[data-ibg-dialog="server"] [data-claude]').click();
+  await expect(page.locator(".board-card-claude")).toHaveCount(1);
+  await expect(page.locator(".board-card-claude")).toContainText("수신함 서버 설치");
 });

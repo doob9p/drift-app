@@ -45,8 +45,7 @@ export function connectOutcome(conn: GuideConn, connError: string | null): { kin
   return { kind: "error", message: "서버에 연결하지 못했습니다. 주소가 맞는지, 사내망이나 VPN이 켜져 있는지 확인해 주세요." };
 }
 
-const NO_SERVER = `<details class="ibg-nosrv"><summary>팀에 서버가 아직 없나요?</summary>
-  <p>수신함은 팀이 함께 쓰는 서버가 있어야 동작합니다. 팀에서 서버를 관리하는 사람에게 먼저 물어보세요. 아직 Drift에서 서버를 만들 수는 없습니다.</p></details>`;
+const NO_SERVER = `<div class="ibg-nosrv"><span><b>팀에 서버가 아직 없나요?</b><small>한 사람만 만들면 팀 전체가 함께 씁니다.</small></span><button type="button" class="ghost" data-ibg-server>서버 만들기</button></div>`;
 
 const flowHtml = () => `<ol class="ibg-flow">
     <li><span class="ibg-ico ibg-ico-send">${icons.paperPlane(18)}</span><b>팀원이 보냄</b><small>할 일을 적은 지시서(.md)</small></li>
@@ -140,10 +139,12 @@ export function mountInboxWizard<C extends string>(host: HTMLElement, opts: {
   saveServer: (url: string, token: string) => Promise<{ error?: string } | undefined>;
   savePrefs: (p: { name: string; channels: C[] }) => Promise<unknown>;
   addFolder: () => void;
+  makeServer: () => void;
+  invite: () => void;
   /** 마법사를 닫고 전체 설정을 보여 준다 */
   showAll: () => void;
   openInbox: () => void;
-}): { update: () => void } {
+}): { update: () => void; setUrl: (url: string) => void } {
   let step: 1 | 2 | 3 = 1;
   /** saving = 저장 응답 대기(아직 예전 상태가 보일 수 있다), connecting = 연결 결과 대기, failed = 실패. VPN 을 켜 저절로 붙으면 넘어간다 */
   let phase: "idle" | "saving" | "connecting" | "failed" = "idle";
@@ -210,6 +211,7 @@ export function mountInboxWizard<C extends string>(host: HTMLElement, opts: {
       $<HTMLFormElement>("[data-w-form]").noValidate = true;
       $("[data-w-copy]").onclick = () => void copy(REQUEST_TEXT);
       $("[data-w-all]").onclick = opts.showAll;
+      $("[data-ibg-server]").onclick = opts.makeServer;
       return;
     }
     if (step === 2) {
@@ -254,10 +256,12 @@ export function mountInboxWizard<C extends string>(host: HTMLElement, opts: {
         <div class="ibg-head"><h2>이제 지시서를 받을 수 있습니다</h2><p>지시서가 오면 아래 순서로 처리합니다.</p></div>
         ${flowHtml()}
         <section class="ibg-box ibg-later"><h2>필요하면 나중에 설정하세요</h2>
+          <div><span><b>팀원 초대</b><small>서버 주소가 담긴 초대 문장을 보냅니다</small></span><button type="button" class="ghost" data-w-invite>초대하기</button></div>
           <div><span><b>답할 폴더</b><small>다른 팀의 질문에 이 PC가 폴더 코드를 읽고 답합니다</small></span><button type="button" class="ghost" data-w-folder>${icons.folderPlus(13)}폴더 추가</button></div>
           <div><span><b>알림, 숨김, 앞에 붙일 문장</b><small>이 화면에서 언제든 바꿀 수 있습니다</small></span><button type="button" class="ghost" data-w-all>전체 설정 보기</button></div></section>
         <div class="ibg-row ibg-row-end"><button type="button" class="ghost" data-w-usage>팀 사용법 보기</button><button type="button" class="primary" data-w-open>수신함 열기</button></div>
       </div>`;
+    $("[data-w-invite]").onclick = opts.invite;
     $("[data-w-folder]").onclick = opts.addFolder;
     $("[data-w-all]").onclick = opts.showAll;
     $("[data-w-usage]").onclick = openUsage;
@@ -265,5 +269,11 @@ export function mountInboxWizard<C extends string>(host: HTMLElement, opts: {
   }
 
   render();
-  return { update };
+  return {
+    update,
+    setUrl(url) {
+      const el = host.querySelector<HTMLInputElement>("[data-w-url]");
+      if (el) el.value = url;
+    },
+  };
 }

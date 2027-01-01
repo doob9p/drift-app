@@ -9,6 +9,7 @@ import { copyText } from "./clipboard.js";
 import { INBOX_DND_TYPE } from "./board-pane.js";
 import { createPickSheets, type PickRequest } from "./inbox-pick.js";
 import { introHtml, mountInboxWizard, openUsage, sampleListHtml } from "./inbox-guide.js";
+import { openInvite, openServerSetup } from "./inbox-server-guide.js";
 
 const CHANNELS = ["aos", "ios", "web", "back"] as const;
 type Channel = (typeof CHANNELS)[number];
@@ -80,6 +81,8 @@ export function mountInboxPane(opts: {
   /** 수신함 화면으로 바꾸기 */
   show: () => void;
   openExternal: (url: string) => void;
+  /** 새 Claude 카드를 열고 이 부탁을 보낸다 */
+  startClaude: (title: string, prompt: string) => void;
   /** 보드에서 그 카드로 옮겨 포커스 */
   focusCard: (cardId: string) => void;
   /** The card shows its chat: text typed into its terminal would not be seen. */
@@ -112,6 +115,12 @@ export function mountInboxPane(opts: {
   const needsIntro = () => st?.conn === "unconfigured" && !st.entries.length;
   /** 소개를 닫으면 수신함을 다시 열 때까지 저절로 뜨지 않는다 */
   let introClosed = false;
+  /** 마법사의 서버 주소 칸 채우기 (mountSettings 에서 정한다) */
+  let prefillServer: (url: string) => void = () => {};
+  const makeServer = () => openServerSetup({
+    startClaude: (prompt) => { opts.show(); opts.startClaude("수신함 서버 설치", prompt); },
+    done: (url) => { if (url) prefillServer(url); opts.openSettings(); },
+  });
 
   // ── 목록(왼쪽) 뼈대 ──
   opts.listHost.innerHTML = `
@@ -517,6 +526,7 @@ export function mountInboxPane(opts: {
       if (stageEl.querySelector("[data-ibg-start]")) return;
       stageEl.innerHTML = introHtml();
       (stageEl.querySelector("[data-ibg-start]") as HTMLButtonElement).onclick = () => opts.openSettings();
+      (stageEl.querySelector("[data-ibg-server]") as HTMLButtonElement).onclick = makeServer;
       (stageEl.querySelector("[data-ibg-usage]") as HTMLButtonElement).onclick = openUsage;
       return;
     }
@@ -939,6 +949,7 @@ export function mountInboxPane(opts: {
           <div class="ib-set-sub">서버 <small data-s-source></small></div>
           <div class="ib-set-row ib-set-server-sum" data-s-sum>
             <span class="ib-set-url" data-s-sumurl></span>
+            <button type="button" class="ghost" data-s-invite>팀원 초대</button>
             <button type="button" class="ghost" data-s-edit>수정</button>
           </div>
           <div class="ib-set-server-form" data-s-form>
@@ -966,6 +977,7 @@ export function mountInboxPane(opts: {
       showToast("서버 설정을 저장했습니다", "ok");
       paintSettings();
     });
+    $s("[data-s-invite]").addEventListener("click", () => openInvite(st?.server.url ?? null));
     $s("[data-s-edit]").addEventListener("click", () => {
       editingServer = true;
       $s<HTMLInputElement>("[data-s-url]").value = st?.server.url ?? "";
@@ -989,7 +1001,8 @@ export function mountInboxPane(opts: {
     $s("[data-s-folder-add]").addEventListener("click", () => void addFolder());
 
     // 처음 연결하는 사람에게는 전체 설정 대신 3단계 마법사를 보인다. 끝내거나 "전체 설정 보기" 를 누르면 닫힌다.
-    let wizard: { update: () => void } | null = null;
+    let wizard: ReturnType<typeof mountInboxWizard> | null = null;
+    prefillServer = (url) => wizard?.setUrl(url);
     let wizardDone = false;
     const endWizard = () => { wizard = null; wizardDone = true; $s("[data-s-wizard]").replaceChildren(); paintSettings(); };
     const paintWizard = (configured: boolean) => {
@@ -1000,6 +1013,8 @@ export function mountInboxPane(opts: {
           saveServer: (url, token) => api.setServerConfig(url, token, ""),
           savePrefs: (p) => api.setPrefs(p),
           addFolder: () => void addFolder(),
+          makeServer,
+          invite: () => openInvite(st?.server.url ?? null),
           showAll: endWizard,
           openInbox: () => { endWizard(); opts.show(); },
         });
