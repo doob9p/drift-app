@@ -51,6 +51,12 @@ const list = async (p: string) => (await get(p)).json() as Promise<Array<{ name:
 const brief = (name: string, more = {}) => ({ channel: "web", name, text: `# ${name}`, from: "kim", ...more });
 
 describe("token", () => {
+  it("does not leave a silent connection without a token open", async () => {
+    const ws = new WebSocket(`${base().replace("http", "ws")}${SOCKET_PATH}/?EIO=4&transport=websocket`);
+    const closed = new Promise<boolean>((done) => { ws.onclose = () => done(true); setTimeout(() => done(false), 4000); });
+    expect(await closed).toBe(true);
+  });
+
   it("is needed to read, and a wrong one is refused with the word the app looks for", async () => {
     expect((await get("/inbox/web/", null)).status).toBe(401);
     expect((await get("/inbox/web/", "nope")).status).toBe(401);

@@ -12,6 +12,8 @@ export const SOCKET_PATH = "/wannassong/socket.io";
 /** 맡은 PC 가 이 시간 안에 답하지 않으면 다른 PC 가 맡을 수 있다 (앱은 10분까지 답한다) */
 const CLAIM_MS = 12 * 60_000;
 const SWEEP_MS = 3600_000;
+/** 토큰이 틀린 연결을 열어 두는 시간 */
+const REFUSED_MS = 2000;
 
 type Session = { name: string; channels: Channel[]; qa: string; state: "idle" | "working" };
 type Person = { id: string; name: string; version: string; away: boolean; sessions: Session[] };
@@ -59,6 +61,10 @@ export async function startInboxServer(opts: { dataDir: string; token: string; p
   // ── 소켓 ──
   const io = new Server(http, { path: SOCKET_PATH, serveClient: false, maxHttpBufferSize: 20 * 1024 * 1024 });
   io.use((socket, next) => next(authorized(socket.request) ? undefined : new Error("unauthorized")));
+  // 토큰이 틀리면 이유만 알려 주고 끊는다. 그냥 두면 아무 말 없는 연결이 45초 동안 자리를 차지한다
+  io.engine.on("connection", (raw: { request: IncomingMessage; close: () => void }) => {
+    if (!authorized(raw.request)) setTimeout(() => raw.close(), REFUSED_MS).unref();
+  });
 
   const peers = new Map<string, Peer>();
   const claims = new Map<string, { by: string; at: number }>();
