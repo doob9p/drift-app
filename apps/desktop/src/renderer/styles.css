@@ -651,11 +651,6 @@ body.is-resizing-col {
   -webkit-app-region: no-drag;
 }
 
-.rail-brand:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--accent) 55%, transparent);
-  outline-offset: 1px;
-}
-
 .rail-brand-mark {
   display: block;
   width: 22px;
@@ -6288,60 +6283,6 @@ body.is-resizing-editor {
   transform: translateY(0);
 }
 
-/* 포켓몬 도전 알람 — 게임 창 밖에서도 보이게 상단 우측 */
-.potomon-invite-toast {
-  position: fixed;
-  top: 1rem;
-  right: 1rem;
-  z-index: 90;
-  width: min(360px, calc(100vw - 1.5rem));
-  padding: 0.85rem 0.95rem;
-  border-radius: 12px;
-  background: var(--elevated);
-  color: var(--text);
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line-strong));
-  box-shadow: var(--shadow), 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-}
-.potomon-invite-toast[hidden] { display: none !important; }
-.potomon-invite-toast-title {
-  font-size: 0.84rem;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  line-height: 1.35;
-}
-.potomon-invite-toast-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  font-size: 0.74rem;
-  color: var(--text-2);
-}
-.potomon-invite-toast-count {
-  font-variant-numeric: tabular-nums;
-  font-weight: 650;
-  color: var(--warn, #d4a017);
-}
-.potomon-invite-toast-actions {
-  display: flex;
-  gap: 0.4rem;
-  justify-content: flex-end;
-}
-.potomon-invite-toast-actions .primary,
-.potomon-invite-toast-actions .ghost {
-  min-width: 64px;
-  height: 30px;
-  padding: 0 12px;
-  font-size: 0.78rem;
-}
-/* 도전 알람이 떠 있으면 일반 토스트는 그 아래로 */
-body:has(.potomon-invite-toast:not([hidden])) .toast-host {
-  top: calc(1rem + 7.5rem);
-}
-
 .toast-ok {
   background: color-mix(in srgb, var(--ok-soft) 70%, var(--elevated));
 }
@@ -6737,27 +6678,11 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 .main-stage.mode-meetings .editor-pane,
 .main-stage.mode-meetings .main-split,
 .main-stage.mode-meetings .board-stage,
-.main-stage.mode-meetings .terminal-stage,
-.main-stage.mode-meetings .potomon-stage {
+.main-stage.mode-meetings .terminal-stage {
   display: none !important;
 }
 
 .main-stage.mode-meetings .meeting-stage {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-
-/* —— Potomon workspace —— */
-.main-stage.mode-potomon .editor-pane,
-.main-stage.mode-potomon .main-split,
-.main-stage.mode-potomon .board-stage,
-.main-stage.mode-potomon .terminal-stage,
-.main-stage.mode-potomon .meeting-stage {
-  display: none !important;
-}
-
-.main-stage.mode-potomon .potomon-stage:not(.hidden) {
   display: flex;
   flex: 1;
   min-height: 0;

@@ -713,12 +713,6 @@ export type BoardPane = {
   refreshTitles: (tabId: string, title: string) => void;
   syncEmpty: () => void;
   bringToFront: (cardId: string) => void;
-  /** 보드의 카메라 면. 보드 위에 떠 있는 창(게임 등)을 여기에 넣으면 보드와 함께 움직인다. */
-  getSurface: () => HTMLElement;
-  /** 보드의 카드 포커스를 푼다 (보드 밖 창이 포커스를 가져갈 때 쓴다). */
-  clearFocus: () => void;
-  /** 보드 카드와 같은 z 순서 카운터로 이 요소를 맨 위에 올린다. */
-  raiseElement: (el: HTMLElement) => void;
   /** Unlock view, focus, bring forward, and center the camera on a card. */
   focusCard: (cardId: string) => void;
   /**
@@ -986,9 +980,6 @@ function cardScrollSurface(target: Element): HTMLElement | null {
     const editor = journalBody.querySelector(".journal-editor");
     if (editor instanceof HTMLElement) return editor;
   }
-  // 보드 위 게임 창: 포커스된 창의 본문만 스크롤 (카드와 같은 규칙)
-  const gameScroll = target.closest(".pt-win.is-focused .pt-root");
-  if (gameScroll instanceof HTMLElement) return gameScroll;
   const term =
     target.closest(".xterm-viewport") ??
     target.closest(".xterm")?.querySelector(".xterm-viewport");
@@ -8887,16 +8878,9 @@ export function createBoardPane(
         return;
       }
       const target = e.target;
-      // 게임 창도 카드처럼 포커스(is-focused)일 때만 내부 스크롤. 아니면 보드 팬.
-      const inFocusedGame =
-        target instanceof Element && Boolean(target.closest(".pt-win.is-focused"));
-      if (target instanceof Element && (focus || inFocusedGame)) {
-        const cardEl = focus ? cardEls.get(focus.cardId) : undefined;
-        const owner = inFocusedGame
-          ? target.closest(".pt-win")
-          : cardEl?.contains(target)
-            ? cardEl
-            : null;
+      if (target instanceof Element && focus) {
+        const cardEl = cardEls.get(focus.cardId);
+        const owner = cardEl?.contains(target) ? cardEl : null;
         // Wide content under the pointer (code, tables, sheet, tab strips)
         // takes a sideways swipe until it reaches its edge.
         if (
@@ -10642,15 +10626,6 @@ export function createBoardPane(
     },
     syncEmpty,
     bringToFront,
-    getSurface() {
-      return surface;
-    },
-    clearFocus() {
-      setFocus(null);
-    },
-    raiseElement(el: HTMLElement) {
-      el.style.zIndex = String(nextZ());
-    },
     pulseAiActivity,
     pulseHandoff,
     openHandoffMenu,

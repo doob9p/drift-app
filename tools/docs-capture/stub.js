@@ -63,7 +63,6 @@ const data = {
   readGitPrs: () => scene.gitPrs || null,
   readGitPeek: () => null,
   "permissions.status": () => scene.permissions || { supported: true, screen: true, accessibility: true },
-  "potomon.hiddenPc": () => true,
   "inbox.state": () => scene.inbox || { conn: "unconfigured", connError: null, server: { source: "none", url: null, tokenSaved: false, version: null }, prefs: { name: "", channels: [], prefix: "", notify: true, badge: true, hidden: false, answerFolders: [], lastCwdByChannel: {} }, entries: [], presence: [], loading: false, listError: null, checkedAt: 0, qa: [], qaError: null, sent: [] },
   ...(scene.data || {}),
 };

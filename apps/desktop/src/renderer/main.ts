@@ -94,13 +94,10 @@ import {
   type ProjectFolder,
   type ProjectsRailController,
 } from "./claude-projects-rail.js";
-import { mountPotomonTab, type PotomonTab } from "./potomon-tab.js";
 import { mountInboxPane, type InboxPane } from "./inbox-pane.js";
 import { mountAutomationsPane } from "./automations-pane.js";
 import { mountRailLayout, type RailController } from "./rail-layout.js";
 import { mountUpdateBar } from "./update-bar.js";
-import { createPotomonWindow } from "./potomon-float.js";
-import { createPotomonBattleWindow } from "./potomon-battle-float.js";
 import { createRestoreLedger } from "./board-restore.js";
 import type {
   BoardFocus,
@@ -338,7 +335,6 @@ type NavId =
   | "inbox"
   | "meetings"
   | "journal"
-  | "potomon"
   | "settings";
 const tabCwds = new Map<string, string>();
 /** 수신함 화면 (아래에서 mountInboxPane 으로 만든다) */
@@ -402,9 +398,9 @@ app.innerHTML = `
     <div class="layout">
       <nav class="rail" aria-label="Workspace">
         <div class="rail-top">
-          <button type="button" class="rail-brand" id="rail-brand" title="Drift" aria-label="Drift">
-            <img class="rail-brand-mark" src="./brand/logo-mark.png" alt="" width="22" height="13" draggable="false" />
-          </button>
+          <div class="rail-brand" title="Drift">
+            <img class="rail-brand-mark" src="./brand/logo-mark.png" alt="Drift" width="22" height="13" draggable="false" />
+          </div>
           <div class="rail-group">
             <button type="button" class="rail-btn" data-nav="files" data-i18n-title="nav.files" title="Files" aria-label="Files">${icons.folder(17)}</button>
             <button type="button" class="rail-btn" data-nav="projects" data-i18n-title="nav.projects" title="Projects" aria-label="Projects">${icons.bot(17)}</button>
@@ -414,7 +410,6 @@ app.innerHTML = `
             <button type="button" class="rail-btn rail-off" data-nav="automations" data-i18n-title="nav.automations" title="Automations" aria-label="Automations">${icons.schedule(17)}<span class="rail-btn-badge hidden" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn rail-off" data-nav="journal" data-i18n-title="nav.journal" title="Journal" aria-label="Journal">${icons.notebook(17)}</button>
             <button type="button" class="rail-btn rail-off" data-nav="meetings" data-i18n-title="nav.meetings" title="Meetings" aria-label="Meetings">${icons.mic(17)}</button>
-            <button type="button" class="rail-btn hidden" data-nav="potomon" id="rail-potomon" title="포켓몬 대전" aria-label="포켓몬 대전" hidden>${icons.gamepad(17)}<span class="rail-btn-badge hidden" id="rail-potomon-badge" aria-hidden="true">1</span></button>
           </div>
         </div>
         <div class="rail-group rail-group-bottom">
@@ -539,13 +534,6 @@ app.innerHTML = `
             </div>
           </div>
           <div class="pipeline-list" id="pipeline-list"></div>
-        </section>
-
-        <section class="nav-view hidden" data-view="potomon">
-          <div class="section-label"><span>포켓몬 대전</span></div>
-          <p class="pt-side-hint" style="padding:8px 12px;font-size:12px;color:var(--text-2);line-height:1.6">
-            접속자에게 1:1 로 도전하거나 들어온 도전을 받아 싸웁니다. 대전 서버는 연결 설정이 필요해요.
-          </p>
         </section>
 
         <section class="nav-view hidden" data-view="flows">
@@ -706,7 +694,6 @@ app.innerHTML = `
           <div class="editor-pane hidden" id="editor-pane"></div>
           <div class="main-split hidden" id="main-split" role="separator" aria-orientation="horizontal"></div>
           <div class="board-stage" id="board-stage"></div>
-          <div class="potomon-stage hidden" id="potomon-stage"></div>
           <div class="inbox-stage hidden" id="inbox-stage"></div>
           <div class="inbox-stage git-stage" id="git-stage"></div>
           <div class="meeting-stage hidden" id="meeting-stage">
@@ -721,17 +708,6 @@ app.innerHTML = `
     </div>
   </div>
   <div class="toast-host" id="toast-host" aria-live="polite"></div>
-  <div class="potomon-invite-toast" id="potomon-invite-toast" hidden role="alertdialog" aria-live="assertive">
-    <div class="potomon-invite-toast-title" data-invite-title></div>
-    <div class="potomon-invite-toast-meta">
-      <span data-invite-size></span>
-      <span class="potomon-invite-toast-count" data-invite-count></span>
-    </div>
-    <div class="potomon-invite-toast-actions">
-      <button type="button" class="ghost" data-invite-decline>거절</button>
-      <button type="button" class="primary" data-invite-accept>수락</button>
-    </div>
-  </div>
 
   <div
     class="modal-backdrop hidden"
@@ -1162,7 +1138,6 @@ const els = {
   sessionEmpty: document.getElementById("session-empty")!,
   boardStage: document.getElementById("board-stage")!,
   meetingStage: document.getElementById("meeting-stage")!,
-  potomonStage: document.getElementById("potomon-stage")!,
   meetingStageHost: document.getElementById("meeting-stage-host")!,
   meetingStageEmpty: document.getElementById("meeting-stage-empty")!,
   meetingList: document.getElementById("meeting-list")!,
@@ -4789,62 +4764,6 @@ function closeSettingsModal(): void {
   rail?.sync();
 }
 
-let potomonTab: PotomonTab | null = null;
-
-const POTOMON_UNLOCK_CLICKS = 5;
-const POTOMON_UNLOCK_WINDOW_MS = 1600;
-
-/** Session-only: restarting the app hides the rail tab again. */
-let potomonUnlocked = false;
-
-function isPotomonUnlocked(): boolean {
-  return potomonUnlocked;
-}
-
-/** 숨김 IP PC 인지 (main 이 이 PC 의 IP 로 정한다). 숨김 PC 에서는 탭·위젯을 보이지 않는다. */
-let potomonPcHidden = false;
-
-// 메뉴 버튼은 만들지 않는다. 로고를 5번 누르면 보드 위 게임 창이 열린다(창 자체가 입구).
-function setPotomonUnlocked(unlocked: boolean): void {
-  potomonUnlocked = unlocked;
-  window.dispatchEvent(new Event("potomon-visibility"));
-}
-
-/** 로고 5번 클릭: 게임 창을 연다. 다시 5번 누르면 닫는다. 숨김 PC 에서는 열지 않는다. */
-function toggleGameFromLogo(): void {
-  if (potomonPcHidden) return;
-  setPotomonUnlocked(true);
-  gameWindow.toggle();
-}
-
-void window.cursorTerm.potomon.hiddenPc().then((hidden) => {
-  potomonPcHidden = hidden;
-  setPotomonUnlocked(potomonUnlocked);
-});
-
-function wirePotomonEasterEgg(): void {
-  const brand = document.getElementById("rail-brand");
-  if (!brand) return;
-  let clicks = 0;
-  let lastAt = 0;
-  setPotomonUnlocked(false);
-  try {
-    localStorage.removeItem("drift.potomonUnlocked");
-  } catch {
-    /* ignore */
-  }
-  brand.addEventListener("click", () => {
-    const now = Date.now();
-    clicks = now - lastAt > POTOMON_UNLOCK_WINDOW_MS ? 1 : clicks + 1;
-    lastAt = now;
-    if (clicks < POTOMON_UNLOCK_CLICKS) return;
-    clicks = 0;
-    toggleGameFromLogo();
-  });
-}
-
-wirePotomonEasterEgg();
-
 // 레일: 탭을 끌어 순서를 바꾸거나 "…" 팝오버로 넣고 뺀다 (rail-layout.ts)
 rail = mountRailLayout({
   group: document.querySelector<HTMLElement>(".rail-top .rail-group")!,
@@ -4894,230 +4813,7 @@ api.onAutomationOpenCard((req) => {
 });
 void api.automationsRendererReady();
 
-/** 도전 초대가 오면 게임 탭 레일에 빨간 뱃지. 수락·거절·만료·취소 시 지움. 탭은 자동 전환하지 않음. */
-function setPotomonInviteBadge(on: boolean): void {
-  const badge = document.getElementById("rail-potomon-badge");
-  if (!badge) return;
-  badge.classList.toggle("hidden", !on);
-  badge.setAttribute("aria-hidden", on ? "false" : "true");
-}
-
-/** 상단 우측 도전 알람 — 게임 창을 안 보고 있어도 수락·거절 가능 */
-const potomonInviteToast = document.getElementById("potomon-invite-toast")!;
-const potomonInviteTitle = potomonInviteToast.querySelector("[data-invite-title]") as HTMLElement;
-const potomonInviteSize = potomonInviteToast.querySelector("[data-invite-size]") as HTMLElement;
-const potomonInviteCount = potomonInviteToast.querySelector("[data-invite-count]") as HTMLElement;
-let potomonInviteUntil = 0;
-let potomonInviteTick: ReturnType<typeof setInterval> | null = null;
-
-function clearPotomonInviteTick() {
-  if (potomonInviteTick) {
-    clearInterval(potomonInviteTick);
-    potomonInviteTick = null;
-  }
-}
-
-function hidePotomonInviteToast() {
-  clearPotomonInviteTick();
-  potomonInviteUntil = 0;
-  potomonInviteToast.hidden = true;
-}
-
-function tickPotomonInviteToast() {
-  const secs = Math.ceil((potomonInviteUntil - Date.now()) / 1000);
-  if (secs <= 0) {
-    hidePotomonInviteToast();
-    return;
-  }
-  potomonInviteCount.textContent = `${secs}초`;
-}
-
-function showPotomonInviteToast(data: {
-  fromName?: string;
-  size?: number;
-  until?: number;
-} | null) {
-  if (!data) {
-    hidePotomonInviteToast();
-    return;
-  }
-  const until = Number(data.until) || Date.now() + 60_000;
-  if (Date.now() >= until) {
-    hidePotomonInviteToast();
-    return;
-  }
-  potomonInviteUntil = until;
-  potomonInviteTitle.textContent = `${data.fromName ?? "상대"} 님이 대전을 신청했어요`;
-  potomonInviteSize.textContent = `${Math.max(1, Number(data.size) || 1)}마리`;
-  tickPotomonInviteToast();
-  potomonInviteToast.hidden = false;
-  clearPotomonInviteTick();
-  potomonInviteTick = setInterval(tickPotomonInviteToast, 250);
-}
-
-potomonInviteToast.querySelector("[data-invite-accept]")!.addEventListener("click", async () => {
-  hidePotomonInviteToast();
-  setPotomonInviteBadge(false);
-  if (isPotomonUnlocked() && !potomonPcHidden) gameWindow.open();
-  const r = await window.cursorTerm.potomon.act("respond", true);
-  if (r?.error) showToast(String(r.error), "error");
-});
-potomonInviteToast.querySelector("[data-invite-decline]")!.addEventListener("click", () => {
-  hidePotomonInviteToast();
-  setPotomonInviteBadge(false);
-  void window.cursorTerm.potomon.act("respond", false);
-});
-/** 허브 ↔ 대전 창 보드 좌표 연결선 */
-let potomonBattleLinkSvg: SVGSVGElement | null = null;
-function ensurePotomonBattleLinkSvg(): SVGSVGElement | null {
-  const surface = board?.getSurface() ?? null;
-  if (!surface) return null;
-  if (potomonBattleLinkSvg?.isConnected) return potomonBattleLinkSvg;
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.classList.add("pt-battle-link-svg");
-  svg.setAttribute("aria-hidden", "true");
-  // board-links 아래·카드 위에 두어 선이 창 뒤로 깔리게
-  const links = surface.querySelector(".board-links");
-  if (links?.nextSibling) surface.insertBefore(svg, links.nextSibling);
-  else surface.append(svg);
-  potomonBattleLinkSvg = svg;
-  return svg;
-}
-function updatePotomonBattleLink(): void {
-  const svg = ensurePotomonBattleLinkSvg();
-  if (!svg) return;
-  const show = gameWindow.isOpen() && battleWindow.isOpen() && !battleWindow.isMinimized();
-  svg.classList.toggle("hidden", !show);
-  if (!show) {
-    svg.replaceChildren();
-    return;
-  }
-  const a = gameWindow.getRect();
-  const b = battleWindow.getRect();
-  const acx = a.x + a.w / 2;
-  const acy = a.y + a.h / 2;
-  const bcx = b.x + b.w / 2;
-  const bcy = b.y + b.h / 2;
-  let x1: number;
-  let y1: number;
-  let x2: number;
-  let y2: number;
-  if (Math.abs(bcx - acx) >= Math.abs(bcy - acy)) {
-    if (bcx >= acx) {
-      x1 = a.x + a.w;
-      y1 = acy;
-      x2 = b.x;
-      y2 = bcy;
-    } else {
-      x1 = a.x;
-      y1 = acy;
-      x2 = b.x + b.w;
-      y2 = bcy;
-    }
-  } else if (bcy >= acy) {
-    x1 = acx;
-    y1 = a.y + a.h;
-    x2 = bcx;
-    y2 = b.y;
-  } else {
-    x1 = acx;
-    y1 = a.y;
-    x2 = bcx;
-    y2 = b.y + b.h;
-  }
-  const dx = Math.max(48, Math.abs(x2 - x1) * 0.45);
-  const dy = Math.max(48, Math.abs(y2 - y1) * 0.45);
-  const horizontal = Math.abs(x2 - x1) >= Math.abs(y2 - y1);
-  const c1x = horizontal ? x1 + Math.sign(x2 - x1 || 1) * dx : x1;
-  const c1y = horizontal ? y1 : y1 + Math.sign(y2 - y1 || 1) * dy;
-  const c2x = horizontal ? x2 - Math.sign(x2 - x1 || 1) * dx : x2;
-  const c2y = horizontal ? y2 : y2 - Math.sign(y2 - y1 || 1) * dy;
-  const maxX = Math.max(a.x + a.w, b.x + b.w) + 80;
-  const maxY = Math.max(a.y + a.h, b.y + b.h) + 80;
-  svg.setAttribute("width", String(Math.max(2400, maxX)));
-  svg.setAttribute("height", String(Math.max(1600, maxY)));
-  svg.innerHTML = [
-    `<path class="pt-battle-link" d="M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}" />`,
-    `<circle class="pt-battle-link-dot" cx="${x1}" cy="${y1}" r="3.5" />`,
-    `<circle class="pt-battle-link-dot" cx="${x2}" cy="${y2}" r="3.5" />`,
-  ].join("");
-}
-
-let gameWindow!: ReturnType<typeof createPotomonWindow>;
-
-// 대전 전용 플로트 — 허브와 연결선으로 이어진다
-const battleWindow = createPotomonBattleWindow({
-  host: () => board?.getSurface() ?? null,
-  raise: (el) => board?.raiseElement(el),
-  onFocus: () => board?.clearFocus(),
-  defaultBeside: () => (gameWindow?.isOpen() ? gameWindow.getRect() : null),
-  onClose: () => {
-    window.cursorTerm.potomon.leave();
-    updatePotomonBattleLink();
-  },
-});
-
-// 게임 허브 창: 보드 위에 떠 있는 창. 처음 열 때 탭을 만들고, 열 때마다 목록을 새로 가져온다.
-gameWindow = createPotomonWindow({
-  mountBody: (el) => {
-    potomonTab = mountPotomonTab(el, { openSettings: () => openSettingsModal("inbox") });
-    potomonTab.mountArena(battleWindow);
-    potomonTab.onArenaDismiss(() => {
-      battleWindow.close();
-      updatePotomonBattleLink();
-    });
-  },
-  onOpen: () => potomonTab?.show(),
-  onToggle: (open) => {
-    document.querySelectorAll<HTMLElement>(".rail-btn[data-nav='potomon']").forEach((b) => b.classList.toggle("active", open));
-    window.dispatchEvent(new Event("potomon-visibility"));
-    updatePotomonBattleLink();
-  },
-  host: () => board?.getSurface() ?? null,
-  raise: (el) => board?.raiseElement(el),
-  onFocus: () => board?.clearFocus(),
-});
-
-gameWindow.onLayout(updatePotomonBattleLink);
-battleWindow.onLayout(updatePotomonBattleLink);
-board.root.addEventListener("board:refit-terminals", () => {
-  updatePotomonBattleLink();
-});
-
-function battleWindowTitle(data: any): string {
-  if (!data) return "대전";
-  if (data.watch) {
-    return `관전 · ${data.foeName ?? data.names?.a ?? "?"} vs ${data.names?.b ?? "?"}`;
-  }
-  return data.foeName ? `대전 · ${data.foeName}` : "대전";
-}
-
-function syncPotomonBattleWindow(data: any): void {
-  if (!isPotomonUnlocked() || potomonPcHidden) return;
-  if (!data || data.closed) {
-    battleWindow.close();
-    updatePotomonBattleLink();
-    return;
-  }
-  gameWindow.open();
-  battleWindow.setTitle(battleWindowTitle(data));
-  battleWindow.open();
-  updatePotomonBattleLink();
-}
-
-window.cursorTerm.potomon.onEvent((ev, data) => {
-  if (ev === "potomon:battle") {
-    syncPotomonBattleWindow(data);
-    return;
-  }
-  if (ev !== "potomon:invite") return;
-  setPotomonInviteBadge(!!data);
-  showPotomonInviteToast(data);
-  // 상단 우측 알람에서 바로 응답 가능 — 창은 강제 오픈하지 않음(다른 작업 방해 ↓)
-  // 수락 시에만 게임 창을 연다(위 accept 핸들러).
-});
-
-/** 껐다 켜도 돌아올 탭. 보드를 가리거나 임시로 뜨는 화면(회의·에이전트·설정·게임)은 뺀다. */
+/** 껐다 켜도 돌아올 탭. 보드를 가리거나 임시로 뜨는 화면(회의·에이전트·설정)은 뺀다. */
 const LAST_NAV_KEY = "drift.lastNav";
 const RESTORABLE_NAVS = new Set<NavId>(["sessions", "projects", "files", "flows", "automations", "journal", "inbox"]);
 
@@ -5131,12 +4827,6 @@ function restoreLastNav(): void {
 }
 
 function setNav(id: NavId): void {
-  if (id === "potomon" && (!isPotomonUnlocked() || potomonPcHidden)) return;
-  if (id === "potomon") {
-    // 게임은 탭이 아니라 보드 위 창으로 연다. 보드는 그대로 둔다.
-    gameWindow.toggle();
-    return;
-  }
   if (id === "settings") {
     if (settingsModalOpen) closeSettingsModal();
     else openSettingsModal();
@@ -5171,7 +4861,6 @@ function setNav(id: NavId): void {
   const mainStage = document.getElementById("main-stage");
   mainStage?.classList.toggle("mode-meetings", meetings);
   inboxPane?.setActive(inbox);
-  window.dispatchEvent(new Event("potomon-visibility"));
   if (id === "files") void syncFilesPanel(true);
   if (id === "flows") void refreshFlowList();
   if (id === "projects") void projectsRail?.refresh();

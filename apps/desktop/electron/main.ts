@@ -211,7 +211,6 @@ import type { EditorReadResult, EditorWriteOptions, EditorWriteResult } from "..
 import { searchFiles } from "./file-search";
 import { resolveIndentConfig } from "./editor-config";
 import { readBranchPrs } from "./git-prs";
-import { createPotomonService, registerPotomonIpc } from "./potomon/service";
 import { createInboxService, registerInboxIpc, type InboxService } from "./inbox/service";
 import { registerHandoffIpc } from "./handoff";
 import { registerSubagentIpc } from "./subagent-ipc";
@@ -4608,16 +4607,6 @@ app.whenReady().then(async () => {
   registerAutomations();
   remote = createRemote();
   void remote.init().catch((err) => console.warn("[remote] failed to start", err));
-  registerPotomonIpc(
-    ipcMain,
-    createPotomonService({
-      dataDir: dataDir(),
-      appVersion: app.getVersion(),
-      send: (channel, payload) => sendToWindow(channel, payload),
-      // 수신함이 같은 서버에 붙어 있으면 그 소켓을 같이 쓴다(접속자 목록에 한 번만)
-      shared: inboxService.shared,
-    })
-  );
   try {
     await ensureClaudeHost().startServer();
   } catch (err) {

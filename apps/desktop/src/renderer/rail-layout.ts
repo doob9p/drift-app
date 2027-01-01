@@ -137,12 +137,11 @@ export function mountRailLayout(deps: {
   }
 
   function apply(): void {
-    const potomon = group.querySelector<HTMLElement>("#rail-potomon");
     for (const id of layout.rail) {
       const b = railBtn(id);
       if (!b) continue;
       b.classList.remove("rail-off");
-      group.insertBefore(b, potomon);
+      group.append(b);
     }
     for (const id of layout.more) railBtn(id)?.classList.add("rail-off");
     for (const id of layout.more) {
@@ -234,7 +233,7 @@ export function mountRailLayout(deps: {
 
   const railItems = () =>
     [...group.querySelectorAll<HTMLElement>(".rail-btn[data-nav]")].filter(
-      (el) => !el.classList.contains("rail-off") && el.id !== "rail-potomon"
+      (el) => !el.classList.contains("rail-off")
     );
   const popItems = () =>
     [...pop.querySelectorAll<HTMLElement>(".rail-more-item")].filter(
