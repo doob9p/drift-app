@@ -400,10 +400,10 @@ app.innerHTML = `
             <img class="rail-brand-mark" src="./brand/logo-mark.png" alt="" width="22" height="13" draggable="false" />
           </button>
           <div class="rail-group">
-            <button type="button" class="rail-btn" data-nav="inbox" title="수신함" aria-label="수신함">${icons.inbox(17)}<span class="rail-btn-badge ib-rail-badge hidden" id="rail-inbox-badge" aria-hidden="true"></span></button>
-            <button type="button" class="rail-btn active" data-nav="sessions" data-i18n-title="nav.sessions" title="Sessions" aria-label="Sessions">${icons.server(17)}</button>
-            <button type="button" class="rail-btn" data-nav="projects" data-i18n-title="nav.projects" title="Projects" aria-label="Projects">${icons.bot(17)}</button>
             <button type="button" class="rail-btn" data-nav="files" data-i18n-title="nav.files" title="Files" aria-label="Files">${icons.folder(17)}</button>
+            <button type="button" class="rail-btn" data-nav="projects" data-i18n-title="nav.projects" title="Projects" aria-label="Projects">${icons.bot(17)}</button>
+            <button type="button" class="rail-btn active" data-nav="sessions" data-i18n-title="nav.sessions" title="Sessions" aria-label="Sessions">${icons.server(17)}</button>
+            <button type="button" class="rail-btn rail-off" data-nav="inbox" title="수신함" aria-label="수신함">${icons.inbox(17)}<span class="rail-btn-badge ib-rail-badge hidden" id="rail-inbox-badge" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn rail-off" data-nav="flows" data-i18n-title="nav.flows" title="Flows" aria-label="Flows">${icons.flow(17)}<span class="rail-btn-badge hidden" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn rail-off" data-nav="automations" data-i18n-title="nav.automations" title="Automations" aria-label="Automations">${icons.schedule(17)}<span class="rail-btn-badge hidden" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn rail-off" data-nav="journal" data-i18n-title="nav.journal" title="Journal" aria-label="Journal">${icons.notebook(17)}</button>

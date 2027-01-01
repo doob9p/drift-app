@@ -35,9 +35,10 @@ const DEFS: Def[] = [
 
 export type RailLayout = { rail: RailNavId[]; more: RailNavId[] };
 
+/** Folder, AI, then SSH on the rail; the team inbox is a work/team tool, so it starts under "…". */
 export const DEFAULT_LAYOUT: RailLayout = {
-  rail: ["inbox", "sessions", "projects", "files"],
-  more: ["flows", "automations", "journal", "meetings"],
+  rail: ["files", "projects", "sessions"],
+  more: ["inbox", "flows", "automations", "journal", "meetings"],
 };
 
 const STORAGE_KEY = "drift.railLayout";
