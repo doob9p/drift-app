@@ -1097,7 +1097,6 @@ export type DesktopApi = {
       }
     | { error: string; runId?: string }
   >;
-  potomon: PotomonBridge;
   inbox: InboxBridge;
   handoff: HandoffBridge;
   subagent: SubagentBridge;
@@ -1169,23 +1168,6 @@ export type InboxBridge = {
   qaRefresh: () => Promise<any>;
   /** 글을 Claude 카드 입력칸에 넣는다. run = Enter 까지 */
   deliverText: (cardId: string, text: string, run: boolean) => Promise<{ ok: true } | { error: string }>;
-  onEvent: (cb: (ev: string, data: any) => void) => () => void;
-};
-
-// 포켓몬 대전 탭 (electron/potomon/service.ts 와 짝)
-// 포켓몬 게임 탭 (electron/potomon/service.ts 와 짝). 동작은 act(이름, ...인자) 하나로 부른다(서버가 이름표를 확인한다).
-export type PotomonBridge = {
-  state: () => Promise<any>;
-  act: (name: string, ...args: unknown[]) => Promise<any>;
-  /** 숨김 IP PC 인지 (이 PC 에서는 게임을 보이지 않는다) */
-  hiddenPc: () => Promise<boolean>;
-  sprite: (speciesID: number, shiny: boolean, back: boolean) => Promise<string | null>;
-  speciesName: (speciesID: number) => Promise<string | null>;
-  choose: (move: number) => void;
-  chat: (text: string) => void;
-  surrender: () => void;
-  leave: () => void;
-  /** 서버·성장·대전 이벤트 구독. 해제 함수를 돌려준다. */
   onEvent: (cb: (ev: string, data: any) => void) => () => void;
 };
 
@@ -1737,22 +1719,6 @@ const api: DesktopApi = {
   permissions: {
     status: () => ipcRenderer.invoke("permissions:status"),
     request: (kind) => ipcRenderer.invoke("permissions:request", kind),
-  },
-  potomon: {
-    state: () => ipcRenderer.invoke("potomon:state"),
-    act: (name, ...args) => ipcRenderer.invoke("potomon:act", name, ...args),
-    hiddenPc: () => ipcRenderer.invoke("potomon:hidden-pc"),
-    sprite: (speciesID, shiny, back) => ipcRenderer.invoke("potomon:sprite", speciesID, shiny, back),
-    speciesName: (speciesID) => ipcRenderer.invoke("potomon:species-name", speciesID),
-    choose: (move) => ipcRenderer.send("potomon:choose", move),
-    chat: (text) => ipcRenderer.send("potomon:chat", text),
-    surrender: () => ipcRenderer.send("potomon:surrender"),
-    leave: () => ipcRenderer.send("potomon:leave"),
-    onEvent: (cb) => {
-      const handler = (_e: unknown, msg: { ev: string; data: unknown }) => cb(msg.ev, msg.data);
-      ipcRenderer.on("potomon:event", handler);
-      return () => ipcRenderer.off("potomon:event", handler);
-    },
   },
 };
 

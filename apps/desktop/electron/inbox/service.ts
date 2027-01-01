@@ -3,7 +3,6 @@
 //   보내기: 소켓 "upload" (서버가 inbox/<채널>/<이름> 으로 저장하고 구독자에게 알린다)
 //   처리 기록: 소켓 "inbox:done" / "inbox:handled-list" / "inbox:handled"
 // 서버 주소·토큰은 코드에 넣지 않는다(공개 저장소). 설정 화면에서 받아 safeStorage 로 암호화해 둔다.
-// 설정이 없으면 PoTomon 서버 설정(같은 서버)을 그대로 쓴다.
 //   개발용 환경변수: DRIFT_INBOX_URL, DRIFT_INBOX_PATH, DRIFT_INBOX_TOKEN, DRIFT_INBOX_HTTP(목록 주소 바꾸기)
 import { randomUUID } from "node:crypto";
 import { matchPeople } from "./pick";
@@ -158,9 +157,9 @@ export function createInboxService(opts: {
     writeJSON(sentFile, sentLog);
   }
 
-  // ── 서버 설정: 환경변수 > 수신함 설정. PoTomon 도 이 설정을 쓴다(shared.config) ──
+  // ── 서버 설정: 환경변수 > 수신함 설정 ──
   const serverFile = path.join(dir, "server-config.json");
-  const potomonFile = path.join(opts.dataDir, "potomon", "server-config.json");
+  const legacyFile = path.join(opts.dataDir, "potomon", "server-config.json");
   let runtime: ServerConfig = { url: null, path: DEFAULT_SOCKET_PATH, token: null, version: null };
   let serverSource: InboxState["server"]["source"] = "none";
   let tokenSaved = false;
@@ -179,14 +178,14 @@ export function createInboxService(opts: {
       tokenSaved = true;
       return;
     }
-    // 예전에 PoTomon 탭에서 저장한 설정이 있으면 수신함 설정으로 한 번 옮긴다(이제 PoTomon 은 수신함 설정을 따른다)
+    // 예전 버전은 서버 설정을 없어진 게임(potomon) 폴더에 저장했다. 있으면 수신함 설정으로 한 번 옮긴다
     if (!fs.existsSync(serverFile)) {
-      const old = readJSON<any>(potomonFile, null);
+      const old = readJSON<any>(legacyFile, null);
       if (typeof old?.url === "string" && typeof old?.tokenEnc === "string") {
         writeJSON(serverFile, { url: old.url.replace(/\/+$/, ""), path: DEFAULT_SOCKET_PATH, tokenEnc: old.tokenEnc, ...(typeof old.version === "string" && old.version.trim() ? { version: old.version.trim() } : {}) });
       }
     }
-    try { if (fs.existsSync(serverFile)) fs.unlinkSync(potomonFile); } catch { /* 없음 */ }
+    try { if (fs.existsSync(serverFile)) fs.unlinkSync(legacyFile); } catch { /* 없음 */ }
     const saved = readJSON<any>(serverFile, null);
     const token = typeof saved?.url === "string" && typeof saved?.tokenEnc === "string" ? await decrypt(saved.tokenEnc) : null;
     if (token) {
@@ -255,13 +254,6 @@ export function createInboxService(opts: {
 
   // ── 소켓 ──
   const myName = () => prefs.name.trim() || `${os.userInfo().username}@${os.hostname()}`;
-  /** PoTomon 이 이 소켓을 빌려 쓸 때 hello 에 얹는 값 ({ potomon: true } 등) */
-  let helloExtra: Record<string, unknown> = {};
-  const socketListeners: Array<() => void> = [];
-  const socketChanged = () => { for (const cb of socketListeners) { try { cb(); } catch { /* 무시 */ } } };
-  /** 서버 설정(주소·토큰·버전)이 바뀌면 PoTomon 에 알린다 */
-  const configListeners: Array<() => void> = [];
-  const configChanged = () => { for (const cb of configListeners) { try { cb(); } catch { /* 무시 */ } } };
   function hello() {
     if (!sock?.connected) return;
     sock.emit("hello", {
@@ -271,8 +263,8 @@ export function createInboxService(opts: {
         // 답할 폴더: 서버가 "그 채널에 답할 세션" 으로 센다(질문한 쪽에 바로 기다릴지 알려 준다)
         ...prefs.answerFolders.map((f) => ({ name: path.basename(f.cwd), channels: [], qa: f.channel, state: answeringIds.size ? "working" : "idle" })),
       ],
+      // 게임은 없어졌지만, 이 값이 없으면 예전 버전을 쓰는 팀원 화면에 대전할 수 있는 상대로 보인다
       potomon: false, duel: false, duelTeam: false, critters: [],
-      ...helloExtra,
       user: os.userInfo().username, host: os.hostname(), version: runtime.version || `drift-${opts.appVersion}`,
     });
   }
@@ -284,7 +276,6 @@ export function createInboxService(opts: {
 
   async function connect() {
     await resolveConfig();
-    configChanged();
     disconnect(false);
     if (!runtime.url || !runtime.token) {
       conn = "unconfigured";
@@ -309,7 +300,6 @@ export function createInboxService(opts: {
       reconnectionDelayMax: 15_000,
     });
     sock = s;
-    socketChanged();
     s.on("connect", () => {
       conn = "online";
       connError = null;
@@ -352,8 +342,7 @@ export function createInboxService(opts: {
     });
   }
   function disconnect(push = true) {
-    // 내가 건 이벤트만 뗀다(PoTomon 이 같은 소켓에 건 것은 PoTomon 이 onChange 에서 뗀다)
-    if (sock) { sock.off(); sock.close(); sock = null; socketChanged(); }
+    if (sock) { sock.off(); sock.close(); sock = null; }
     presence = [];
     if (push) { conn = runtime.url ? "offline" : "unconfigured"; pushState(); }
   }
@@ -1072,17 +1061,6 @@ export function createInboxService(opts: {
     reconnect: connect,
     markRead, markAllRead, deliver, sessions, upload, sendFromSession, pickResult, setPrefs, setServerConfig, clearServerConfig,
     askChannel, loadQa, deliverText,
-    /** PoTomon 과 소켓 같이 쓰기 (potomon/service.ts SharedSocket) */
-    shared: {
-      get: () => (sock && runtime.url ? { sock, url: runtime.url } : null),
-      /** 지금 서버 설정 (PoTomon 이 자기 소켓을 열 때도 이 값을 쓴다) */
-      config: () => ({ ...runtime }),
-      onChange: (cb: () => void) => { socketListeners.push(cb); },
-      onConfigChange: (cb: () => void) => { configListeners.push(cb); },
-      name: () => prefs.name.trim(),
-      hidden: () => prefs.hidden,
-      setHelloExtra: (extra: Record<string, unknown> | null) => { helloExtra = extra ?? {}; hello(); },
-    },
   };
 }
 
