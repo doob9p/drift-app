@@ -550,6 +550,7 @@ function isExecutableFile(p: string, env?: NodeJS.ProcessEnv): boolean {
     execFileSync(p, ["--version"], {
       encoding: "utf8",
       timeout: 8000,
+      killSignal: "SIGKILL",
       stdio: ["ignore", "pipe", "ignore"],
       env: env ?? localShellEnv(),
     });

@@ -15,6 +15,8 @@ export type Drift = {
   home: string;
   project: string;
   launch(env?: Record<string, string>): Promise<{ app: ElectronApplication; page: Page }>;
+  /** The app as soon as its process is up, before the window has started. */
+  app(): Promise<ElectronApplication>;
 };
 
 export const test = base.extend<{ drift: Drift }>({
@@ -32,9 +34,12 @@ export const test = base.extend<{ drift: Drift }>({
 
     const apps: ElectronApplication[] = [];
     const errors: string[] = [];
+    let started = (_app: ElectronApplication) => {};
+    const first = new Promise<ElectronApplication>((resolve) => (started = resolve));
     await use({
       home,
       project,
+      app: () => first,
       async launch(env = {}) {
         const app = await _electron.launch({
           args: [path.resolve(__dirname, "..")],
@@ -47,6 +52,7 @@ export const test = base.extend<{ drift: Drift }>({
           },
         });
         apps.push(app);
+        started(app);
         const page = await app.firstWindow();
         page.on("pageerror", (err) => errors.push(err.message));
         // The first terminal appearing means the renderer finished starting.
