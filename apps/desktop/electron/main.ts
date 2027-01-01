@@ -60,6 +60,7 @@ import {
   createLocalPty,
   detectWindowsShells,
   localShellEnv,
+  warmLoginPath,
   type LocalPtyBackend,
 } from "@drift/host-local";
 import {
@@ -2813,8 +2814,13 @@ function registerIpc(): void {
     }
     return permissionStatus();
   });
-  ipcMain.handle("claude:detect", async () => ensureClaudeHost().detectClaudeCli());
+  // Finding a CLI needs the login PATH; asked for too early it would freeze the app.
+  ipcMain.handle("claude:detect", async () => {
+    await warmLoginPath();
+    return ensureClaudeHost().detectClaudeCli();
+  });
   ipcMain.handle("accounts:status", async () => {
+    await warmLoginPath();
     const env = localShellEnv();
     const claude = async (): Promise<AccountStatus> => {
       const cli = ensureClaudeHost().detectClaudeCli();
@@ -2833,14 +2839,14 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("codex:usage", async () => readCodexUsage().catch(() => null));
-  ipcMain.handle("agent:detect", async (_e, agent: unknown) =>
-    isAgentKind(agent)
-      ? detectAgentCli(agent, localShellEnv())
-      : { ok: false as const, error: "unknown agent", install: "" }
-  );
-  ipcMain.handle("claude:models", async () => claudeModels.get());
-  ipcMain.handle("codex:models", async () => codexModels.get());
-  ipcMain.handle("gemini:models", async () => geminiModels.get());
+  ipcMain.handle("agent:detect", async (_e, agent: unknown) => {
+    if (!isAgentKind(agent)) return { ok: false as const, error: "unknown agent", install: "" };
+    await warmLoginPath();
+    return detectAgentCli(agent, localShellEnv());
+  });
+  ipcMain.handle("claude:models", () => warmLoginPath().then(() => claudeModels.get()));
+  ipcMain.handle("codex:models", () => warmLoginPath().then(() => codexModels.get()));
+  ipcMain.handle("gemini:models", () => warmLoginPath().then(() => geminiModels.get()));
   ipcMain.handle("claude:get-usage-cache", async () => loadClaudeUsageCache());
 
   ipcMain.handle(
@@ -3363,7 +3369,12 @@ function registerIpc(): void {
   ipcMain.handle("remote:test-notify", (_e, id: unknown) => remote?.testNotify(String(id)) ?? false);
   ipcMain.handle("remote:revoke", (_e, id: unknown) => remote?.revoke(String(id)));
 
-  ipcMain.handle("settings:get", async () => appSettings);
+  ipcMain.handle("settings:get", async () => {
+    // First thing the window asks for: what follows needs the login PATH, and
+    // waiting here keeps the splash alive while a slow shell starts.
+    await warmLoginPath();
+    return appSettings;
+  });
 
   ipcMain.handle("board:get", async () => {
     const board = await readJsonSafe(boardPath(), (v) => !!v && typeof v === "object");
@@ -4503,6 +4514,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 app.whenReady().then(async () => {
+  void warmLoginPath();
   const icon = loadAppIcon();
   const iconPath = existsSync(brandAsset("icon.png"))
     ? brandAsset("icon.png")

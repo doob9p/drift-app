@@ -108,6 +108,64 @@ function scrubPathValue(raw: string): string {
 
 let cachedLoginPath: string | null | undefined;
 
+/** A login shell that prints its PATH. Shared by the blocking and the waiting read. */
+function loginPathCommand(shell: string) {
+  const home = os.homedir();
+  const user = os.userInfo().username;
+  return {
+    args: ["-il", "-c", "printenv PATH"],
+    env: {
+      HOME: home,
+      USER: user,
+      LOGNAME: user,
+      SHELL: shell,
+      TERM: "xterm-256color",
+      // Minimal PATH so the login scripts rebuild like Terminal/iTerm.
+      PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+    },
+  };
+}
+
+const LOGIN_PATH_LIMIT_MS = 12_000;
+const loginShell = () => process.env.SHELL || "/bin/zsh";
+
+/** SIGKILL: an interactive shell ignores SIGTERM, so the limit would not hold. */
+export function readLoginPathSync(shell = loginShell(), limitMs = LOGIN_PATH_LIMIT_MS): string | null {
+  try {
+    const { args, env } = loginPathCommand(shell);
+    const result = spawnSync(shell, args, { encoding: "utf8", timeout: limitMs, killSignal: "SIGKILL", env });
+    const out = (result.stdout || "").trim();
+    return result.status === 0 && out ? scrubPathValue(out) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Same read without blocking the caller. */
+export function readLoginPath(shell = loginShell(), limitMs = LOGIN_PATH_LIMIT_MS): Promise<string | null> {
+  return new Promise((resolve) => {
+    let out = "";
+    try {
+      const { args, env } = loginPathCommand(shell);
+      const child = spawn(shell, args, { env, stdio: ["ignore", "pipe", "ignore"] });
+      const finish = (value: string | null) => {
+        clearTimeout(timer);
+        child.stdout.destroy();
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        finish(null);
+      }, limitMs);
+      child.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
+      child.on("error", () => finish(null));
+      child.on("close", (code) => finish(code === 0 && out.trim() ? scrubPathValue(out.trim()) : null));
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
 /**
  * PATH as a fresh interactive login shell would see it — not Electron/npm's
  * polluted PATH. Interactive (`-i`) is required so ~/.zshrc loads (nvm, fnm,
@@ -115,34 +173,21 @@ let cachedLoginPath: string | null | undefined;
  * Cached: login startup is slow and stable for the app lifetime.
  */
 function resolveLoginPath(): string | null {
-  if (cachedLoginPath !== undefined) return cachedLoginPath;
-  if (isWin()) {
-    cachedLoginPath = null;
-    return null;
-  }
-  const shell = process.env.SHELL || "/bin/zsh";
-  try {
-    const home = os.homedir();
-    const user = os.userInfo().username;
-    const result = spawnSync(shell, ["-il", "-c", "printenv PATH"], {
-      encoding: "utf8",
-      timeout: 12000,
-      env: {
-        HOME: home,
-        USER: user,
-        LOGNAME: user,
-        SHELL: shell,
-        TERM: "xterm-256color",
-        // Minimal PATH so the login scripts rebuild like Terminal/iTerm.
-        PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
-      },
-    });
-    const pathOut = (result.stdout || "").trim();
-    cachedLoginPath = result.status === 0 && pathOut ? scrubPathValue(pathOut) : null;
-  } catch {
-    cachedLoginPath = null;
-  }
+  if (cachedLoginPath === undefined) cachedLoginPath = isWin() ? null : readLoginPathSync();
   return cachedLoginPath;
+}
+
+let warming: Promise<void> | undefined;
+
+/**
+ * Reads the login PATH ahead of its first use. Without this that first use
+ * freezes the whole app for as long as the user's shell takes to start.
+ */
+export function warmLoginPath(): Promise<void> {
+  if (isWin() || cachedLoginPath !== undefined) return Promise.resolve();
+  return (warming ??= readLoginPath().then((value) => {
+    cachedLoginPath ??= value;
+  }));
 }
 
 function cleanEnv(): Record<string, string> {

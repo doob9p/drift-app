@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "./drift";
 
@@ -58,4 +58,20 @@ test("opens the MCP window for a project folder", async ({ drift }) => {
   const dialog = page.locator(".modal-claude-mcp");
   await expect(dialog.locator(".mcp-row", { hasText: "demo" })).toBeVisible();
   await expect(dialog.locator(".mcp-row", { hasText: "drift" })).toBeVisible();
+});
+
+// Reading the login shell's PATH used to freeze the whole app until the shell was done.
+test("stays responsive while a slow login shell starts", async ({ drift }) => {
+  writeFileSync(path.join(drift.home, ".zshrc"), "sleep 5\n");
+  const starting = drift.launch({ SHELL: "/bin/zsh" });
+  const app = await drift.app();
+  let slowest = 0;
+  for (const until = Date.now() + 5000; Date.now() < until; ) {
+    const from = Date.now();
+    await app.evaluate(({ app }) => app.getVersion());
+    slowest = Math.max(slowest, Date.now() - from);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  expect(slowest).toBeLessThan(2000);
+  await starting;
 });
