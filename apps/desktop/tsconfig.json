@@ -4,6 +4,7 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"],
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "jsx": "preserve"
   },
   "include": ["src", "vite.config.ts", "vite.remote.config.ts", "vitest.config.ts", "electron", "test"]

@@ -4864,6 +4864,10 @@ inboxPane = mountInboxPane({
   openSettings: () => openSettingsModal("inbox"),
   show: () => setNav("inbox"),
   openExternal: (url) => void api.openExternal(url),
+  startClaude: (title, prompt) => void (async () => {
+    const cwd = homeDirCache || (await api.getHomeDir());
+    await openClaudeSession({ cwd, title, initialPrompt: prompt.replace(/\s*\n+\s*/g, " / ") });
+  })(),
   focusCard: (id) => board.focusCard(id),
   chatOpen: (id) => claudeChat.isOpen(id),
   // The new line keeps what is typed next apart from the pasted brief.

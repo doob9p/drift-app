@@ -1,0 +1,17 @@
+{
+  "name": "@drift/inbox-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Team inbox server for Drift",
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "socket.io": "4.8.3"
+  }
+}
