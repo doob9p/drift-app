@@ -1,35 +1,9 @@
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { WebSocketServer } from "ws";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { io } from "socket.io-client";
+import { SOCKET_PATH, startInboxServer } from "../../../packages/inbox-server/src/server";
 import { expect, test } from "./drift";
-
-/** Just enough socket.io for the app to go online, plus empty channel folders. Accepts only the token "good". */
-async function fakeInboxServer() {
-  const http = createServer((_req, res) => {
-    res.setHeader("content-type", "application/json");
-    res.end("[]");
-  });
-  const wss = new WebSocketServer({ noServer: true });
-  http.on("upgrade", (req, socket, head) => {
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      ws.send(`0${JSON.stringify({ sid: "e", upgrades: [], pingInterval: 25000, pingTimeout: 20000, maxPayload: 1e6 })}`);
-      ws.on("message", (raw) => {
-        const m = String(raw);
-        if (m.startsWith("40")) {
-          const ok = req.headers.authorization === "Bearer good";
-          ws.send(ok ? '40{"sid":"s"}' : '44{"message":"unauthorized"}');
-        }
-        const ack = /^42(\d+)\[/.exec(m);
-        if (ack) ws.send(`43${ack[1]}[{"items":[]}]`);
-      });
-    });
-  });
-  await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
-  return {
-    url: `http://127.0.0.1:${(http.address() as AddressInfo).port}`,
-    close: () => { wss.clients.forEach((c) => c.terminate()); http.close(); },
-  };
-}
 
 test("the inbox explains itself and walks through connecting when no server is set", async ({ drift }) => {
   const { page } = await drift.launch();
@@ -74,8 +48,12 @@ test("the inbox explains itself and walks through connecting when no server is s
   await expect(pane.locator("[data-s-name]")).toBeVisible();
 });
 
-test("the wizard connects, takes a name and channels, and opens the inbox", async ({ drift }) => {
-  const server = await fakeInboxServer();
+test("the wizard connects, takes a name and channels, and receives a brief", async ({ drift }) => {
+  const token = "e2e-token-0123456789";
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), "drift-inbox-e2e-"));
+  const server = await startInboxServer({ dataDir, token, port: 0, host: "127.0.0.1" });
+  const url = `http://127.0.0.1:${server.port}`;
+  const mate = io(url, { path: SOCKET_PATH, transports: ["websocket"], extraHeaders: { Authorization: `Bearer ${token}` } });
   try {
     const { page } = await drift.launch();
     const shot = async (name: string) => {
@@ -85,11 +63,11 @@ test("the wizard connects, takes a name and channels, and opens the inbox", asyn
     await page.locator("#inbox-stage [data-ibg-start]").click();
     const pane = page.locator("#settings-inbox");
 
-    await pane.locator("[data-w-url]").fill(server.url);
+    await pane.locator("[data-w-url]").fill(url);
     await pane.locator("[data-w-token]").fill("bad");
     await pane.locator("[data-w-connect]").click();
     await expect(pane.locator("[data-w-err]")).toContainText("토큰이 맞지 않습니다");
-    await pane.locator("[data-w-token]").fill("good");
+    await pane.locator("[data-w-token]").fill(token);
     await pane.locator("[data-w-connect]").click();
 
     await expect(pane).toContainText("서버에 연결됐습니다");
@@ -108,11 +86,20 @@ test("the wizard connects, takes a name and channels, and opens the inbox", asyn
     await expect(list.locator(".ibg-sample")).toHaveCount(0);
     await expect(page.locator("#inbox-stage")).toBeHidden();
 
+    // A teammate's brief arrives by itself and can be read.
+    await mate.emitWithAck("upload", { channel: "aos", name: "push.md", text: "# 알림 권한 안내\n\n본문입니다", from: "김팀장" });
+    const row = list.locator(".ib-row", { hasText: "알림 권한 안내" });
+    await expect(row).toContainText("김팀장");
+    await row.click();
+    await expect(page.locator("#inbox-stage")).toContainText("본문입니다");
+
     // Connected once: settings show everything again, filled in.
     await page.locator('.rail-btn[data-nav="settings"]').click();
     await page.locator('[data-settings-cat="inbox"]').click();
     await expect(pane.locator("[data-s-name]")).toHaveValue("홍길동(AOS)");
   } finally {
-    server.close();
+    mate.close();
+    await server.close();
+    rmSync(dataDir, { recursive: true, force: true });
   }
 });

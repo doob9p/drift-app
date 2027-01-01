@@ -1,0 +1,24 @@
+# 사내망·Tailscale:  docker compose up -d --build
+# 도메인 + HTTPS:    DOMAIN=inbox.example.com docker compose --profile https up -d --build
+services:
+  inbox:
+    build: .
+    restart: unless-stopped
+    ports:
+      # 기본은 이 서버 안에서만 열린다. 사내망·Tailscale 주소로 열려면 BIND 에 그 IP 를 넣는다
+      - "${BIND:-127.0.0.1}:8787:8787"
+    volumes:
+      - inbox-data:/data
+  https:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${DOMAIN:-localhost} --to inbox:8787
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+volumes:
+  inbox-data:
+  caddy-data:

@@ -7,6 +7,7 @@
 //   개발용 환경변수: DRIFT_INBOX_URL, DRIFT_INBOX_PATH, DRIFT_INBOX_TOKEN, DRIFT_INBOX_HTTP(목록 주소 바꾸기)
 import { randomUUID } from "node:crypto";
 import { matchPeople } from "./pick";
+import { readHeaders } from "./auth";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -438,7 +439,8 @@ export function createInboxService(opts: {
 
   // ── 목록 읽기 ──
   const httpGet = async (url: string) => {
-    const res = await net.fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) } as any);
+    const res = await net.fetch(url, { cache: "no-store", headers: readHeaders(url, runtime), signal: AbortSignal.timeout(8000) } as any);
+    if (res.status === 401 || res.status === 403) throw Object.assign(new Error("토큰이 맞지 않습니다"), { status: res.status });
     if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
     return res;
   };
