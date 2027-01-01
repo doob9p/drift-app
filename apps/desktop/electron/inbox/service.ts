@@ -214,7 +214,8 @@ export function createInboxService(opts: {
 
   // ── 상태 ──
   let sock: Socket | null = null;
-  let conn: InboxConn = "unconfigured";
+  // 저장된 설정을 읽기 전에는 "설정 안 됨" 이라고 하지 않는다(설정해 둔 사람에게 첫 연결 안내가 번쩍 뜬다)
+  let conn: InboxConn = "connecting";
   let connError: string | null = null;
   let presence: InboxPerson[] = [];
   let entries: InboxEntry[] = [];

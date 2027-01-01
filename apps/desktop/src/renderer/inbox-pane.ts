@@ -8,9 +8,11 @@ import { showToast } from "./toast.js";
 import { copyText } from "./clipboard.js";
 import { INBOX_DND_TYPE } from "./board-pane.js";
 import { createPickSheets, type PickRequest } from "./inbox-pick.js";
+import { introHtml, mountInboxWizard, openUsage, sampleListHtml } from "./inbox-guide.js";
 
 const CHANNELS = ["aos", "ios", "web", "back"] as const;
 type Channel = (typeof CHANNELS)[number];
+const CHANNEL_LABEL: Record<Channel, string> = { aos: "Android", ios: "iOS", web: "웹", back: "백엔드" };
 type Part = { ch: Channel; name: string; mtime: string; title: string; text: string };
 type Handled = { by: string; how: string; at: number };
 type Entry = {
@@ -106,11 +108,16 @@ export function mountInboxPane(opts: {
   let qaDraft = "";
   let qaSending = false;
   const settingsRenderers: Array<() => void> = [];
+  /** 서버를 아직 정하지 않은 사람: 목록엔 예시, 가운데엔 소개를 보인다 */
+  const needsIntro = () => st?.conn === "unconfigured" && !st.entries.length;
+  /** 소개를 닫으면 수신함을 다시 열 때까지 저절로 뜨지 않는다 */
+  let introClosed = false;
 
   // ── 목록(왼쪽) 뼈대 ──
   opts.listHost.innerHTML = `
     <div class="ib-head">
       <div class="ib-tabs" role="tablist" aria-label="수신함 보기" data-ib-tabs></div>
+      <button type="button" class="icon ghost" data-ib-usage title="사용법" aria-label="사용법">${icons.help(14)}</button>
       <button type="button" class="icon ghost" data-ib-markall title="모두 읽음으로" aria-label="모두 읽음으로">${icons.check(14)}</button>
       <button type="button" class="icon ghost" data-ib-refresh title="새 지시서 확인" aria-label="새 지시서 확인">${icons.refresh(14)}</button>
     </div>
@@ -130,6 +137,7 @@ export function mountInboxPane(opts: {
     b.classList.add("is-spinning");
     try { await (tab === "qa" ? api.qaRefresh() : api.refresh()); } finally { b.classList.remove("is-spinning"); }
   });
+  $l("[data-ib-usage]").addEventListener("click", openUsage);
   $l("[data-ib-markall]").addEventListener("click", () => void api.markAllRead());
   // 필터 줄: 세로 휠도 좌우로 민다(트랙패드는 그대로 좌우)
   $l("[data-ib-filters]").addEventListener("wheel", (e) => {
@@ -308,6 +316,7 @@ export function mountInboxPane(opts: {
         tab = b.dataset.tab as typeof tab;
         if (tab === "qa") void api.qaRefresh();
         setOpen(tab === "qa" || (sentMode() ? sentSel : selId) != null);
+        syncIntro();
         renderList();
         renderStage();
       };
@@ -346,17 +355,25 @@ export function mountInboxPane(opts: {
 
     // 설정 안내
     const setup = $l("[data-ib-setup]");
-    const need = st.conn === "unconfigured" ? "수신함 서버를 먼저 설정해 주세요." :
+    const intro = needsIntro();
+    $l(".ib-tools").classList.toggle("hidden", intro);
+    if (intro) $l("[data-ib-markall]").classList.add("hidden");
+    const need = st.conn === "unconfigured" ? "팀 서버에 연결하면 지시서를 받을 수 있습니다." :
       !st.prefs.name.trim() || !st.prefs.channels.length ? "이름과 받을 채널을 정해 주세요." : "";
     setup.classList.toggle("hidden", !need);
     if (need) {
-      setup.innerHTML = `<p>${need}</p><button type="button" class="primary" data-ib-open-settings>설정 열기</button>`;
+      setup.innerHTML = `<p>${need}</p><button type="button" class="primary" data-ib-open-settings>${st.conn === "unconfigured" ? "연결 시작" : "설정 열기"}</button>`;
       (setup.querySelector("[data-ib-open-settings]") as HTMLButtonElement).onclick = () => opts.openSettings();
     }
 
     const ul = $l<HTMLUListElement>("[data-ib-list]");
     const top = ul.scrollTop;
-    if (tab === "qa") {
+    // 예시는 고를 수 있는 항목이 아니다
+    ul.setAttribute("role", intro ? "list" : "listbox");
+    ul.setAttribute("aria-label", intro ? "지시서 예시" : "지시서 목록");
+    if (intro) {
+      ul.innerHTML = sampleListHtml();
+    } else if (tab === "qa") {
       const items = qaVisible();
       ul.innerHTML = items.length
         ? items.map((q) => `
@@ -480,9 +497,29 @@ export function mountInboxPane(opts: {
     if (findOpen()) runFind(key === findKey);
     findKey = key;
     const x = stageEl.querySelector("[data-ib-close]") as HTMLButtonElement | null;
-    if (x) x.onclick = () => setOpen(false);
+    if (x) x.onclick = () => closeStage();
+  }
+  function closeStage() {
+    if (needsIntro()) introClosed = true;
+    setOpen(false);
+  }
+  /** 연결 전이면 소개를 띄우고, 연결되면 소개 창을 거둔다 */
+  let introShown = false;
+  function syncIntro() {
+    const want = needsIntro() && active && !introClosed;
+    if (want && !open) setOpen(true);
+    if (!needsIntro() && introShown && (tab === "qa" ? !qaSel : !selId)) setOpen(false);
+    introShown = needsIntro();
   }
   function renderStageBody() {
+    if (needsIntro()) {
+      // 상태가 올 때마다 다시 그리면 펼쳐 둔 안내가 접힌다
+      if (stageEl.querySelector("[data-ibg-start]")) return;
+      stageEl.innerHTML = introHtml();
+      (stageEl.querySelector("[data-ibg-start]") as HTMLButtonElement).onclick = () => opts.openSettings();
+      (stageEl.querySelector("[data-ibg-usage]") as HTMLButtonElement).onclick = openUsage;
+      return;
+    }
     if (tab === "qa") return renderQaStage();
     if (sentMode()) return renderSentStage();
     const e = selected();
@@ -687,6 +724,7 @@ export function mountInboxPane(opts: {
     if (sentSel && !(next.sent ?? []).some((e) => e.id === sentSel)) sentSel = null;
     renderList();
     if (arrived.length) announceArrival(arrived);
+    syncIntro();
     if (active) renderStage();
     settingsRenderers.forEach((f) => f());
   }
@@ -734,7 +772,7 @@ export function mountInboxPane(opts: {
     if (!active || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const t = ev.target as HTMLElement | null;
     const blocked = !!document.querySelector(".modal-backdrop:not(.hidden), .ib-modal");
-    if (ev.key === "Escape" && open && !blocked && !t?.closest(".xterm")) { ev.preventDefault(); setOpen(false); return; }
+    if (ev.key === "Escape" && open && !blocked && !t?.closest(".xterm")) { ev.preventDefault(); closeStage(); return; }
     if (t && (t.closest("input, textarea, select, [contenteditable='true'], .xterm") || blocked)) return;
     if (tab === "qa") {
       const items = qaVisible();
@@ -880,7 +918,8 @@ export function mountInboxPane(opts: {
   // ── 설정 › 수신함 ──
   function mountSettings(host: HTMLElement) {
     host.innerHTML = `
-      <div class="ib-set settings-form">
+      <div class="ibg-wizard" data-s-wizard hidden></div>
+      <div class="ib-set settings-form" data-s-all>
         <div class="ib-set-conn" data-s-conn></div>
         <label><span>이름 <small>— 접속자 목록과 보낸 사람에 보입니다</small></span><input type="text" data-s-name maxlength="30" placeholder="예: 홍길동(AOS)" /></label>
         <fieldset class="ib-field"><legend>받을 채널 <small>— 고른 채널의 지시서만 수신함에 쌓입니다</small></legend><div class="ib-set-chs" data-s-chs></div></fieldset>
@@ -939,13 +978,36 @@ export function mountInboxPane(opts: {
       $s<HTMLInputElement>("[data-s-token]").value = "";
       paintSettings();
     });
-    $s("[data-s-folder-add]").addEventListener("click", async () => {
+    const addFolder = async () => {
       const dir = await window.cursorTerm.pickDirectory({ title: "질문에 답할 프로젝트 폴더" });
       if (!dir || !st) return;
       if (st.prefs.answerFolders.some((f) => f.cwd === dir)) return showToast("이미 추가한 폴더입니다", "info");
       const ch = st.prefs.channels[0] ?? "back";
       void api.setPrefs({ answerFolders: [...st.prefs.answerFolders, { cwd: dir, channel: ch }] });
-    });
+      showToast("답할 폴더를 추가했습니다", "ok", { detail: dir });
+    };
+    $s("[data-s-folder-add]").addEventListener("click", () => void addFolder());
+
+    // 처음 연결하는 사람에게는 전체 설정 대신 3단계 마법사를 보인다. 끝내거나 "전체 설정 보기" 를 누르면 닫힌다.
+    let wizard: { update: () => void } | null = null;
+    let wizardDone = false;
+    const endWizard = () => { wizard = null; wizardDone = true; $s("[data-s-wizard]").replaceChildren(); paintSettings(); };
+    const paintWizard = (configured: boolean) => {
+      if (!wizard && !wizardDone && !configured && st?.conn === "unconfigured") {
+        wizard = mountInboxWizard<Channel>($s("[data-s-wizard]"), {
+          channels: CHANNELS.map((id) => ({ id, label: CHANNEL_LABEL[id] })),
+          state: () => st && { conn: st.conn, connError: st.connError, name: st.prefs.name, channels: st.prefs.channels },
+          saveServer: (url, token) => api.setServerConfig(url, token, ""),
+          savePrefs: (p) => api.setPrefs(p),
+          addFolder: () => void addFolder(),
+          showAll: endWizard,
+          openInbox: () => { endWizard(); opts.show(); },
+        });
+      }
+      wizard?.update();
+      $s("[data-s-wizard]").hidden = !wizard;
+      $s("[data-s-all]").hidden = !!wizard;
+    };
 
     const paintSettings = () => {
       if (!st) return;
@@ -959,6 +1021,7 @@ export function mountInboxPane(opts: {
       $s<HTMLInputElement>("[data-s-hidden]").checked = st.prefs.hidden;
       const url = $s<HTMLInputElement>("[data-s-url]");
       const configured = st.server.source !== "none" && !!st.server.url && st.server.tokenSaved;
+      paintWizard(configured);
       const showForm = !configured || editingServer;
       if (focused !== url && !url.value) url.value = st.server.url ?? "";
       $s("[data-s-sum]").hidden = showForm;
@@ -1010,8 +1073,10 @@ export function mountInboxPane(opts: {
   return {
     setActive(on) {
       active = on;
+      if (on) introClosed = false;
       setOpen(open);
       if (on) {
+        syncIntro();
         renderStage();
         void loadSessions();
         if (st && Date.now() - st.checkedAt > 60_000) void api.refresh();

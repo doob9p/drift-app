@@ -77,6 +77,7 @@ import {
   CalendarClock,
   Upload,
   CircleCheck,
+  CircleQuestionMark,
   TriangleAlert,
   ArrowLeft,
   ArrowRight,
@@ -237,6 +238,7 @@ export const icons = {
   shield: (size = 14) => lucideSvg(ShieldCheck, { size }),
   key: (size = 14) => lucideSvg(KeyRound, { size }),
   upload: (size = 14) => lucideSvg(Upload, { size }),
+  help: (size = 14) => lucideSvg(CircleQuestionMark, { size }),
   checkCircle: (size = 14) => lucideSvg(CircleCheck, { size }),
   alert: (size = 14) => lucideSvg(TriangleAlert, { size }),
 };
