@@ -47,7 +47,7 @@ import { isSubagentHook } from "../shared/claude-subagents-core.js";
 import { createClaudePromptsUi, type ClaudePromptsUi } from "./claude-prompts-ui.js";
 import { createClaudeChatUi, type ClaudeChatUi } from "./claude-chat-ui.js";
 import { codexInputShown, codexTrustFolder } from "./codex-screen.js";
-import { claudeInputShown, claudeTrust } from "./claude-screen.js";
+import { claudeDialog, claudeDialogFooter, claudeInputShown, claudeMenu, claudeMenuKey, claudeTrust } from "./claude-screen.js";
 import { geminiInputShown } from "./gemini-screen.js";
 import { agentCommands } from "./agent-commands.js";
 import { isPromptAnswerKey } from "../shared/claude-prompts-core.js";
@@ -8261,6 +8261,16 @@ function trustQuestion(cardId: string): { tabId: string; folder: string; key: st
   return folder ? { tabId: card.tabId, folder, key: "\r" } : null;
 }
 
+/** The numbered choice a Claude card's CLI shows over its input box, if any. */
+function menuQuestion(cardId: string): { tabId: string; menu: NonNullable<ReturnType<typeof claudeMenu>> } | null {
+  const card = board.findCard(cardId);
+  // Codex and Gemini draw their menus differently.
+  if (card?.kind !== "claude" || card.agent) return null;
+  const tab = state.tabs.get(card.tabId);
+  const menu = tab ? claudeMenu(terminalScreen(tab.term)) : null;
+  return menu && { tabId: card.tabId, menu };
+}
+
 /** Chat view over a Claude card's terminal. */
 const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
   focusCard: (cardId) => {
@@ -8309,6 +8319,31 @@ const claudeChat: ClaudeChatUi = createClaudeChatUi(board.root, {
       if (ask.key === "\r") return;
       await new Promise((resolve) => window.setTimeout(resolve, 200));
     }
+  },
+  menu: (cardId) => menuQuestion(cardId)?.menu ?? null,
+  pickMenu: async (cardId, title, index) => {
+    // Read again before each key: Enter must land on the option asked for, in the same menu.
+    for (let i = 0; i < 12; i++) {
+      const ask = menuQuestion(cardId);
+      if (!ask || ask.menu.title !== title || index >= ask.menu.options.length) return;
+      const key = claudeMenuKey(ask.menu, index);
+      await api.writeTerminal(ask.tabId, key);
+      if (key === "\r") return;
+      await new Promise((resolve) => window.setTimeout(resolve, 150));
+    }
+  },
+  dialog: (cardId) => {
+    const card = board.findCard(cardId);
+    const tab = card?.kind === "claude" ? state.tabs.get(card.tabId) : undefined;
+    if (!tab) return null;
+    const screen = terminalScreen(tab.term);
+    return { text: claudeDialog(screen), footer: claudeDialogFooter(screen) };
+  },
+  sendKeys: (cardId, keys) => {
+    const card = board.findCard(cardId);
+    if (card?.kind !== "claude") return;
+    agentActivity.noteInput(cardId, keys);
+    void api.writeTerminal(card.tabId, keys);
   },
   preview: async (file) => {
     const res = await api.readFile(file);

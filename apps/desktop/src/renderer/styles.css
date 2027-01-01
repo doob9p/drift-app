@@ -15360,6 +15360,34 @@ button.git-session:hover {
   font-size: var(--chat-fs-small);
 }
 .claude-chat-trust-accept:hover { background: var(--accent); filter: brightness(1.06); }
+.claude-chat-cli-menu p { white-space: pre-line; }
+.claude-chat-cli-menu p.is-hidden { display: none; }
+.claude-chat-cli-menu .claude-chat-trust-actions { flex-wrap: wrap; }
+.claude-chat-screen-text {
+  margin: 0;
+  max-height: 16rem;
+  overflow: auto;
+  padding: 0.45rem 0.55rem;
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--chat-fs-small);
+  line-height: 1.35;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.claude-chat-screen-input {
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--chat-fs-small);
+}
+.claude-chat-screen-keys { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.claude-chat-screen-look { margin-left: auto; }
 
 .claude-chat-actions { display: flex; gap: 0.9rem; height: 1.3rem; margin-top: 0.2rem; opacity: 0; }
 .claude-chat-reply:hover .claude-chat-actions,

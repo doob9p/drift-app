@@ -14,7 +14,7 @@ import { copyText } from "./clipboard.js";
 import { showToast } from "./toast.js";
 import { t } from "./i18n.js";
 import { renderMarkdown } from "./markdown.js";
-import { terminalNotice } from "./claude-screen.js";
+import { terminalNotice, type ClaudeMenu } from "./claude-screen.js";
 
 /** Cards switched to the terminal; every other Claude card shows the chat. */
 const STORE_KEY = "drift.claudeTerminalCards";
@@ -52,6 +52,14 @@ export type ClaudeChatDeps = Pick<ComposeDeps, "commands" | "files" | "saveImage
   trustFolder: (cardId: string) => string | null;
   /** Answers that question with yes, if it is still on screen. */
   acceptTrust: (cardId: string) => void;
+  /** Another numbered choice the CLI drew over its input box ("Switch model?"). */
+  menu: (cardId: string) => ClaudeMenu | null;
+  /** Picks option `index` of that menu, if it is still on screen. */
+  pickMenu: (cardId: string, title: string, index: number) => void;
+  /** Any other dialog over the input box, as the terminal shows it; `footer` = its key hints are drawn. */
+  dialog: (cardId: string) => { text: string; footer: boolean } | null;
+  /** Keys or text typed into that dialog. */
+  sendKeys: (cardId: string, keys: string) => void;
   /** The CLI ran a turn but never said which session it is: nothing to draw. */
   unreadable: (cardId: string) => boolean;
   send: (cardId: string, text: string, images: string[]) => Promise<void>;
@@ -220,6 +228,43 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       make("p", ""),
       choices
     );
+    // The same card for the CLI's other choices; its buttons are drawn in draw().
+    const choice = make("div", "claude-chat-trust claude-chat-cli-menu is-hidden");
+    choice.append(make("strong", ""), make("p", ""), make("div", "claude-chat-trust-actions"));
+    // Anything else over the input box (lists, checkboxes, forms, login): the
+    // terminal's own rows, with the keys they ask for.
+    const screen = make("div", "claude-chat-trust claude-chat-screen is-hidden");
+    const keys = make("div", "claude-chat-screen-keys");
+    const keyRow: [string, string, string?][] = [
+      ["↑", "\x1b[A", t("chat.view.keyUp")],
+      ["↓", "\x1b[B", t("chat.view.keyDown")],
+      ["Space", " "],
+      ["Tab", "\t"],
+      ["Esc", "\x1b"],
+      ["Enter", "\r"],
+    ];
+    for (const [label, seq, title] of keyRow) {
+      const b = make("button", label === "Enter" ? "claude-chat-trust-accept" : "claude-chat-stop", label);
+      b.type = "button";
+      if (title) b.title = title;
+      b.addEventListener("click", () => deps.sendKeys(id, seq));
+      keys.append(b);
+    }
+    const lookScreen = make("button", "claude-chat-stop claude-chat-screen-look", t("chat.view.showTerminal"));
+    lookScreen.type = "button";
+    lookScreen.addEventListener("click", () => toggle(id));
+    keys.append(lookScreen);
+    const typed = make("input", "claude-chat-screen-input");
+    typed.type = "text";
+    typed.placeholder = t("chat.view.screenInput");
+    typed.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.isComposing) return;
+      e.preventDefault();
+      const text = typed.value;
+      typed.value = "";
+      deps.sendKeys(id, `${text}\r`);
+    });
+    screen.append(make("pre", "claude-chat-screen-text"), typed, keys);
     const row = make("div", "claude-chat-compose");
     const menu = make("div", "claude-chat-menu is-hidden");
     menu.setAttribute("role", "listbox");
@@ -264,7 +309,7 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       if (getSelection()?.isCollapsed && !(e.target as HTMLElement).closest("a, button, summary, .is-file")) input.focus();
     });
     row.append(strip, input);
-    foot.append(trust, notice, menu, row);
+    foot.append(trust, choice, screen, notice, menu, row);
     const working = make("div", "claude-chat-working is-hidden");
     const stop = make("button", "claude-chat-stop claude-chat-halt", t("chat.view.stop"));
     stop.type = "button";
@@ -768,13 +813,20 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
       trust.querySelector("p")!.textContent = t(cardEl(id)?.dataset.agent === "codex" ? "chat.view.trustBody" : "chat.view.trustBodyClaude");
     }
     else trust.querySelector<HTMLButtonElement>(".claude-chat-trust-accept")!.disabled = false;
-    const ask = folder
+    const asked = ready || folder || prompt ? null : deps.menu(id);
+    drawChoice(id, panel.querySelector<HTMLElement>(".claude-chat-cli-menu")!, asked);
+    const stuck = !!v.stuckAt && Date.now() - v.stuckAt > STUCK_MS;
+    const shown = ready || folder || asked || prompt ? null : deps.dialog(id);
+    // A dialog's key hints show it at once; otherwise wait out the CLI drawing its input box.
+    const mirror = !!shown?.text && (shown.footer || (waiting && !prompt) || (stuck && status !== "running"));
+    drawScreen(panel.querySelector<HTMLElement>(".claude-chat-screen")!, mirror ? shown!.text : null);
+    const ask = folder || asked || mirror
       ? false
       : terminalNotice({
           running: status === "running",
           waiting: waiting && !prompt,
           unreadable: deps.unreadable(id),
-          stuck: !!v.stuckAt && Date.now() - v.stuckAt > STUCK_MS,
+          stuck,
           answerable: ready || !!prompt,
         });
     if (ask !== null) notice.classList.toggle("is-hidden", !ask);
@@ -795,6 +847,40 @@ export function createClaudeChatUi(root: HTMLElement, deps: ClaudeChatDeps): Cla
     if (follow && running) list.scrollTop = list.scrollHeight;
     // Content can grow or shrink without a scroll event.
     showFloating(list);
+  }
+
+  function drawScreen(box: HTMLElement, text: string | null): void {
+    box.classList.toggle("is-hidden", text === null);
+    if (text === null) return;
+    const pre = box.querySelector("pre")!;
+    if (pre.textContent !== text) pre.textContent = text;
+  }
+
+  function drawChoice(id: string, box: HTMLElement, menu: ClaudeMenu | null): void {
+    box.classList.toggle("is-hidden", !menu);
+    const sig = menu ? JSON.stringify([menu.title, menu.body, menu.options]) : "";
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    if (!menu) return;
+    box.querySelector("strong")!.textContent = menu.title;
+    const body = box.querySelector("p")!;
+    body.textContent = menu.body;
+    body.classList.toggle("is-hidden", !menu.body);
+    const actions = box.querySelector<HTMLElement>(".claude-chat-trust-actions")!;
+    const look = make("button", "claude-chat-stop", t("chat.view.showTerminal"));
+    look.type = "button";
+    look.addEventListener("click", () => toggle(id));
+    const picks = menu.options.map((label, i) => {
+      // The CLI's first option is its suggestion.
+      const b = make("button", i === 0 ? "claude-chat-trust-accept" : "claude-chat-stop", label);
+      b.type = "button";
+      b.addEventListener("click", () => {
+        for (const p of picks) p.disabled = true;
+        deps.pickMenu(id, menu.title, i);
+      });
+      return b;
+    });
+    actions.replaceChildren(look, ...picks.slice().reverse());
   }
 
   function drawTodos(v: View, box: HTMLDetailsElement): void {
