@@ -34,15 +34,23 @@ test("next-step suggestions hang under the card without resizing it", async ({ d
   const cardBox = (await card.boundingBox())!;
   const dockBox = (await dock.boundingBox())!;
   expect(dockBox.y).toBeGreaterThanOrEqual(cardBox.y + cardBox.height - 2);
-  // A short window (CI) leaves the row below the fold: pan to it first.
-  await dock.locator(".claude-next-pick").first().scrollIntoViewIfNeeded();
+  // A short window (CI) leaves the row below the fold. Pan like a user does, with
+  // the wheel over the empty board: the board undoes any DOM scrolling.
+  const board = (await page.locator("#board-viewport").boundingBox())!;
+  const below = dockBox.y + dockBox.height + 20 - (board.y + board.height);
+  if (below > 0) {
+    await page.mouse.move(board.x + 12, board.y + board.height / 2);
+    await page.mouse.wheel(0, below);
+  }
   // Hit-testable, so it is really painted outside the card rather than clipped.
-  expect(
-    await dock.locator(".claude-next-pick").first().evaluate((x) => {
-      const r = x.getBoundingClientRect();
-      return x.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-    })
-  ).toBe(true);
+  await expect
+    .poll(() =>
+      dock.locator(".claude-next-pick").first().evaluate((x) => {
+        const r = x.getBoundingClientRect();
+        return x.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      })
+    )
+    .toBe(true);
   await page.screenshot({ path: test.info().outputPath("next-steps.png") });
 
   // The minimap can sit over the ✕ in this small window.

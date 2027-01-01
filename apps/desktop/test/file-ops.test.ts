@@ -17,12 +17,15 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 /** The SSH commands are plain `sh`, so they run here too. */
 const sh = (command: string) => execFileSync("sh", ["-c", command], { encoding: "utf8", stdio: "pipe" });
 
+/** An SSH host has POSIX paths; on Windows, Git's sh takes them as C:/… */
+const posix = (p: string) => p.replaceAll(path.sep, "/");
+
 const backends = [
   { name: "local", create: createLocal, paste: pasteLocal },
   {
     name: "ssh",
-    create: async (t: string, k: "file" | "dir") => void sh(remoteCreateCommand(t, k)),
-    paste: async (f: string, d: string, move: boolean) => sh(remotePasteCommand(f, d, move)),
+    create: async (t: string, k: "file" | "dir") => void sh(remoteCreateCommand(posix(t), k)),
+    paste: async (f: string, d: string, move: boolean) => sh(remotePasteCommand(posix(f), posix(d), move)),
   },
 ];
 

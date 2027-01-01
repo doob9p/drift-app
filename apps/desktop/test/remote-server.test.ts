@@ -256,7 +256,7 @@ describe("remote server", () => {
     expect(created).toEqual([]);
 
     expect((await post("/api/create", { path: "shortcut/app", agent: "claude" })).status).toBe(200);
-    expect(created).toEqual([[realpathSync(path.join(home, "work", "app")), "claude"]]);
+    expect(created).toEqual([[realpathSync.native(path.join(home, "work", "app")), "claude"]]);
     expect((await post("/api/create", { agent: "claude" })).status).toBe(400);
 
     cookie = "";
