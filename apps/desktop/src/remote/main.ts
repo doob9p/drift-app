@@ -1,4 +1,5 @@
 /** The phone page: agent cards, their conversation and terminal, approvals and input. */
+import { usageGauge } from "./usage";
 import {
   holdsPairing,
   REMOTE_MAX_IMAGES,
@@ -551,12 +552,15 @@ function showCard(cardId: string): void {
   if (mode) heading.append(mode.label);
   let seenStatus = "";
 
+  const gauge = usageGauge(agent, root);
+
   root.replaceChildren(
     el(
       "header",
       {},
       backButton(showList),
       heading,
+      gauge.button,
       reviewButton,
       toggle
     ),
@@ -581,6 +585,7 @@ function showCard(cardId: string): void {
     if (current !== seenStatus) {
       seenStatus = current;
       void mode?.refresh();
+      void gauge.refresh();
     }
     chat?.busy(current === "running");
     running = current === "running";
@@ -590,6 +595,7 @@ function showCard(cardId: string): void {
   };
   cleanup = () => {
     mode?.close();
+    gauge.close();
     closeReview();
     flow.dispose();
     stopView();

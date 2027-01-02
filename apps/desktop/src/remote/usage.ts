@@ -3,6 +3,7 @@ import type { RemoteUsage, RemoteUsageWindow } from "../shared/remote-core";
 import { call } from "./api";
 import { el } from "./dom";
 import { t } from "./strings";
+import { usageFor } from "./usage-pick";
 
 const time = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 
@@ -35,4 +36,54 @@ export function usageView(): HTMLElement {
     );
   });
   return node;
+}
+
+/**
+ * The ring in a chat's header: how much of this AI's limit is used. A tap lists
+ * the windows. Hidden until the Mac has numbers for the AI.
+ */
+export function usageGauge(agent: string, host: HTMLElement) {
+  const label = el("b");
+  const button = el("button", { type: "button", className: "usage-gauge", hidden: true }, label);
+  button.dataset.agent = agent;
+  let mine: ReturnType<typeof usageFor> = null;
+  let pop: HTMLElement | null = null;
+
+  function close(): void {
+    pop?.remove();
+    pop = null;
+  }
+
+  function draw(): void {
+    button.hidden = !mine;
+    if (!mine) return close();
+    label.textContent = String(Math.round(mine.peak));
+    button.style.setProperty("--used", `${mine.peak}%`);
+    button.classList.toggle("high", mine.peak >= 70);
+    button.ariaLabel = `${t("usageTitle").replace("{name}", name())} ${Math.round(mine.peak)}%`;
+    pop?.firstElementChild?.replaceChildren(el("h2", { textContent: t("usageTitle").replace("{name}", name()) }), ...mine.windows.map(bar));
+  }
+
+  const name = () => (agent === "codex" ? "Codex" : "Claude");
+
+  async function refresh(): Promise<void> {
+    const res = await call("/api/usage");
+    if (res.status !== 200) return;
+    mine = usageFor((res.body as unknown as RemoteUsage).windows, agent);
+    draw();
+  }
+
+  button.onclick = () => {
+    if (pop) return close();
+    pop = el("div", { className: "usage-pop" }, el("div"));
+    pop.dataset.agent = agent;
+    pop.onclick = (e) => {
+      if (e.target === pop) close();
+    };
+    host.append(pop);
+    draw();
+    // The numbers move while a turn runs.
+    void refresh();
+  };
+  return { button, refresh, close };
 }
