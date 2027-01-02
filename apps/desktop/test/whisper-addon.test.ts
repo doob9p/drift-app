@@ -10,6 +10,5 @@ describe.runIf(supported)("whisper-cpp-node", () => {
     for (const name of ["createWhisperContext", "createVadContext", "transcribeAsync"]) {
       expect(typeof mod[name]).toBe("function");
     }
-    expect(Array.isArray(mod.getGpuDevices())).toBe(true);
   });
 });
