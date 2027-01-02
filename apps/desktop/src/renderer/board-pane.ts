@@ -939,7 +939,7 @@ function wheelDeltaY(e: WheelEvent): number {
 }
 
 const SCROLL_PANELS =
-  ".claude-prompt-detail, .claude-prompt, .claude-agents-tray, .claude-chat-todos, .claude-chat-menu, .flow-step-cmd";
+  ".claude-prompt-detail, .claude-prompt, .claude-agents-tray, .claude-chat-todos, .claude-chat-menu, .claude-chat-input, .flow-step-cmd";
 
 function cardScrollSurface(target: Element): HTMLElement | null {
   // Only real log/chat scroll regions — not the flow node strip (board pans).
