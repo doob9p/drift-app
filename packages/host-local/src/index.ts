@@ -808,6 +808,8 @@ function settleDetached(
   let stdout = "";
   let stderr = "";
   let settled = false;
+  // An answer typed after the command stopped reading (EPIPE) is dropped.
+  child.stdin?.on("error", () => undefined);
   const finish = (result: ExecResult, kill = false) => {
     if (settled) return;
     settled = true;

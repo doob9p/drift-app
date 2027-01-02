@@ -1549,6 +1549,9 @@ function runSshExec(
     const onAbort = () =>
       finish({ stdout, stderr: stderr || "Aborted", exitCode: null }, true);
     abortSignal?.addEventListener("abort", onAbort, { once: true });
+    child.stdin.on("error", () => {
+      /* ignore EPIPE after remote exit */
+    });
     onStdin?.((data) => {
       try {
         if (!settled) child.stdin.write(data);
@@ -1595,9 +1598,6 @@ function runSshExec(
       child.stdin.end();
       return;
     }
-    child.stdin.on("error", () => {
-      /* ignore EPIPE after remote exit */
-    });
     child.stdin.end(payload);
   });
 }
