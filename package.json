@@ -1,7 +1,8 @@
 {
   "name": "drift",
   "private": true,
-  "version": "0.74.1",
+  "version": "0.74.2",
+  "license": "GPL-3.0-only",
   "productName": "Drift",
   "description": "Drift — board for terminals, SSH sessions, and Claude Code",
   "workspaces": [

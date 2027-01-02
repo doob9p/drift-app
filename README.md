@@ -120,3 +120,7 @@ Windows만 따로 올려야 하면 태그 `v*` push 또는 Actions → **Release
 
 - SSH는 암호화된 비밀번호 및/또는 키를 저장할 수 있습니다. 호스트 폴더로 묶을 수 있고, 비밀번호는 `sessions.json`에 들어가지 않습니다. Windows 빌드는 portable OpenSSH를 포함합니다.
 - Dev 모드 (`npm run dev`)에서는 업데이트 확인을 하지 않습니다.
+
+## License
+
+Drift는 [GPL-3.0](LICENSE)으로 공개된 오픈소스입니다. 누구나 쓰고 고칠 수 있고, 수정한 버전을 배포할 때는 소스도 같은 라이선스로 공개해야 합니다. 함께 들어가는 외부 구성 요소의 라이선스는 [third-party/NOTICES.md](third-party/NOTICES.md)에 있습니다.
