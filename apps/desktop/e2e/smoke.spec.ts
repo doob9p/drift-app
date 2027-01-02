@@ -44,6 +44,8 @@ test("opens a file, edits it and saves", async ({ drift }) => {
   await expect
     .poll(() => readFileSync(path.join(drift.home, "notes.txt"), "utf8"))
     .toBe("hello drift\n");
+  // The file is written before the editor knows it: quitting in between asks about unsaved changes.
+  await expect(page.locator(".editor-tab.dirty")).toHaveCount(0);
 });
 
 test("opens the MCP window for a project folder", async ({ drift }) => {

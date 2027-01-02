@@ -4705,5 +4705,7 @@ app.on("window-all-closed", () => {
 });
 
 process.on("uncaughtException", (err) => {
+  // The box blocks the whole app until it is closed: say why first.
+  console.error("[main] uncaught exception", err);
   dialog.showErrorBox("Drift error", err.message);
 });
