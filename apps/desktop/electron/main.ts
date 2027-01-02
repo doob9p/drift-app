@@ -513,6 +513,10 @@ function createRemote(): RemoteControl {
         ...(agent === "claude" ? {} : { agent }),
       });
     },
+    close: async (cardId) => {
+      const closed = (await askRenderer("agent-close", { cardId })) as { ok?: boolean } | null;
+      return closed?.ok === true;
+    },
     interrupt: (cardId) => {
       flowApprovals.stopTurn(cardId);
       tellRenderer("agent-interrupt", { cardId });

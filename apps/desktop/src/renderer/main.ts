@@ -4340,7 +4340,12 @@ api.onWebAiRequest(({ reqId, type, payload }) => {
   void (async () => {
     let result: unknown = null;
     try {
-      if (type === "list") {
+      if (type === "agent-close") {
+        // The phone has already asked its user.
+        const card = board.findCard(String(payload?.cardId || ""));
+        if (card?.kind === "claude") await closeTab(card.tabId, { force: true });
+        result = { ok: !!card && !board.findCard(card.id) };
+      } else if (type === "list") {
         result = board.listWebCardsForAi();
       } else if (type === "open") {
         result = board.openWebForAi(payload?.url, payload?.sourceCardId, payload?.cardId);

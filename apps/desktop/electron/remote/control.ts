@@ -12,6 +12,7 @@ import type { ChatSnapshot } from "../../src/shared/claude-chat-core";
 import { REMOTE_KEYS, plainPreview, type RemoteAgent, type RemoteUsageWindow, type RemoteStatus, type RemoteRun, type TailscaleState } from "../../src/shared/remote-core";
 import { AWAITING_APPROVAL_ERROR, bracketedPaste, isAwaitingApproval, submitPrompt } from "../inbox/paste";
 import { createAlertTracker, type AlertKind } from "./alerts";
+import { createAttentionTracker } from "./attention";
 import { createRemoteAuth } from "./auth";
 import { browseHome, resolveInHome } from "./browse";
 import { tailscaleCert, type RemoteTls } from "./https";
@@ -62,6 +63,8 @@ export type RemoteControlDeps = {
   home?: () => string;
   /** Stops the agent's turn, as the Mac's own stop button does. */
   interrupt: (cardId: string) => void;
+  /** Closes the card on the board, as its own close button does. false: it is still there. */
+  close: (cardId: string) => Promise<boolean>;
   create: (cwd: string, agent: RemoteAgent) => Promise<{ cardId: string } | { error: string }>;
   tabSize: (tabId: string) => { cols: number; rows: number };
   /** Makes the TUI redraw, to fill a mirror that started late. */
@@ -113,6 +116,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
   let certAt = 0;
   let certFailedAt = 0;
   const alerts = createAlertTracker();
+  const attention = createAttentionTracker();
   const push = createRemotePush({ file: () => path.join(deps.dataDir(), "remote-push.json"), send: deps.sendPush });
   const getTls = deps.tls ?? (() => tailscaleCert(path.join(deps.dataDir(), "remote-tls")));
   let bound: string | null = null;
@@ -208,6 +212,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
         agent: s.agent ?? "claude",
         look: s.look,
         last: previews.get(s.cardId)?.last,
+        attention: attention.of(s.cardId),
       })),
     prompts: () => deps.prompts.list().filter((p) => sessionOf(p.cardId)),
     answer: (id, answer) =>
@@ -226,6 +231,7 @@ export function createRemoteControl(deps: RemoteControlDeps) {
       deps.interrupt(cardId);
       return true;
     },
+    close: (cardId) => deps.close(cardId),
     send: async (cardId, text, images) => {
       const session = sessionOf(cardId);
       if (!session) return { error: "no_card" };
@@ -422,10 +428,9 @@ export function createRemoteControl(deps: RemoteControlDeps) {
   function watchAlerts(): void {
     const asking = new Set(deps.prompts.list().map((p) => p.cardId));
     const sessions = deps.sessions();
-    const found = alerts(
-      sessions.map((s) => ({ cardId: s.cardId, status: s.status, asking: asking.has(s.cardId) })),
-      { away: deps.away?.() ?? true, now: Date.now() }
-    );
+    const cards = sessions.map((s) => ({ cardId: s.cardId, status: s.status, asking: asking.has(s.cardId) }));
+    attention.feed(cards, Date.now());
+    const found = alerts(cards, { away: deps.away?.() ?? true, now: Date.now() });
     const url = server.url();
     if (!url || !secure) return;
     const text = ALERT_TEXT[deps.locale?.() === "ko" ? "ko" : "en"];
