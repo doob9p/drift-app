@@ -179,6 +179,17 @@ const KEY_NAMES: Record<string, string> = {
   end: "End",
 };
 
+/** Longest a web_key press may stay down (games: holding to move). */
+const MAX_HOLD_MS = 5000;
+
+/** sendInputEvent name for a named key, or a single letter / digit. */
+function keyName(key: unknown): string | undefined {
+  if (typeof key !== "string") return undefined;
+  if (/^[a-z0-9]$/i.test(key)) return key.toUpperCase();
+  const lower = key.toLowerCase();
+  return Object.hasOwn(KEY_NAMES, lower) ? KEY_NAMES[lower] : undefined;
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function waitForLoad(wc: WebContents, timeoutMs: number): Promise<void> {
@@ -273,11 +284,13 @@ export function createWebAi(deps: Deps) {
     await waitForLoad(wc, 4000);
   }
 
-  async function pressKey(wc: WebContents, key: string) {
+  /** Letters and digits get no "char" event: key presses only, web_type enters text. */
+  async function pressKey(wc: WebContents, key: string, holdMs = 0) {
     wc.sendInputEvent({ type: "keyDown", keyCode: key });
     if (key === "Enter") wc.sendInputEvent({ type: "char", keyCode: "\r" });
     if (key === "Space") wc.sendInputEvent({ type: "char", keyCode: " " });
-    wc.sendInputEvent({ type: "keyUp", keyCode: key });
+    if (holdMs > 0) await sleep(holdMs);
+    if (!wc.isDestroyed()) wc.sendInputEvent({ type: "keyUp", keyCode: key });
   }
 
   async function confirmRisky(label: string): Promise<boolean> {
@@ -564,17 +577,22 @@ export function createWebAi(deps: Deps) {
       }
 
       if (tool === "web_key") {
-        const name = typeof args.key === "string" ? KEY_NAMES[args.key.toLowerCase()] : undefined;
-        if (!name) return { error: `Unsupported key. Use one of: ${Object.keys(KEY_NAMES).join(", ")}` };
+        const name = keyName(args.key);
+        if (!name) return { error: `Unsupported key. Use a letter, a digit, or one of: ${Object.keys(KEY_NAMES).join(", ")}` };
+        const holdMs = args.holdMs === undefined ? 0 : Number(args.holdMs);
+        if (!(holdMs >= 0 && holdMs <= MAX_HOLD_MS)) return { error: `holdMs must be between 0 and ${MAX_HOLD_MS}.` };
+        if ((name.length === 1 || name === "Space") && (await passwordFocused(wc))) {
+          return { error: "The focused field is a password field. Ask the user to type passwords themselves." };
+        }
         deps.tell("active", { cardId: card.cardId });
         deps.tell("cursor", { cardId: card.cardId, badge: { kind: "key", key: name } });
         await sleep(200);
         const no = await confirmKey(card, wc, name);
         if (no) return no;
-        await pressKey(wc, name);
+        await pressKey(wc, name, holdMs);
         await sleep(150);
         await waitForLoad(wc, 4000);
-        return { text: `Pressed ${name}.` };
+        return { text: holdMs > 0 ? `Held ${name} for ${holdMs} ms.` : `Pressed ${name}.` };
       }
 
       if (tool === "web_scroll") {
