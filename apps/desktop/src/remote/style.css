@@ -1324,6 +1324,63 @@ button.file-ref {
 .usage-list {
   margin-bottom: 20px;
 }
+/* The chat header's usage ring and the card it opens. */
+.usage-gauge,
+.usage-pop {
+  --ring: #d97757;
+}
+.usage-gauge[data-agent="codex"],
+.usage-pop[data-agent="codex"] {
+  --ring: #22b8cf;
+}
+.usage-gauge {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 4px;
+  border-radius: 50%;
+  background: conic-gradient(var(--ring) var(--used), var(--line) 0);
+}
+.usage-gauge.high {
+  --ring: var(--warn);
+}
+.usage-gauge b {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--bg);
+  font-size: 11px;
+}
+.usage-pop {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+}
+.usage-pop > div {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 58px);
+  right: 10px;
+  width: min(260px, calc(100% - 20px));
+  padding: 12px 10px 4px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--panel);
+  box-shadow: 0 12px 30px #000;
+}
+.usage-pop h2 {
+  margin: 0 4px 10px;
+  font-size: 15px;
+}
+.usage-pop .usage > span i {
+  background: var(--ring);
+}
+.usage-pop .usage.high > span i {
+  background: var(--warn);
+}
 
 /* A Flow the card started: one line above the input, its steps on a tap. */
 .flow-bar {
