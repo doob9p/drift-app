@@ -4,13 +4,40 @@ import { el } from "./dom";
 const WIDTH = 84;
 /** Less than this is a tap with a shaky finger. */
 const SLOP = 8;
+/** A touch browser sends the click some time after the finger lifts. */
+const CLICK_WAIT = 300;
 
-/** The list is rebuilt on every change: which row is open, and whether a finger is on one, outlive it. */
+/** The list is rebuilt on every change: which row is open outlives it. */
 let openId: string | null = null;
-let dragging = false;
 let shut: () => void = () => {};
 
-export const swiping = () => dragging;
+/**
+ * Rebuilding the list under a finger loses the slide or the tap. The returned
+ * function says whether to wait; `refresh` then runs once the finger is gone.
+ */
+export function holdWhileTouched(list: HTMLElement, refresh: () => void): () => boolean {
+  let held = false;
+  let missed = false;
+  let timer = 0;
+  list.addEventListener("pointerdown", () => {
+    window.clearTimeout(timer);
+    held = true;
+  });
+  const release = () => {
+    if (!held) return;
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      held = false;
+      if (missed) refresh();
+      missed = false;
+    }, CLICK_WAIT);
+  };
+  for (const end of ["pointerup", "pointercancel", "pointerleave"]) list.addEventListener(end, release);
+  return () => {
+    missed ||= held;
+    return held;
+  };
+}
 
 export function closeSwipe(): void {
   shut();
@@ -18,7 +45,7 @@ export function closeSwipe(): void {
   openId = null;
 }
 
-export function swipeRow(id: string, row: HTMLButtonElement, label: string, onAction: () => void, settled: () => void): HTMLElement {
+export function swipeRow(id: string, row: HTMLButtonElement, label: string, onAction: () => void): HTMLElement {
   const action = el("button", { type: "button", className: "swipe-action", textContent: label });
   const node = el("div", { className: "swipe" }, action, row);
   let from = { x: 0, y: 0, left: 0 };
@@ -55,7 +82,7 @@ export function swipeRow(id: string, row: HTMLButtonElement, label: string, onAc
     const dx = e.clientX - from.x;
     if (!moved) {
       if (Math.abs(dx) < SLOP || Math.abs(dx) < Math.abs(e.clientY - from.y)) return;
-      moved = dragging = true;
+      moved = true;
       node.classList.add("dragging");
       row.setPointerCapture(e.pointerId);
     }
@@ -65,10 +92,8 @@ export function swipeRow(id: string, row: HTMLButtonElement, label: string, onAc
     if (!active) return;
     active = false;
     if (!moved) return;
-    dragging = false;
     node.classList.remove("dragging");
     settle(left < -WIDTH / 2);
-    settled();
   };
   row.onpointerup = end;
   row.onpointercancel = end;

@@ -22,7 +22,7 @@ import { promptList } from "./prompts";
 import { openReview, type ReviewStart } from "./review";
 import { notificationPrompt, settingsView } from "./settings";
 import { statusLabel, t, type StringKey } from "./strings";
-import { closeSwipe, swipeRow, swiping } from "./swipe-row";
+import { closeSwipe, holdWhileTouched, swipeRow } from "./swipe-row";
 import { terminalView } from "./terminal";
 import { markSeen, unseen } from "./unseen";
 import "./style.css";
@@ -289,9 +289,11 @@ function showList(): void {
       root.append(prompt.node);
     });
   }
+  const held = holdWhileTouched(list, () => {
+    if (list.isConnected) update();
+  });
   update = () => {
-    // Rebuilding the list would take the row from under the finger.
-    if (swiping()) return;
+    if (held()) return;
     const cards = [...state.cards].sort((a, b) => Number(waiting(b)) - Number(waiting(a)));
     list.replaceChildren(
       ...(cards.length
@@ -317,7 +319,7 @@ function showList(): void {
             );
             // A rebuilt row goes on glowing where the old one was.
             if (fresh) row.style.animationDelay = `-${Math.round(performance.now() % 1000)}ms`;
-            const node = swipeRow(c.cardId, row, t("closeSession"), () => askClose(c), () => update());
+            const node = swipeRow(c.cardId, row, t("closeSession"), () => askClose(c));
             row.onclick = () => showCard(c.cardId);
             return node;
           })
