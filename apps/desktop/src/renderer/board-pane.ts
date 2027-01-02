@@ -1,3 +1,5 @@
+import { agentName, agentRgb, flowSourceId } from "./agent-label";
+import type { CliAgent } from "./board-types";
 import { mountModel3dBody, type Model3dCardBody, type Model3dCardHandlers } from "./model3d-card.js";
 import { savePdfMarks, loadPdfMarks } from "./pdf-marks-store";
 import { mascotSvg, type MascotAgent } from "./agent-mascot";
@@ -689,6 +691,8 @@ export type BoardPane = {
     sourceCardId: string | undefined,
     cardId?: string
   ) => { cardId?: string; needsPermission?: boolean; error?: string };
+  /** Name of the AI driving the web card touched last. */
+  webAiAgentName: () => string;
   webAiActive: (cardId: string) => void;
   webAiCursor: (
     cardId: string,
@@ -1913,12 +1917,13 @@ export function createBoardPane(
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, bw, bh);
     ctx.setTransform(bs, 0, 0, bs, -flowOrigin.x * bs, -flowOrigin.y * bs);
-    const rgb = flowRgb.join(",");
     ctx.globalCompositeOperation = "lighter";
     ctx.lineCap = "round";
     let busy = false;
     for (const link of [...flowLinks, ...flowTransient.values()]) {
       const pulse = flowPulse.get(link.key);
+      const source = cards.find((c) => c.id === flowSourceId(link.key));
+      const rgb = ((source?.kind === "claude" && agentRgb(source.agent)) || flowRgb).join(",");
       let st = flowState.get(link.key);
       if (!st && !pulse) continue;
       if (!st) {
@@ -2267,7 +2272,53 @@ export function createBoardPane(
     pushBezierPath(parts, from.x, from.y, x2, y2, active, "sub");
   }
 
+  /** The AI card a web / PDF / sheet / 3D card is linked to, if any. */
+  function linkedAgent(card: BoardCard): CliAgent | undefined {
+    const id = "sourceCardId" in card ? card.sourceCardId : undefined;
+    const source = id ? cards.find((c) => c.id === id) : undefined;
+    return source?.kind === "claude" ? source.agent : undefined;
+  }
+
+  /** Tint and name cards after the AI linked to them. */
+  function syncAiAgents(): void {
+    for (const card of cards) {
+      if (card.kind !== "web" && card.kind !== "pdf" && card.kind !== "sheet" && card.kind !== "model3d") continue;
+      const el = cardEls.get(card.id);
+      if (!el) continue;
+      const agent = linkedAgent(card);
+      if (el.dataset.aiAgent === agent) continue;
+      if (agent) el.dataset.aiAgent = agent;
+      else delete el.dataset.aiAgent;
+      labelAiControls(el, agentName(agent));
+    }
+  }
+
+  function labelAiControls(el: HTMLElement, name: string): void {
+    const label = (selector: string, key: string): void => {
+      const node = el.querySelector<HTMLElement>(selector);
+      if (!node) return;
+      node.title = t(key, { name });
+      node.setAttribute("aria-label", node.title);
+    };
+    const text = (selector: string, value: string): void => {
+      const node = el.querySelector(selector);
+      if (node) node.textContent = value;
+    };
+    label(".board-card-web-ai", "board.webAi.toggle");
+    label(".board-card-web-ai-mode", "board.webAi.mode");
+    label(".board-card-sheet-ai", "board.sheet.ask");
+    label(".board-card-pdf-ai", "board.pdf.ask");
+    text(".board-web-ai-stop", t("board.webAi.stop", { name }));
+    text(".board-web-ai-cursor-label", name);
+    text(".pdf-quote-chip > span", t("board.pdf.quote", { name }));
+    text(".pdf-list-empty", t("board.pdf.marksEmpty", { name }));
+  }
+
+  /** Web card the AI touched last: the one a risky-click prompt is about. */
+  let lastAiWebId = "";
+
   function updateLinks(): void {
+    syncAiAgents();
     // Only paint where cards (and so links) are — a world-sized SVG layer is
     // what blew Chromium's tile memory when zooming on big boards.
     const ext = contentExtents();
@@ -6214,8 +6265,8 @@ export function createBoardPane(
         <span class="board-card-ico" aria-hidden="true">${icons.globe(13)}</span>
         <span class="board-card-title"></span>
         <div class="board-card-actions">
-          <button type="button" class="icon ghost board-card-web-ai" title="${t("board.webAi.toggle")}" aria-label="${t("board.webAi.toggle")}" aria-pressed="false">${icons.bot(12)}</button>
-          <button type="button" class="icon ghost board-card-web-ai-mode" title="${t("board.webAi.mode")}" aria-label="${t("board.webAi.mode")}" aria-haspopup="menu" aria-expanded="false">${icons.chevronDown(10)}</button>
+          <button type="button" class="icon ghost board-card-web-ai" title="${t("board.webAi.toggle", { name: "Claude" })}" aria-label="${t("board.webAi.toggle", { name: "Claude" })}" aria-pressed="false">${icons.bot(12)}</button>
+          <button type="button" class="icon ghost board-card-web-ai-mode" title="${t("board.webAi.mode", { name: "Claude" })}" aria-label="${t("board.webAi.mode", { name: "Claude" })}" aria-haspopup="menu" aria-expanded="false">${icons.chevronDown(10)}</button>
           <button type="button" class="icon ghost board-card-more" data-i18n-title="board.menu.more" title="${t("board.menu.more")}" aria-label="${t("board.menu.more")}" aria-haspopup="menu">${icons.more(13)}</button>
           <button type="button" class="icon ghost board-card-min" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
           <button type="button" class="icon ghost board-card-close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
@@ -6233,10 +6284,10 @@ export function createBoardPane(
       <div class="board-card-body board-web-body">
         <webview class="board-web-view" partition="persist:drift-web" allowpopups></webview>
         <div class="board-web-ai-overlay" hidden>
-          <button type="button" class="board-web-ai-stop">${t("board.webAi.stop")}</button>
+          <button type="button" class="board-web-ai-stop">${t("board.webAi.stop", { name: "Claude" })}</button>
         </div>
         <div class="board-web-ai-cursor" hidden aria-hidden="true">
-          <svg width="18" height="18" viewBox="0 0 24 24"><path d="M4 2l16 9.5-7 1.6L9.4 21z" fill="#d97757" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>
+          <svg width="18" height="18" viewBox="0 0 24 24"><path d="M4 2l16 9.5-7 1.6L9.4 21z" style="fill:var(--claude)" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>
           <span class="board-web-ai-cursor-label">Claude</span>
           <span class="board-web-ai-badge" hidden></span>
         </div>
@@ -6803,7 +6854,7 @@ export function createBoardPane(
           <button type="button" class="ghost sheet-zoom-level" title="100%" aria-label="100%"></button>
           <button type="button" class="icon ghost sheet-zoom-in" title="${t("board.pdf.zoomIn")}" aria-label="${t("board.pdf.zoomIn")}">${icons.plus(12)}</button>
           <button type="button" class="icon ghost board-card-refresh" title="${t("board.artifactRefresh")}" aria-label="${t("board.artifactRefresh")}">${icons.refresh(12)}</button>
-          <button type="button" class="icon ghost board-card-sheet-ai" title="${t("board.sheet.ask")}" aria-label="${t("board.sheet.ask")}">${icons.bot(12)}</button>
+          <button type="button" class="icon ghost board-card-sheet-ai" title="${t("board.sheet.ask", { name: "Claude" })}" aria-label="${t("board.sheet.ask", { name: "Claude" })}">${icons.bot(12)}</button>
           ${editable ? `<button type="button" class="icon ghost board-card-open-editor" title="${t("board.artifactOpenEditor")}" aria-label="${t("board.artifactOpenEditor")}">${icons.pencil(12)}</button>` : ""}
           <button type="button" class="icon ghost board-card-min" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
           <button type="button" class="icon ghost board-card-close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
@@ -7087,7 +7138,7 @@ export function createBoardPane(
           <button type="button" class="icon ghost pdf-zoom-out" title="${t("board.pdf.zoomOut")}" aria-label="${t("board.pdf.zoomOut")}">${icons.minus(12)}</button>
           <button type="button" class="ghost pdf-zoom-level" title="${t("board.pdf.fitWidth")}" aria-label="${t("board.pdf.fitWidth")}"></button>
           <button type="button" class="icon ghost pdf-zoom-in" title="${t("board.pdf.zoomIn")}" aria-label="${t("board.pdf.zoomIn")}">${icons.plus(12)}</button>
-          <button type="button" class="icon ghost board-card-pdf-ai" title="${t("board.pdf.ask")}" aria-label="${t("board.pdf.ask")}">${icons.bot(12)}</button>
+          <button type="button" class="icon ghost board-card-pdf-ai" title="${t("board.pdf.ask", { name: "Claude" })}" aria-label="${t("board.pdf.ask", { name: "Claude" })}">${icons.bot(12)}</button>
           <button type="button" class="icon ghost board-card-min" title="${t("board.minimize")}" aria-label="${t("board.minimize")}">${icons.chevronDown(12)}</button>
           <button type="button" class="icon ghost board-card-close" title="${t("board.close")}" aria-label="${t("board.close")}">×</button>
         </div>
@@ -7119,7 +7170,7 @@ export function createBoardPane(
         </div>
         <div class="pdf-list" hidden></div>
       </div>
-      <button type="button" class="pdf-quote-chip" hidden>${icons.bot(12)}<span>${t("board.pdf.quote")}</span></button>
+      <button type="button" class="pdf-quote-chip" hidden>${icons.bot(12)}<span>${t("board.pdf.quote", { name: "Claude" })}</span></button>
       <div class="pdf-note-pop" hidden>
         <div class="pdf-note-pop-head"><span class="pdf-note-pop-meta"></span><button type="button" class="icon ghost pdf-note-pop-del" title="${t("board.pdf.deleteMark")}" aria-label="${t("board.pdf.deleteMark")}">${icons.trash(12)}</button></div>
         <div class="pdf-note-pop-text"></div>
@@ -7504,7 +7555,7 @@ export function createBoardPane(
         if (card.refs?.length) return;
         const empty = document.createElement("p");
         empty.className = "pdf-list-empty";
-        empty.textContent = t("board.pdf.marksEmpty");
+        empty.textContent = t("board.pdf.marksEmpty", { name: agentName(linkedAgent(card)) });
         listEl.append(empty);
         return;
       }
@@ -10223,10 +10274,16 @@ export function createBoardPane(
       webAiHooks.get(card.id)?.setAllowed(true);
       return { cardId: card.id };
     },
+    webAiAgentName() {
+      const card = cards.find((c) => c.id === lastAiWebId);
+      return agentName(card && linkedAgent(card));
+    },
     webAiActive(cardId) {
+      lastAiWebId = cardId;
       webAiHooks.get(cardId)?.active();
     },
     webAiCursor(cardId, x, y, click, badge) {
+      lastAiWebId = cardId;
       webAiHooks.get(cardId)?.cursor(x, y, click, badge);
     },
     webAiScan(cardId) {

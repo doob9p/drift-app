@@ -4283,7 +4283,7 @@ body.is-resizing-col {
 
 /* 미니맵 칸도 같은 색·박자로 반짝인다 */
 .board-minimap-card.is-unseen-done {
-  --unseen-glow: #d97757;
+  --unseen-glow: var(--claude);
 }
 .board-minimap-card.is-unseen-waiting {
   --unseen-glow: #e0b341;
@@ -4645,7 +4645,7 @@ body.is-resizing-col {
 }
 
 .claude-chrome-chip .mode-icon {
-  color: color-mix(in srgb, #d97757 75%, var(--text-2));
+  color: color-mix(in srgb, var(--claude) 75%, var(--text-2));
 }
 
 .claude-chrome-chip [data-claude-mode-label],
@@ -9972,8 +9972,8 @@ body.is-resizing-editor {
 
 /* Claude web control */
 .board-card-web .board-card-web-ai.is-active {
-  color: #d97757;
-  background: color-mix(in srgb, #d97757 16%, transparent);
+  color: var(--claude);
+  background: color-mix(in srgb, var(--claude) 16%, transparent);
 }
 .board-card-web .board-card-web-ai-mode {
   width: 14px;
@@ -9981,7 +9981,7 @@ body.is-resizing-editor {
   padding: 0;
 }
 .board-card-web .board-card-web-ai-mode.is-active {
-  color: #d97757;
+  color: var(--claude);
 }
 .board-card-web .board-card-web-ai-mode.is-no-ask {
   color: var(--warn);
@@ -9994,8 +9994,8 @@ body.is-resizing-editor {
   font-size: 0.7rem;
 }
 .board-card-web.is-ai-active {
-  border-color: #d97757;
-  box-shadow: 0 0 0 1px #d97757, 0 10px 28px rgba(0, 0, 0, 0.28);
+  border-color: var(--claude);
+  box-shadow: 0 0 0 1px var(--claude), 0 10px 28px rgba(0, 0, 0, 0.28);
 }
 .board-card-web .board-web-ai-overlay {
   position: absolute;
@@ -10007,7 +10007,7 @@ body.is-resizing-editor {
   padding-bottom: 0.75rem;
   background: transparent;
   cursor: not-allowed;
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, #d97757 70%, transparent);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--claude) 70%, transparent);
 }
 .board-card-web .board-web-ai-overlay[hidden] {
   display: none;
@@ -10040,7 +10040,7 @@ body.is-resizing-editor {
   margin-top: 12px;
   padding: 1px 6px;
   border-radius: 6px;
-  background: #d97757;
+  background: var(--claude);
   color: #fff;
   font-size: 0.66rem;
   font-weight: 600;
@@ -10075,8 +10075,8 @@ body.is-resizing-editor {
   height: 3px;
   pointer-events: none;
   opacity: 0;
-  background: linear-gradient(90deg, transparent, #d97757, transparent);
-  box-shadow: 0 0 12px 2px color-mix(in srgb, #d97757 60%, transparent);
+  background: linear-gradient(90deg, transparent, var(--claude), transparent);
+  box-shadow: 0 0 12px 2px color-mix(in srgb, var(--claude) 60%, transparent);
 }
 .board-card-web .board-web-ai-scan.is-scanning {
   animation: board-web-ai-scan 0.9s ease-in-out;
@@ -14770,11 +14770,13 @@ button.git-session:hover {
    Cyan / violet stay clear of status colors (green pass, amber waiting, red
    error), the app's blue accent and Claude's orange. */
 .board-card-claude[data-agent="codex"],
-.board-minimap-card-claude[data-agent="codex"] {
+.board-minimap-card-claude[data-agent="codex"],
+.board-card[data-ai-agent="codex"] {
   --claude: #22b8cf;
 }
 .board-card-claude[data-agent="gemini"],
-.board-minimap-card-claude[data-agent="gemini"] {
+.board-minimap-card-claude[data-agent="gemini"],
+.board-card[data-ai-agent="gemini"] {
   --claude: #a371f7;
 }
 
@@ -14848,7 +14850,7 @@ button.git-session:hover {
   color: var(--text);
   font: inherit;
 }
-.claude-prompt-input:focus { outline: none; border-color: #d97757; }
+.claude-prompt-input:focus { outline: none; border-color: var(--claude); }
 .claude-prompt-input:disabled { opacity: 0.5; }
 .claude-prompt-desc {
   display: block;
@@ -14861,11 +14863,11 @@ button.git-session:hover {
 .claude-prompt-btn:hover:not(:disabled) { background: var(--hover); }
 .claude-prompt-option[aria-pressed="true"],
 .claude-prompt-btn.is-primary {
-  border-color: #d97757;
-  background: color-mix(in srgb, #d97757 18%, transparent);
+  border-color: var(--claude);
+  background: color-mix(in srgb, var(--claude) 18%, transparent);
 }
 .claude-prompt-btn.is-primary:hover:not(:disabled) {
-  background: color-mix(in srgb, #d97757 30%, transparent);
+  background: color-mix(in srgb, var(--claude) 30%, transparent);
 }
 .claude-prompt button:disabled { opacity: 0.5; cursor: default; }
 .claude-prompt-detail {
@@ -14990,7 +14992,7 @@ button.git-session:hover {
   width: 0.45rem;
   height: 0.45rem;
   border-radius: 50%;
-  background: #d97757;
+  background: var(--claude);
   animation: claude-chat-pulse 1.2s ease-in-out infinite;
 }
 .claude-chat-dock { position: relative; height: 0; z-index: 1; }
@@ -15022,7 +15024,7 @@ button.git-session:hover {
   transform: translateX(-50%);
   white-space: nowrap;
   padding: 0.2rem 0.8rem;
-  border: 1px solid #d97757;
+  border: 1px solid var(--claude);
   border-radius: 999px;
   background: var(--panel-2);
   color: var(--text);
@@ -15243,10 +15245,12 @@ button.git-session:hover {
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: #d97757;
+  background: var(--claude);
   color: #fff;
   cursor: pointer;
 }
+/* White on cyan / violet is too faint: dark arrow on those cards. */
+.board-card-claude[data-agent].is-chat .claude-send-btn:enabled { color: #0d1117; }
 .board-card-claude.is-chat .claude-send-btn:disabled { background: var(--line-strong); color: var(--text-3); cursor: default; }
 .claude-chat-input:focus,
 .claude-chat-input:focus-visible { border: 0; outline: none; box-shadow: none; }
@@ -15385,7 +15389,8 @@ button.git-session:hover {
 .claude-chat-todos.is-hidden { display: none; }
 .claude-chat-todos > summary { cursor: pointer; color: var(--text-3); }
 .claude-chat-todos > div::before { content: "○ "; }
-.claude-chat-todos > .is-in_progress::before { content: "● "; color: #d97757; }
+.claude-chat-todos > .is-in_progress::before { content: "● "; color: var(--claude); }
+.board-card-claude[data-agent] ::highlight(claude-chat-find-now) { color: #0d1117; }
 .claude-chat-todos > .is-completed { color: var(--text-3); }
 .claude-chat-todos > .is-completed::before { content: "✓ "; }
 .claude-chat-menu {
@@ -15433,7 +15438,7 @@ button.git-session:hover {
 .claude-chat-find input { width: 11rem; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; }
 .claude-chat-find button { border: 0; background: transparent; color: var(--text-2); cursor: pointer; }
 ::highlight(claude-chat-find) { background: color-mix(in srgb, #e5c07b 35%, transparent); }
-::highlight(claude-chat-find-now) { background: #d97757; color: #fff; }
+::highlight(claude-chat-find-now) { background: var(--claude); color: #fff; }
 .claude-min-last { display: none; }
 .board-card-claude.is-minimized .claude-min-last {
   display: block;

@@ -1,3 +1,4 @@
+import { agentName } from "./agent-label";
 import { mountCrew, type CrewState } from "./crew";
 import {
   ACCOUNT_NAMES,
@@ -4365,8 +4366,8 @@ api.onWebAiRequest(({ reqId, type, payload }) => {
         );
       } else if (type === "confirm") {
         const ok = await askFsConfirm({
-          title: t("board.webAi.confirmTitle"),
-          body: t("board.webAi.confirmBody", { label: String(payload?.label || "") }),
+          title: t("board.webAi.confirmTitle", { name: board.webAiAgentName() }),
+          body: t("board.webAi.confirmBody", { name: board.webAiAgentName(), label: String(payload?.label || "") }),
           okLabel: t("board.webAi.confirmOk"),
           cancelLabel: t("files.dialogCancel"),
           danger: true,
@@ -6024,7 +6025,7 @@ async function openClaudeSession(input: {
       if (!input.agent && isClaudeCliMissingError(opened.error)) {
         showClaudeMissingCliToast();
       } else {
-        showToast(t("claude.openFailed"), "error", {
+        showToast(t("claude.openFailed", { name: agentName(input.agent) }), "error", {
           detail: t("claude.openFailed.detail", { error: opened.error }),
           ms: 7000,
         });
@@ -6089,7 +6090,7 @@ async function openClaudeSession(input: {
     if (!input.agent && isClaudeCliMissingError(msg)) {
       showClaudeMissingCliToast();
     } else {
-      showToast(t("claude.openFailed"), "error", {
+      showToast(t("claude.openFailed", { name: agentName(input.agent) }), "error", {
         detail: t("claude.openFailed.detail", { error: msg }),
         ms: 7000,
       });
@@ -6862,14 +6863,14 @@ async function closeTab(
 ): Promise<void> {
   const tab = state.tabs.get(tabId);
   if (!tab) return;
-  const isClaude = board
+  const claudeCard = board
     .getCards()
-    .some((c) => c.kind === "claude" && c.tabId === tabId);
+    .find((c): c is ClaudeCard => c.kind === "claude" && c.tabId === tabId);
   if (
     !opts?.force &&
     (await terminalTabIsBusy(tabId)) &&
     !window.confirm(
-      isClaude ? t("close.confirmClaude") : t("close.confirmTerminal")
+      claudeCard ? t("close.confirmClaude", { name: agentName(claudeCard.agent) }) : t("close.confirmTerminal")
     )
   ) {
     return;
@@ -6893,7 +6894,7 @@ async function closeTab(
   board.syncEmpty();
   refreshStatusStrip();
   refreshClaudeStripUsage();
-  if (isClaude) projectsRail?.scheduleRefresh();
+  if (claudeCard) projectsRail?.scheduleRefresh();
   void syncFilesPanel(true);
   scheduleBoardSave();
 }
