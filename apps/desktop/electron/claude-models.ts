@@ -127,6 +127,8 @@ function probeClaudeInit<T>(
     });
     child.on("error", () => finish(null));
     child.on("close", () => finish(null));
+    // EPIPE when the CLI ends before reading: unhandled, it would stop the whole app. "close" settles it.
+    child.stdin?.on("error", () => undefined);
 
     try {
       child.stdin?.write(

@@ -2,7 +2,7 @@
  * Working-tree changes for the Files tab's "Changes" view: what is staged and
  * what is not, stage/unstage, commit, and an AI-written commit message.
  */
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { runClaudePrint } from "./claude-print";
@@ -39,12 +39,18 @@ const PROMPT_DIFF_BYTES = 24 * 1024;
 /** File names are never globs: `app/[id]/x` or `*.ts` must match only itself. */
 const LITERAL = ["--literal-pathspecs"];
 
+/** git may end before it reads its input (EPIPE); its exit code already says what went wrong. */
+function endStdin(child: ChildProcess, input?: string): void {
+  child.stdin?.on("error", () => undefined);
+  if (input != null) child.stdin?.end(input);
+}
+
 function git(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024, input?: string): Promise<string | null> {
   return new Promise((resolve) => {
     const child = execFile("git", [...LITERAL, "-C", cwd, ...args], { windowsHide: true, maxBuffer }, (err, out) =>
       resolve(err ? null : String(out ?? ""))
     );
-    if (input != null) child.stdin?.end(input);
+    endStdin(child, input);
   });
 }
 
@@ -250,7 +256,7 @@ export function commitMessageOk(message: unknown): message is string {
 
 export async function commitStaged(repo: string, message: string): Promise<{ ok: true; hash: string } | { error: string }> {
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       "git",
       ["-C", repo, "commit", "-F", "-"],
       { windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
@@ -263,7 +269,8 @@ export async function commitStaged(repo: string, message: string): Promise<{ ok:
         const hash = (await git(repo, ["rev-parse", "--short", "HEAD"]))?.trim() ?? "";
         resolve({ ok: true, hash });
       }
-    ).stdin?.end(message.trim() + "\n");
+    );
+    endStdin(child, message.trim() + "\n");
   });
 }
 

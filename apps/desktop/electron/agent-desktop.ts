@@ -353,6 +353,8 @@ export function runAgentDesktop(
       });
     });
 
+    // EPIPE when it ends before reading; "close" reports the result.
+    child.stdin!.on("error", () => undefined);
     if (opts.stdin !== undefined) {
       try {
         child.stdin!.end(opts.stdin, "utf8");
