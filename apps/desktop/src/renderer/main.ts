@@ -117,6 +117,7 @@ import { createMcpPane } from "./claude-mcp-pane.js";
 import { createPipelinePanel } from "./pipeline-panel.js";
 import { installXtermImeFixes } from "./xterm-ime.js";
 import type { FlowDef, FlowEvent, FlowTag } from "@drift/core";
+import { waitFrames } from "./wait-frames";
 import { openTagManager, openTagPicker, tagChipsHtml, type FlowTagApi } from "./flow-tags.js";
 
 declare global {
@@ -5761,12 +5762,6 @@ async function deleteMeetingById(id: string): Promise<void> {
       err instanceof Error ? err.message : String(err),
       "error"
     );
-  }
-}
-
-async function waitFrames(n: number): Promise<void> {
-  for (let i = 0; i < n; i++) {
-    await new Promise<void>((r) => requestAnimationFrame(() => r()));
   }
 }
 
