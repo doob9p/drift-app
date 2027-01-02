@@ -372,7 +372,10 @@ test("a paired phone sees a card, answers its approval and types into it", async
 
   // Sliding the row left shows the close button; a tap on the row puts it back.
   const slide = async () => {
-    const at = (await row.boundingBox())!;
+    // Null when the list is rebuilt just then.
+    let at = await row.boundingBox();
+    await expect.poll(async () => (at = await row.boundingBox())).not.toBeNull();
+    if (!at) return;
     const y = at.y + at.height / 2;
     await phone.mouse.move(at.x + 250, y);
     await phone.mouse.down();
@@ -394,6 +397,21 @@ test("a paired phone sees a card, answers its approval and types into it", async
   await expect(opened).toHaveCount(1);
   await phone.waitForTimeout(250);
   await phone.screenshot({ path: "test-results/remote-phone-swipe.png" });
+  // So does one that arrives between the press and the release, which must not lose the tap.
+  const button = (await opened.locator(".swipe-action").boundingBox())!;
+  await phone.mouse.move(button.x + button.width / 2, button.y + button.height / 2);
+  await phone.mouse.down();
+  await status("done");
+  await phone.waitForTimeout(800);
+  await phone.mouse.up();
+  await expect(phone.locator(".panel.ask")).toBeVisible();
+  await phone.locator(".panel.ask button:not(.danger)").click();
+  // The change that waited for the finger is shown after it.
+  await expect(row.locator("em.done")).toBeVisible();
+  await status("running");
+  await expect(row.locator("em.running")).toBeVisible();
+  await slide();
+  await expect(opened).toHaveCount(1);
   await opened.locator(".swipe-action").click();
   await expect(phone.locator(".panel.ask p").first()).toHaveText(/작업 중|working/);
   await phone.screenshot({ path: "test-results/remote-phone-close.png" });
