@@ -12,12 +12,18 @@ files:
   # Runtime window / About icons (exe icon is embedded separately on Windows).
   - resources/brand/icon.png
   - resources/brand/icon.ico
+# License texts ship with the app.
+extraResources:
+  - from: ../../LICENSE
+    to: LICENSE.txt
+  - from: ../../third-party
+    to: third-party
 asar: true
 asarUnpack:
   - "**/*.node"
   - "**/node-pty/**"
-  # 회의 녹음: whisper.cpp(pyannote-cpp-node)·네이티브 오디오 캡처. Windows는 옆의 DLL(MSVC 런타임 등)도 함께 풀어야 로드된다.
-  - "**/@pyannote-cpp-node/**"
+  # 회의 녹음: whisper.cpp(whisper-cpp-node)·네이티브 오디오 캡처. Windows는 옆의 DLL(MSVC 런타임 등)도 함께 풀어야 로드된다.
+  - "**/@whisper-cpp-node/**"
   - "**/@native-audio-node/**"
 mac:
   category: public.app-category.developer-tools
@@ -34,7 +40,7 @@ mac:
     NSCameraUsageDescription: "Sites you allow in Drift web cards can use your camera."
     NSAudioCaptureUsageDescription: "Drift records system audio during meetings so the other people on a call are in the transcript."
   files:
-    - "!**/@pyannote-cpp-node/win32-*/**"
+    - "!**/@whisper-cpp-node/win32-*/**"
     - "!**/@native-audio-node/win32-*/**"
   # Prebuilt agent-desktop CLI (+ macos helper) for the arch being built.
   extraResources:
@@ -51,7 +57,7 @@ win:
   # (signAndEditExecutable:false leaves the Electron default icon on the exe.)
   signAndEditExecutable: true
   files:
-    - "!**/@pyannote-cpp-node/darwin-*/**"
+    - "!**/@whisper-cpp-node/darwin-*/**"
     - "!**/@native-audio-node/darwin-*/**"
   signExecutable: false
   # Keep native modules unpackaged for node-pty on Windows.

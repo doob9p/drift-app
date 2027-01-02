@@ -423,3 +423,56 @@ export function appendTranscript(base: string, block: string): string {
   const head = base.replace(/\s+$/, "");
   return head ? `${head}\n${b}\n` : `${b}\n`;
 }
+
+// ---------------------------------------------------------------------------
+// Volume
+
+const BOOST_BLOCK = 8000; // 0.5 s at 16 kHz
+const BOOST_TARGET_RMS = 0.1;
+const BOOST_MAX_GAIN = 8;
+const BOOST_PEAK = 0.95;
+/** Blocks quieter than this are background; they keep the gain around them. */
+const BOOST_FLOOR_RMS = 0.003;
+
+/**
+ * Raise quiet speech toward a normal level before Whisper. Each half second
+ * gets its own gain, so a quiet speaker is lifted next to a loud one. Never
+ * turns audio down, and returns a copy.
+ */
+export function boostQuietSpeech(pcm: Float32Array): Float32Array {
+  const gains: number[] = [];
+  let first = -1;
+  for (let at = 0; at < pcm.length; at += BOOST_BLOCK) {
+    const end = Math.min(pcm.length, at + BOOST_BLOCK);
+    let sum = 0;
+    let peak = 0;
+    for (let i = at; i < end; i++) {
+      const v = Math.abs(pcm[i]!);
+      sum += v * v;
+      if (v > peak) peak = v;
+    }
+    const rms = Math.sqrt(sum / (end - at));
+    if (rms < BOOST_FLOOR_RMS) {
+      gains.push(gains.length ? gains[gains.length - 1]! : 1);
+      continue;
+    }
+    if (first < 0) first = gains.length;
+    gains.push(
+      Math.max(1, Math.min(BOOST_MAX_GAIN, BOOST_TARGET_RMS / rms, BOOST_PEAK / peak))
+    );
+  }
+  for (let b = 0; b < first; b++) gains[b] = gains[first]!;
+
+  const out = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) {
+    // Slide between block centres so the volume never jumps.
+    const pos = Math.max(0, i / BOOST_BLOCK - 0.5);
+    const b = Math.min(gains.length - 1, Math.floor(pos));
+    const a = gains[b]!;
+    const gain = a + ((gains[b + 1] ?? a) - a) * (pos - b);
+    const v = pcm[i]!;
+    const limit = Math.max(BOOST_PEAK, Math.abs(v));
+    out[i] = Math.max(-limit, Math.min(limit, v * gain));
+  }
+  return out;
+}

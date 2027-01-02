@@ -1,7 +1,7 @@
 /**
- * Local Whisper (whisper.cpp via pyannote-cpp-node) for meeting transcripts.
+ * Local Whisper (whisper.cpp via whisper-cpp-node) for meeting transcripts.
  *
- * Models are public ggerganov/whisper.cpp files downloaded once into
+ * Models are public whisper.cpp files downloaded once into
  * userData/drift/models/stt. If Ario/Alt already downloaded the same files we
  * read them in place instead of fetching another ~550 MB.
  */
@@ -12,11 +12,10 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { app } from "electron";
-import type { TranscribeResult } from "pyannote-cpp-node";
+import type { TranscribeResult, VadContext, WhisperContext } from "whisper-cpp-node";
+import { boostQuietSpeech } from "../src/shared/meeting-stt-core";
 
-type SttModule = typeof import("pyannote-cpp-node");
-type WhisperContext = InstanceType<SttModule["WhisperContext"]>;
-type VadContext = InstanceType<SttModule["VadContext"]>;
+type SttModule = typeof import("whisper-cpp-node");
 
 type ModelSpec = {
   file: string;
@@ -41,7 +40,7 @@ const WHISPER: ModelSpec = {
 
 const VAD: ModelSpec = {
   file: "ggml-silero-v6.2.0.bin",
-  url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-silero-v6.2.0.bin",
+  url: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin",
   minBytes: 500_000,
   expectedBytes: 885_098,
   shared: ["Ario/models/vad", "ario/models/vad", "alt/models/vad"],
@@ -59,14 +58,15 @@ let sttModule: SttModule | null = null;
 function loadModule(): SttModule {
   if (sttModule) return sttModule;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  sttModule = require("pyannote-cpp-node") as SttModule;
+  sttModule = require("whisper-cpp-node") as SttModule;
   return sttModule;
 }
 
 export function isSttSupported(): boolean {
   try {
-    const caps = loadModule().getCapabilities();
-    return caps.whisper && caps.vad;
+    // Requiring the package loads the addon, and throws where there is none.
+    loadModule();
+    return true;
   } catch {
     return false;
   }
@@ -211,7 +211,7 @@ export async function loadSttEngine(
       vadPath = models.vad;
       // Construct off the current tick so the progress event reaches the UI first.
       await new Promise((r) => setImmediate(r));
-      const ctx = new mod.WhisperContext({
+      const ctx = mod.createWhisperContext({
         model: models.whisper,
         use_gpu: true,
         no_prints: true,
@@ -248,7 +248,7 @@ export function freeSttEngine(): void {
 /** A Silero VAD context for live segmentation (cheap; one per recording). */
 export function createVad(): VadContext {
   if (!vadPath) throw new Error("vad not ready");
-  return new (loadModule().VadContext)({
+  return loadModule().createVadContext({
     model: vadPath,
     threshold: 0.5,
     no_prints: true,
@@ -268,16 +268,6 @@ function runJob<T>(fn: (ctx: WhisperContext) => Promise<T>): Promise<T> {
   });
 }
 
-/** Normalize quiet speech before Whisper (does not touch saved audio). */
-function agc(pcm: Float32Array): Float32Array {
-  try {
-    const out = loadModule().processAgc(pcm, 16000);
-    return out.length >= pcm.length ? out.subarray(0, pcm.length) : pcm;
-  } catch {
-    return pcm;
-  }
-}
-
 /** Transcribe one short live utterance. */
 export function transcribeUtterance(
   pcm: Float32Array,
@@ -285,7 +275,7 @@ export function transcribeUtterance(
 ): Promise<TranscribeResult> {
   return runJob((ctx) =>
     loadModule().transcribeAsync(ctx, {
-      pcmf32: agc(pcm),
+      pcmf32: boostQuietSpeech(pcm),
       language,
       n_threads: 4,
       no_context: true,
@@ -303,7 +293,7 @@ export function transcribeTake(
 ): Promise<TranscribeResult> {
   return runJob((ctx) =>
     loadModule().transcribeAsync(ctx, {
-      pcmf32: agc(pcm),
+      pcmf32: boostQuietSpeech(pcm),
       language,
       n_threads: 4,
       ...(vadPath ? { vad: true, vad_model: vadPath } : {}),

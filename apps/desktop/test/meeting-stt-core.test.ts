@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   appendTranscript,
+  boostQuietSpeech,
   cleanSegmentTexts,
   decodePcmToMono,
   decodeWav,
@@ -185,5 +186,35 @@ describe("audio helpers", () => {
 
   it("mixMono clips", () => {
     expect(Array.from(mixMono(Float32Array.from([0.8]), Float32Array.from([0.8])))).toEqual([1]);
+  });
+});
+
+describe("boostQuietSpeech", () => {
+  const tone = (amp: number, seconds: number) =>
+    Float32Array.from({ length: seconds * 16000 }, (_, i) => amp * Math.sin(i * 0.1));
+  const rms = (a: Float32Array) => Math.sqrt(a.reduce((n, v) => n + v * v, 0) / a.length);
+
+  it("lifts quiet speech without touching the input", () => {
+    const quiet = tone(0.03, 2);
+    const before = quiet.slice();
+    expect(rms(boostQuietSpeech(quiet))).toBeCloseTo(0.1, 2);
+    expect(quiet).toEqual(before);
+  });
+
+  it("leaves loud speech and silence alone", () => {
+    const loud = tone(0.8, 2);
+    expect(boostQuietSpeech(loud)).toEqual(loud);
+    const silence = new Float32Array(16000);
+    expect(boostQuietSpeech(silence)).toEqual(silence);
+    expect(boostQuietSpeech(new Float32Array(0))).toHaveLength(0);
+  });
+
+  it("lifts a quiet speaker next to a loud one and never clips", () => {
+    const pcm = new Float32Array(16000 * 8);
+    pcm.set(tone(0.8, 4), 0);
+    pcm.set(tone(0.03, 4), 16000 * 4);
+    const out = boostQuietSpeech(pcm);
+    expect(rms(out.subarray(16000 * 5))).toBeGreaterThan(0.09);
+    expect(out.every((v) => Math.abs(v) <= 0.95)).toBe(true);
   });
 });
