@@ -322,6 +322,69 @@ button.icon {
 .list .row:active {
   background: var(--panel);
 }
+/* Slides left to show the button behind it. */
+.swipe {
+  position: relative;
+  flex: none;
+}
+.swipe .row {
+  position: relative;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 0.18s ease-out;
+}
+.swipe.dragging .row {
+  transition: none;
+}
+.swipe-action {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 76px;
+  border-radius: 18px;
+  background: #d64545;
+  color: #fff;
+  font-weight: 600;
+  opacity: 0;
+  pointer-events: none;
+}
+.swipe.open .swipe-action {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* An answer, question or error this phone has not opened: glows like the card on the Mac. */
+.row.unseen {
+  --glow: #d97757;
+  animation: unseen-glow 1s ease-in-out infinite;
+}
+.row.unseen.waiting {
+  --glow: var(--warn);
+}
+.row.unseen.error {
+  --glow: var(--bad);
+}
+@keyframes unseen-glow {
+  0%,
+  100% {
+    border-color: color-mix(in srgb, var(--glow) 45%, var(--line));
+    box-shadow: none;
+  }
+  50% {
+    border-color: var(--glow);
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--glow) 55%, transparent),
+      0 0 14px 2px color-mix(in srgb, var(--glow) 40%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .row.unseen {
+    animation: none;
+    border-color: var(--glow);
+  }
+  .swipe .row {
+    transition: none;
+  }
+}
 .row > span {
   flex: 1;
   min-width: 0;
@@ -549,6 +612,11 @@ button.icon {
 }
 .ask button.primary {
   color: #fff;
+}
+.ask button.danger {
+  background: #d64545;
+  color: #fff;
+  font-weight: 700;
 }
 
 /* New session */

@@ -350,6 +350,58 @@ test("a paired phone sees a card, answers its approval and types into it", async
     .poll(() => phone.evaluate(async () => (await (await fetch("/api/state")).json()).cards.map((c: { look?: string }) => c.look)))
     .toContain("");
 
+  // An answer glows in the list until its chat is opened on the phone.
+  const made = await page.locator(".board-card-claude").last().getAttribute("data-card-id");
+  const status = (next: "running" | "done") =>
+    page.evaluate(([cardId, s]) => window.cursorTerm.updateClaudeSession({ cardId, status: s }), [made!, next] as const);
+  const row = phone.locator(".list .row", { hasText: "proj" }).filter({ hasNotText: "원격 카드" });
+  await phone.getByRole("button", { name: "Back" }).click();
+  await status("running");
+  await expect(row.locator("em.running")).toBeVisible();
+  await expect(row).not.toHaveClass(/unseen/);
+  await status("done");
+  await expect(row).toHaveClass(/unseen done/);
+  await phone.reload();
+  await expect(row).toHaveClass(/unseen done/);
+  await phone.screenshot({ path: "test-results/remote-phone-unseen.png" });
+  await row.click();
+  await expect(phone.locator(".composer textarea")).toBeVisible();
+  await phone.getByRole("button", { name: "Back" }).click();
+  await expect(row).toBeVisible();
+  await expect(row).not.toHaveClass(/unseen/);
+
+  // Sliding the row left shows the close button; a tap on the row puts it back.
+  const slide = async () => {
+    const at = (await row.boundingBox())!;
+    const y = at.y + at.height / 2;
+    await phone.mouse.move(at.x + 250, y);
+    await phone.mouse.down();
+    await phone.mouse.move(at.x + 200, y, { steps: 4 });
+    await phone.mouse.move(at.x + 130, y, { steps: 4 });
+    await phone.mouse.up();
+  };
+  const opened = phone.locator(".swipe.open");
+  await slide();
+  await expect(opened).toHaveCount(1);
+  await expect(phone.locator(".composer")).toHaveCount(0);
+  await row.click({ position: { x: 150, y: 20 } });
+  await expect(opened).toHaveCount(0);
+  await expect(phone.locator(".composer")).toHaveCount(0);
+  await slide();
+  // A change on the Mac rebuilds the list under an open row.
+  await status("running");
+  await expect(row.locator("em.running")).toBeVisible();
+  await expect(opened).toHaveCount(1);
+  await phone.waitForTimeout(250);
+  await phone.screenshot({ path: "test-results/remote-phone-swipe.png" });
+  await opened.locator(".swipe-action").click();
+  await expect(phone.locator(".panel.ask p").first()).toHaveText(/작업 중|working/);
+  await phone.screenshot({ path: "test-results/remote-phone-close.png" });
+  await phone.locator(".panel.ask .danger").click();
+  await expect(page.locator(".board-card-claude")).toHaveCount(cards);
+  await expect(row).toHaveCount(0);
+  await expect(phone.locator(".sheet-back")).toHaveCount(0);
+
   // A second pairing by pasting the link, as a home-screen app has to.
   await phone.evaluate(() => fetch("/api/state"));
   await phone.context().clearCookies();

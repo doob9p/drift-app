@@ -79,6 +79,7 @@ export type RemoteServerDeps = {
   chat: (cardId: string, rev: string, pages: number) => Promise<ChatSnapshot | null>;
   send: (cardId: string, text: string, images: Buffer[]) => Promise<{ ok: true } | { error: string }>;
   stop: (cardId: string) => boolean;
+  close: (cardId: string) => Promise<boolean>;
   runs: () => RemoteRun[];
   /** null: not a run of this card. */
   runLog: (cardId: string, runId: string, stepId: string) => string | null;
@@ -429,6 +430,12 @@ export function createRemoteServer(deps: RemoteServerDeps) {
     if (url.pathname === "/api/stop") {
       if (!hasCard(body.card)) json(res, 404, { error: "no_card" });
       else if (!deps.stop(body.card)) json(res, 409, { error: "awaiting" });
+      else json(res, 200, { ok: true });
+      return;
+    }
+    if (url.pathname === "/api/close") {
+      if (!hasCard(body.card)) json(res, 404, { error: "no_card" });
+      else if (!(await deps.close(body.card))) json(res, 409, { error: "not_closed" });
       else json(res, 200, { ok: true });
       return;
     }

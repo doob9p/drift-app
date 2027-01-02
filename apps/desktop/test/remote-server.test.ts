@@ -84,6 +84,7 @@ describe("remote server", () => {
   let board: unknown[];
   let created: [string, string][];
   let interrupted: string[];
+  let closed: string[];
   const released = vi.fn();
 
   const post = (route: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -100,6 +101,7 @@ describe("remote server", () => {
     dismissed = [];
     created = [];
     interrupted = [];
+    closed = [];
     released.mockClear();
     sessions = [
       { cardId: "c1", tabId: "t1", title: "Agent", cwd: "/x/proj", sessionId: "s", status: "idle" },
@@ -124,6 +126,7 @@ describe("remote server", () => {
       home: () => path.join(dir, "home"),
       folders: async () => [{ path: "/x/proj", at: 2 }, { path: "/y/proj", at: 1 }, { path: "/z/new", at: 3 }],
       interrupt: (id) => interrupted.push(id),
+      close: async (id) => (closed.push(id), sessions[0]!.title !== "stuck"),
       create: async (cwd, agent) => (created.push([cwd, agent]), { cardId: "c2" }),
       docs: {
         board: async () => ({ cards: board }),
@@ -281,6 +284,29 @@ describe("remote server", () => {
     sessions[0]!.status = "waiting";
     expect((await post("/api/stop", { card: "c1" })).status).toBe(409);
     expect(interrupted).toEqual(["c1"]);
+  });
+
+  it("closes agent cards only, and says so when the Mac could not", async () => {
+    for (const card of ["t1", "other", undefined]) {
+      expect((await post("/api/close", { card })).status).toBe(404);
+    }
+    expect((await post("/api/close", { card: "c1" }, { Cookie: "" })).status).toBe(401);
+    expect(closed).toEqual([]);
+    expect((await post("/api/close", { card: "c1" })).status).toBe(200);
+    sessions[0]!.title = "stuck";
+    expect((await post("/api/close", { card: "c1" })).status).toBe(409);
+    expect(closed).toEqual(["c1", "c1"]);
+  });
+
+  it("tells the phone about an answer that came while its page was closed", async () => {
+    const attention = async () =>
+      ((await (await get("/api/state")).json()) as { cards: { attention?: { kind: string } }[] }).cards[0]!.attention;
+    control.changed();
+    for (const status of ["running", "done"]) {
+      sessions[0]!.status = status;
+      control.changed();
+    }
+    expect(await attention()).toMatchObject({ kind: "done" });
   });
 
   it("shows the list's last message without markdown marks", () => {

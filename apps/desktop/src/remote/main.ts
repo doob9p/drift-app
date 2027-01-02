@@ -15,13 +15,16 @@ import { docList, docView } from "./docs";
 import { el, icon } from "./dom";
 import { flowView } from "./flow";
 import { modeControl } from "./mode";
+import { closeSessionSheet } from "./close-session";
 import { newSessionSheet } from "./new-session";
 import { shrinkPhoto, type Photo } from "./photo";
 import { promptList } from "./prompts";
 import { openReview, type ReviewStart } from "./review";
 import { notificationPrompt, settingsView } from "./settings";
 import { statusLabel, t, type StringKey } from "./strings";
+import { closeSwipe, swipeRow, swiping } from "./swipe-row";
 import { terminalView } from "./terminal";
+import { markSeen, unseen } from "./unseen";
 import "./style.css";
 
 const KEYS: [RemoteKey, string][] = [
@@ -253,7 +256,14 @@ function homeTabs(on: "chats" | "docs"): HTMLElement {
   return el("nav", { className: "tabbar" }, tab("chats", showList), add, tab("docs", showDocs));
 }
 
+function askClose(card: RemoteCard): void {
+  sheet?.close();
+  sheet = closeSessionSheet(card, card.status === "running");
+  root.append(sheet.node);
+}
+
 function leave(): void {
+  closeSwipe();
   sheet?.close();
   cleanup();
   cleanup = () => {};
@@ -265,6 +275,9 @@ function showList(): void {
   leave();
   home = "chats";
   const list = el("div", { className: "scroll list" });
+  list.onclick = (e) => {
+    if (e.target === list) closeSwipe();
+  };
   root.replaceChildren(brand(), banner, list, homeTabs("chats"));
   if (!asked) {
     asked = true;
@@ -277,14 +290,17 @@ function showList(): void {
     });
   }
   update = () => {
+    // Rebuilding the list would take the row from under the finger.
+    if (swiping()) return;
     const cards = [...state.cards].sort((a, b) => Number(waiting(b)) - Number(waiting(a)));
     list.replaceChildren(
       ...(cards.length
         ? cards.map((c) => {
             const status = waiting(c) ? "waiting" : c.status;
-            return el(
+            const fresh = unseen(c);
+            const row = el(
               "button",
-              { type: "button", className: "row", onclick: () => showCard(c.cardId) },
+              { type: "button", className: fresh ? `row unseen ${fresh}` : "row" },
               avatar(c.agent, status, c.look),
               el(
                 "span",
@@ -299,6 +315,11 @@ function showList(): void {
                 el("em", { className: status, textContent: statusLabel(status) })
               )
             );
+            // A rebuilt row goes on glowing where the old one was.
+            if (fresh) row.style.animationDelay = `-${Math.round(performance.now() % 1000)}ms`;
+            const node = swipeRow(c.cardId, row, t("closeSession"), () => askClose(c), () => update());
+            row.onclick = () => showCard(c.cardId);
+            return node;
           })
         : [el("p", { className: "message", textContent: t("empty") })])
     );
@@ -578,6 +599,7 @@ function showCard(cardId: string): void {
       return;
     }
     title.textContent = card.title;
+    if (!document.hidden) markSeen(card, state.cards);
     const current = waiting(card) ? "waiting" : card.status;
     status.textContent = `${card.agent.charAt(0).toUpperCase()}${card.agent.slice(1)} · ${statusLabel(current)}`;
     status.className = `status ${current}`;

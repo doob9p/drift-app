@@ -5,6 +5,9 @@
 
 import type { ClaudePrompt } from "./claude-prompts-core";
 
+/** An answer, a question or an error to look at. `id` is new for every one. */
+export type RemoteAttention = { kind: "done" | "waiting" | "error"; id: number };
+
 export type RemoteCard = {
   cardId: string;
   title: string;
@@ -16,6 +19,7 @@ export type RemoteCard = {
   look?: string;
   /** The newest message, for the list. */
   last?: { text: string; at?: string };
+  attention?: RemoteAttention;
 };
 
 export type RemoteState = { cards: RemoteCard[]; prompts: ClaudePrompt[]; runs?: RemoteRun[] };
