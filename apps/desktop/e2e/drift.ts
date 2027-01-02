@@ -1,4 +1,5 @@
-import { _electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test";
+import { _electron, expect, test as base, type ElectronApplication, type Page, type TestInfo } from "@playwright/test";
+import { execFile, type ChildProcess } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,8 +20,38 @@ export type Drift = {
   app(): Promise<ElectronApplication>;
 };
 
+/** How long the app may take to quit before it counts as hung. */
+const QUIT_LIMIT_MS = 15_000;
+
+/** A start that hangs leaves nothing in the trace: keep the app's output and where its main process is stuck. */
+async function attachStartFailure(info: TestInfo, pid: number | undefined, output: string): Promise<void> {
+  await info.attach("app-output", { body: output || "(none)", contentType: "text/plain" });
+  if (process.platform !== "darwin" || !pid) return;
+  const file = info.outputPath("main-process-sample.txt");
+  const failed = await new Promise<Error | null>((resolve) =>
+    execFile("/usr/bin/sample", [String(pid), "2", "-file", file], { timeout: 20_000, killSignal: "SIGKILL" }, resolve)
+  );
+  if (failed) await info.attach("main-process-sample", { body: String(failed), contentType: "text/plain" });
+  else await info.attach("main-process-sample", { path: file, contentType: "text/plain" });
+}
+
+/** The process is kept from launch: a closed app no longer hands it out. */
+type Running = { app: ElectronApplication; child: ChildProcess };
+
+/** False when the app had to be killed: a hung one would hold the worker until the test timeout. */
+async function quit({ app, child }: Running): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const closed = await Promise.race([
+    app.close().then(() => true, () => true),
+    new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), QUIT_LIMIT_MS))),
+  ]);
+  clearTimeout(timer);
+  if (!closed) child.kill("SIGKILL");
+  return closed;
+}
+
 export const test = base.extend<{ drift: Drift }>({
-  drift: async ({}, use) => {
+  drift: async ({}, use, testInfo) => {
     const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "drift-e2e-")));
     const home = path.join(root, "home");
     const project = path.join(home, "proj");
@@ -32,7 +63,7 @@ export const test = base.extend<{ drift: Drift }>({
     writeFileSync(path.join(bin, "claude"), FAKE_CLAUDE);
     chmodSync(path.join(bin, "claude"), 0o755);
 
-    const apps: ElectronApplication[] = [];
+    const apps: Running[] = [];
     const errors: string[] = [];
     let started = (_app: ElectronApplication) => {};
     const first = new Promise<ElectronApplication>((resolve) => (started = resolve));
@@ -51,18 +82,26 @@ export const test = base.extend<{ drift: Drift }>({
             ...env,
           },
         });
-        apps.push(app);
+        const child = app.process();
+        apps.push({ app, child });
+        let output = "";
+        for (const stream of [child.stdout, child.stderr]) stream?.on("data", (d) => (output += d));
         started(app);
-        const page = await app.firstWindow();
-        page.on("pageerror", (err) => errors.push(err.message));
-        // The first terminal appearing means the renderer finished starting.
-        await expect(page.locator(".board-card-terminal .xterm-rows").first()).toContainText(/\S/);
-        return { app, page };
+        try {
+          const page = await app.firstWindow();
+          page.on("pageerror", (err) => errors.push(err.message));
+          // The first terminal appearing means the renderer finished starting.
+          await expect(page.locator(".board-card-terminal .xterm-rows").first()).toContainText(/\S/);
+          return { app, page };
+        } catch (err) {
+          await attachStartFailure(testInfo, child.pid, output);
+          throw err;
+        }
       },
     });
-    for (const app of apps) await app.close().catch(() => undefined);
+    for (const app of apps) if (!(await quit(app))) errors.push(`the app did not quit within ${QUIT_LIMIT_MS / 1000}s`);
     rmSync(root, { recursive: true, force: true, maxRetries: 3 });
-    expect(errors, "uncaught errors in the window").toEqual([]);
+    expect(errors, "uncaught errors, or an app that would not quit").toEqual([]);
   },
 });
 
